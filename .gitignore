@@ -15,6 +15,7 @@ __pycache__/
 *.pyc
 .venv/
 firmware/pico-micropython/config.json
+/scripts/.cache/
 
 # OS / Editor
 .DS_Store

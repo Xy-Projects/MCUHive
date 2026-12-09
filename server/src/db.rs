@@ -1,8 +1,9 @@
 use crate::models::{
     AlertEvent, AlertRule, AuditLogEntry, AutomationRule, CatalogHardware, ComponentConfig,
     ComponentFallback, ComponentKind, ComponentState, Device, DeviceComponent, DeviceDiagnostics,
-    DeviceGroup, DevicePermissionOverride, DeviceSafetyConfig, EffectivePermissions, MapZone,
-    NotificationChannel, PinBinding, Site, SiteAccessGrant, TelemetryPoint, User,
+    DeviceGroup, DevicePermissionOverride, DeviceSafetyConfig, EffectivePermissions,
+    InlineComponent, MapZone, NotificationChannel, PinBinding, Site, SiteAccessGrant,
+    TelemetryPoint, User,
 };
 use crate::security::{decode_key_b64, encode_key_b64, generate_secret_key};
 use chrono::{Duration, Utc};
@@ -122,6 +123,7 @@ impl Database {
                 pins_json TEXT NOT NULL,
                 config_json TEXT NOT NULL,
                 state_json TEXT NOT NULL,
+                inline_components_json TEXT NOT NULL DEFAULT '[]',
                 sort_order INTEGER NOT NULL DEFAULT 0
             );
 
@@ -220,6 +222,20 @@ impl Database {
                     [],
                 )?;
             }
+        }
+
+        // Migrate `components` table to add `inline_components_json`
+        let comp_cols: Vec<String> = {
+            let mut stmt = conn.prepare("PRAGMA table_info(components)")?;
+            stmt.query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect()
+        };
+        if !comp_cols.iter().any(|c| c == "inline_components_json") {
+            conn.execute(
+                "ALTER TABLE components ADD COLUMN inline_components_json TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
         }
 
         // Phase 5 tables: Automation Rules, Notification Channels, Alert Rules, Alert Events, Audit Logs
@@ -1223,7 +1239,7 @@ impl Database {
 
     pub fn list_components(&self, device_id: &str) -> Result<Vec<DeviceComponent>, rusqlite::Error> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, device_id, catalog_id, name, hardware_label, kind, pins_json, config_json, state_json
+            "SELECT id, device_id, catalog_id, name, hardware_label, kind, pins_json, config_json, state_json, inline_components_json
              FROM components WHERE device_id = ?1 ORDER BY sort_order ASC, rowid ASC",
         )?;
 
@@ -1232,12 +1248,15 @@ impl Database {
             let pins_s: String = row.get(6)?;
             let cfg_s: String = row.get(7)?;
             let state_s: String = row.get(8)?;
+            let inline_s: String = row.get::<_, Option<String>>(9)?.unwrap_or_default();
 
             let kind: ComponentKind =
                 serde_json::from_str(&kind_s).unwrap_or(ComponentKind::DigitalInput);
             let pins: Vec<PinBinding> = serde_json::from_str(&pins_s).unwrap_or_default();
             let config: ComponentConfig = serde_json::from_str(&cfg_s).unwrap_or_default();
             let state: ComponentState = serde_json::from_str(&state_s).unwrap_or_default();
+            let inline_components: Vec<InlineComponent> =
+                serde_json::from_str(&inline_s).unwrap_or_default();
 
             Ok(DeviceComponent {
                 id: row.get(0)?,
@@ -1249,6 +1268,7 @@ impl Database {
                 pins,
                 config,
                 state,
+                inline_components,
             })
         })?;
 
@@ -1297,11 +1317,13 @@ impl Database {
         let pins_s = serde_json::to_string(&comp.pins).unwrap_or_else(|_| "[]".to_string());
         let cfg_s = serde_json::to_string(&comp.config).unwrap_or_else(|_| "{}".to_string());
         let state_s = serde_json::to_string(&comp.state).unwrap_or_else(|_| "{}".to_string());
+        let inline_s =
+            serde_json::to_string(&comp.inline_components).unwrap_or_else(|_| "[]".to_string());
 
         self.conn.execute(
             "INSERT INTO components (
-                id, device_id, catalog_id, name, hardware_label, kind, pins_json, config_json, state_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                id, device_id, catalog_id, name, hardware_label, kind, pins_json, config_json, state_json, inline_components_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
                 catalog_id = excluded.catalog_id,
                 name = excluded.name,
@@ -1309,7 +1331,8 @@ impl Database {
                 kind = excluded.kind,
                 pins_json = excluded.pins_json,
                 config_json = excluded.config_json,
-                state_json = excluded.state_json",
+                state_json = excluded.state_json,
+                inline_components_json = excluded.inline_components_json",
             params![
                 comp.id,
                 comp.device_id,
@@ -1320,6 +1343,7 @@ impl Database {
                 pins_s,
                 cfg_s,
                 state_s,
+                inline_s,
             ],
         )?;
         Ok(())
@@ -1671,6 +1695,7 @@ impl Database {
                     secondary_unit: Some("RPM".into()),
                     updated_at: Some(now_iso.clone()),
                 },
+                inline_components: vec![],
             })?;
 
             self.upsert_component(&DeviceComponent {
@@ -1703,6 +1728,7 @@ impl Database {
                     secondary_unit: None,
                     updated_at: Some(now_iso.clone()),
                 },
+                inline_components: vec![],
             })?;
             tok
         };
@@ -1781,6 +1807,7 @@ impl Database {
                     secondary_unit: Some("RPM".into()),
                     updated_at: Some(now_iso.clone()),
                 },
+                inline_components: vec![],
             })?;
 
             self.upsert_component(&DeviceComponent {
@@ -1814,6 +1841,7 @@ impl Database {
                     secondary_unit: Some("%RH".into()),
                     updated_at: Some(now_iso.clone()),
                 },
+                inline_components: vec![],
             })?;
 
             self.upsert_component(&DeviceComponent {
@@ -1843,6 +1871,7 @@ impl Database {
                     secondary_unit: None,
                     updated_at: Some(now_iso.clone()),
                 },
+                inline_components: vec![],
             })?;
             tok
         };
@@ -1917,6 +1946,7 @@ impl Database {
                     secondary_unit: None,
                     updated_at: Some(now_iso.clone()),
                 },
+                inline_components: vec![],
             })?;
 
             self.upsert_component(&DeviceComponent {
@@ -1947,6 +1977,7 @@ impl Database {
                     secondary_unit: None,
                     updated_at: Some(now_iso.clone()),
                 },
+                inline_components: vec![],
             })?;
 
             self.upsert_component(&DeviceComponent {
@@ -1979,6 +2010,7 @@ impl Database {
                     secondary_unit: None,
                     updated_at: Some(now_iso.clone()),
                 },
+                inline_components: vec![],
             })?;
             tok
         };
@@ -2057,6 +2089,7 @@ impl Database {
                     secondary_unit: Some("RPM".into()),
                     updated_at: Some(now_iso.clone()),
                 },
+                inline_components: vec![],
             })?;
 
             self.upsert_component(&DeviceComponent {
@@ -2089,6 +2122,7 @@ impl Database {
                     secondary_unit: Some("%RH".into()),
                     updated_at: Some(now_iso.clone()),
                 },
+                inline_components: vec![],
             })?;
 
             self.upsert_component(&DeviceComponent {
@@ -2122,6 +2156,7 @@ impl Database {
                     secondary_unit: Some("°F".into()),
                     updated_at: Some(now_iso.clone()),
                 },
+                inline_components: vec![],
             })?;
             tok
         };

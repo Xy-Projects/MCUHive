@@ -201,6 +201,7 @@ pub async fn prepare_provision(
                             secondary_unit: c_bp.secondary_unit.clone(),
                             ..Default::default()
                         },
+                        inline_components: c_bp.inline_components.clone(),
                     };
                     db.upsert_component(&comp)
                         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;

@@ -1,13 +1,27 @@
-import React, { useEffect, useState } from 'react';
-import { Cpu, ExternalLink, Info, Layers, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Cpu,
+  ExternalLink,
+  FileText,
+  Info,
+  Layers,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-react';
 import { api } from '../api';
 import type {
   CalibrationCurve,
+  CatalogFacet,
   CatalogHardware,
   ComponentConfig,
   ComponentKind,
   Device,
   DeviceComponent,
+  InlineComponent,
   PinBinding,
 } from '../types';
 
@@ -16,8 +30,154 @@ interface ComponentWizardProps {
   catalog: CatalogHardware[];
   validGpios: number[];
   editingComponent?: DeviceComponent | null;
+  preselectCatalogItem?: CatalogHardware | null;
   onClose: () => void;
   onSaved: (updatedDevice: Device) => void;
+}
+
+const INLINE_QUICK_PRESETS: Array<{
+  label: string;
+  item: Omit<InlineComponent, 'id' | 'gpio'>;
+}> = [
+  {
+    label: '+ 4.7 kΩ Pull-Up',
+    item: {
+      catalog_id: 'passive_res_4_7k',
+      name: '4.7 kΩ 1/4W 1% Metal Film Resistor',
+      part_type: 'resistor',
+      value: '4.7 kΩ',
+      placement: 'pull_up',
+      pin_role: null,
+      quantity: 1,
+      notes: 'Connected between GPIO signal pin and 3V3 (Pin 36) for 1-Wire / I2C pull-up.',
+      purchase_url: 'https://www.adafruit.com/product/4293',
+      vendor: 'Adafruit',
+    },
+  },
+  {
+    label: '+ 10 kΩ Pull-Down / Divider',
+    item: {
+      catalog_id: 'passive_res_10k',
+      name: '10 kΩ 1/4W 1% Metal Film Resistor',
+      part_type: 'resistor',
+      value: '10 kΩ',
+      placement: 'pull_down',
+      pin_role: null,
+      quantity: 1,
+      notes: 'Pull-down to GND (MOSFET gate / input) or voltage divider leg.',
+      purchase_url: 'https://www.adafruit.com/product/4293',
+      vendor: 'Adafruit',
+    },
+  },
+  {
+    label: '+ 220 Ω Series',
+    item: {
+      catalog_id: 'passive_res_220_ohm',
+      name: '220 Ω 1/4W 1% Metal Film Resistor',
+      part_type: 'resistor',
+      value: '220 Ω',
+      placement: 'inline_series',
+      pin_role: null,
+      quantity: 1,
+      notes: 'Inline current-limiting resistor in series with Pico GPIO pin.',
+      purchase_url: 'https://www.adafruit.com/product/4293',
+      vendor: 'Adafruit',
+    },
+  },
+  {
+    label: '+ 330 Ω Data Series',
+    item: {
+      catalog_id: 'passive_res_330_ohm',
+      name: '330 Ω 1/4W 1% Metal Film Resistor',
+      part_type: 'resistor',
+      value: '330 Ω',
+      placement: 'inline_series',
+      pin_role: null,
+      quantity: 1,
+      notes: 'Data-line protection resistor (e.g., NeoPixel DIN / LED).',
+      purchase_url: 'https://www.adafruit.com/product/4293',
+      vendor: 'Adafruit',
+    },
+  },
+  {
+    label: '+ 0.1 µF Decoupling Cap',
+    item: {
+      catalog_id: 'passive_cap_100nf',
+      name: '100 nF (0.1 µF) 50V X7R Ceramic Capacitor',
+      part_type: 'capacitor',
+      value: '100 nF (0.1 µF)',
+      placement: 'decoupling',
+      pin_role: 'power',
+      quantity: 1,
+      notes: 'Placed across VCC and GND right next to sensor/IC power pins.',
+      purchase_url: 'https://www.adafruit.com/product/753',
+      vendor: 'Adafruit',
+    },
+  },
+  {
+    label: '+ 100 µF Bulk Cap',
+    item: {
+      catalog_id: 'passive_cap_100uf_elec',
+      name: '100 µF 25V Electrolytic Capacitor',
+      part_type: 'capacitor',
+      value: '100 µF 25V',
+      placement: 'decoupling',
+      pin_role: 'power',
+      quantity: 1,
+      notes: 'Bulk reservoir across supply rail (+ to V+, striped - to GND).',
+      purchase_url: 'https://www.adafruit.com/product/1589',
+      vendor: 'Adafruit',
+    },
+  },
+  {
+    label: '+ 1N4007 Flyback Diode',
+    item: {
+      catalog_id: 'passive_diode_1n4007',
+      name: '1N4007 Rectifier / Flyback Diode (1000V 1A)',
+      part_type: 'diode',
+      value: '1N4007',
+      placement: 'flyback',
+      pin_role: 'power',
+      quantity: 1,
+      notes: 'Anti-parallel across relay/fan/solenoid coil (cathode band to +V).',
+      purchase_url: 'https://www.adafruit.com/product/755',
+      vendor: 'Adafruit',
+    },
+  },
+  {
+    label: '+ 3.3V↔5V Level Shifter',
+    item: {
+      catalog_id: 'passive_basic_74ahct125',
+      name: '74AHCT125 Quad 3.3V-to-5V High-Speed Level Shifter',
+      part_type: 'level_shifter',
+      value: '3.3V → 5V',
+      placement: 'level_shift',
+      pin_role: null,
+      quantity: 1,
+      notes: 'Inline voltage level translation between 3.3V Pico GPIO and 5V peripheral.',
+      purchase_url: 'https://www.adafruit.com/product/1787',
+      vendor: 'Adafruit',
+    },
+  },
+];
+
+function inferInlinePartType(item: CatalogHardware): string {
+  const s = `${item.name} ${item.description}`.toLowerCase();
+  if (s.includes('resistor') || s.includes('potentiometer') || s.includes('shunt')) return 'resistor';
+  if (s.includes('capacitor') || s.includes('cap ')) return 'capacitor';
+  if (s.includes('diode') || s.includes('zener') || s.includes('schottky') || s.includes('tvs')) return 'diode';
+  if (s.includes('mosfet') || s.includes('nmos') || s.includes('pmos') || s.includes('fet')) return 'mosfet';
+  if (s.includes('transistor') || s.includes('bjt') || s.includes('darlington')) return 'transistor';
+  if (s.includes('level shifter') || s.includes('level converter')) return 'level_shifter';
+  if (s.includes('optocoupler') || s.includes('isolator')) return 'optocoupler';
+  if (s.includes('regulator') || s.includes('buck') || s.includes('boost') || s.includes('ldo')) return 'regulator';
+  if (s.includes('fuse') || s.includes('polyfuse')) return 'fuse';
+  if (s.includes('relay')) return 'relay';
+  return 'other';
+}
+
+function makeInlineId(): string {
+  return `inl-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export const ComponentWizard: React.FC<ComponentWizardProps> = ({
@@ -25,14 +185,28 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   catalog,
   validGpios,
   editingComponent,
+  preselectCatalogItem,
   onClose,
   onSaved,
 }) => {
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [pickCategory, setPickCategory] = useState('All');
+  const [pickInlineOnly, setPickInlineOnly] = useState(false);
+
+  // Server-backed search results for Step 1 (all 4,700+ catalog parts)
+  const [pickItems, setPickItems] = useState<CatalogHardware[]>(catalog);
+  const [pickTotal, setPickTotal] = useState(catalog.length);
+  const [pickCatalogTotal, setPickCatalogTotal] = useState(catalog.length);
+  const [pickCategories, setPickCategories] = useState<CatalogFacet[]>([]);
+  const [pickLoading, setPickLoading] = useState(false);
+  const pickReqRef = useRef(0);
+
   const [selectedCatalog, setSelectedCatalog] = useState<CatalogHardware | null>(
-    editingComponent?.catalog_id
-      ? catalog.find((c) => c.id === editingComponent.catalog_id) ?? null
-      : null,
+    preselectCatalogItem ??
+      (editingComponent?.catalog_id
+        ? catalog.find((c) => c.id === editingComponent.catalog_id) ?? null
+        : null),
   );
   const [step, setStep] = useState<'pick' | 'configure'>(editingComponent ? 'configure' : 'pick');
 
@@ -40,6 +214,9 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   const [hardwareLabel, setHardwareLabel] = useState(editingComponent?.hardware_label ?? '');
   const [kind, setKind] = useState<ComponentKind>(editingComponent?.kind ?? 'temperature_sensor');
   const [pins, setPins] = useState<PinBinding[]>(editingComponent?.pins ?? []);
+  const [inlineComponents, setInlineComponents] = useState<InlineComponent[]>(
+    editingComponent?.inline_components ?? [],
+  );
   const [config, setConfig] = useState<ComponentConfig>(
     editingComponent?.config ?? {
       unit: '°F',
@@ -60,6 +237,12 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // Inline basic component catalog picker state (Step 2)
+  const [inlinePickerOpen, setInlinePickerOpen] = useState(false);
+  const [inlineSearch, setInlineSearch] = useState('');
+  const [inlineMatches, setInlineMatches] = useState<CatalogHardware[]>([]);
+  const [inlineLoading, setInlineLoading] = useState(false);
+
   // Non-linear calibration helper state
   const [polyText, setPolyText] = useState(
     editingComponent?.config.calibration?.type === 'polynomial'
@@ -78,6 +261,54 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
     }
   }
 
+  // Debounce Step 1 catalog search
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearch(search.trim()), 180);
+    return () => window.clearTimeout(t);
+  }, [search]);
+
+  const loadPickCatalog = useCallback(
+    async (offset: number, append: boolean) => {
+      const id = ++pickReqRef.current;
+      setPickLoading(true);
+      try {
+        const res = await api.listCatalog({
+          q: debouncedSearch || undefined,
+          category: pickCategory,
+          inline_only: pickInlineOnly,
+          limit: 36,
+          offset,
+        });
+        if (id !== pickReqRef.current) return;
+        setPickItems((prev) => (append ? [...prev, ...res.items] : res.items));
+        setPickTotal(res.total);
+        setPickCatalogTotal(res.total_catalog_count);
+        setPickCategories(res.categories);
+      } catch {
+        // fallback silently to existing items
+      } finally {
+        if (id === pickReqRef.current) setPickLoading(false);
+      }
+    },
+    [debouncedSearch, pickCategory, pickInlineOnly],
+  );
+
+  useEffect(() => {
+    if (step === 'pick') {
+      loadPickCatalog(0, false);
+    }
+  }, [step, loadPickCatalog]);
+
+  // Fetch catalog item details on demand if editing a part not on page 1
+  useEffect(() => {
+    if (editingComponent?.catalog_id && !selectedCatalog) {
+      api
+        .getCatalogItem(editingComponent.catalog_id)
+        .then((item) => setSelectedCatalog(item))
+        .catch(() => {});
+    }
+  }, [editingComponent?.catalog_id, selectedCatalog]);
+
   useEffect(() => {
     if (selectedCatalog && editingComponent) {
       setWiringHint(selectedCatalog.wiring_notes);
@@ -85,28 +316,78 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
     }
   }, [selectedCatalog, editingComponent]);
 
-  const chooseCatalogItem = async (item: CatalogHardware) => {
-    setError(null);
-    setSelectedCatalog(item);
-    try {
-      const rec = await api.recommendHardware(item.id, device.id);
-      setName(item.name.split('(')[0].trim());
-      setHardwareLabel(item.name);
-      setKind(item.kind);
-      setPins(rec.recommended_pins);
-      setConfig({ ...item.default_config });
-      if (item.default_config.calibration?.type === 'polynomial') {
-        setPolyText(item.default_config.calibration.coeffs.join(', '));
+  // Inline basic parts search (Step 2)
+  useEffect(() => {
+    if (!inlinePickerOpen) return;
+    let active = true;
+    const t = window.setTimeout(async () => {
+      setInlineLoading(true);
+      try {
+        const res = await api.listCatalog({
+          q: inlineSearch.trim() || undefined,
+          inline_only: true,
+          limit: 16,
+          offset: 0,
+        });
+        if (active) setInlineMatches(res.items);
+      } catch {
+        // ignore
+      } finally {
+        if (active) setInlineLoading(false);
       }
-      setTestResult(null);
-      setSecondaryUnit(item.secondary_unit ?? '');
-      setWiringHint(item.wiring_notes);
-      setFormulaHint(item.formula_description);
-      setStep('configure');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to fetch pin recommendations');
+    }, 160);
+    return () => {
+      active = false;
+      window.clearTimeout(t);
+    };
+  }, [inlinePickerOpen, inlineSearch]);
+
+  const chooseCatalogItem = useCallback(
+    async (item: CatalogHardware) => {
+      setError(null);
+      setSelectedCatalog(item);
+      try {
+        const rec = await api.recommendHardware(item.id, device.id);
+        setName(item.name.split('—')[0].split('(')[0].trim());
+        setHardwareLabel(item.name);
+        setKind(item.kind);
+        setPins(rec.recommended_pins);
+        setConfig({ ...item.default_config });
+        if (item.default_config.calibration?.type === 'polynomial') {
+          setPolyText(item.default_config.calibration.coeffs.join(', '));
+        }
+        // Auto-populate recommended inline resistors/caps/diodes and resolve their target GPIO
+        const defaults = (item.default_inline_components ?? []).map((inl) => {
+          const matchedPin = inl.pin_role
+            ? rec.recommended_pins.find((p) => p.role === inl.pin_role)
+            : undefined;
+          return {
+            ...inl,
+            id: makeInlineId(),
+            gpio: matchedPin ? matchedPin.gpio : inl.gpio ?? null,
+          };
+        });
+        setInlineComponents(defaults);
+        setTestResult(null);
+        setSecondaryUnit(item.secondary_unit ?? '');
+        setWiringHint(item.wiring_notes);
+        setFormulaHint(item.formula_description);
+        setStep('configure');
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Failed to fetch pin recommendations');
+      }
+    },
+    [device.id],
+  );
+
+  // Auto-select item if wizard was launched directly from a Catalog card
+  const preselectRanRef = useRef(false);
+  useEffect(() => {
+    if (preselectCatalogItem && !editingComponent && !preselectRanRef.current) {
+      preselectRanRef.current = true;
+      void chooseCatalogItem(preselectCatalogItem);
     }
-  };
+  }, [preselectCatalogItem, editingComponent, chooseCatalogItem]);
 
   const chooseCustom = () => {
     setSelectedCatalog(null);
@@ -115,6 +396,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
     setKind('digital_input');
     const freeGpio = validGpios.find((g) => !occupiedGpios.has(g)) ?? 2;
     setPins([{ role: 'signal', gpio: freeGpio, mode: 'digital_in' }]);
+    setInlineComponents([]);
     setConfig({
       unit: 'state',
       scale: 1.0,
@@ -126,7 +408,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
       invert: false,
     });
     setSecondaryUnit('');
-    setWiringHint('Manually bind any available GPIO pins and scale factors.');
+    setWiringHint('Manually bind any available GPIO pins, scale factors, and inline passive parts.');
     setFormulaHint('scaled = (raw × scale) + offset');
     setStep('configure');
   };
@@ -143,6 +425,85 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
 
   const removePinRow = (idx: number) => {
     setPins((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const addInlineFromPreset = (preset: Omit<InlineComponent, 'id' | 'gpio'>) => {
+    const defaultGpio =
+      preset.pin_role === 'power' ? null : pins[0]?.gpio ?? null;
+    setInlineComponents((prev) => [
+      ...prev,
+      {
+        ...preset,
+        id: makeInlineId(),
+        gpio: defaultGpio,
+        pin_role: defaultGpio != null ? pins[0]?.role ?? preset.pin_role : preset.pin_role,
+      },
+    ]);
+  };
+
+  const addInlineFromCatalog = (part: CatalogHardware) => {
+    const ptype = inferInlinePartType(part);
+    const placement =
+      ptype === 'capacitor'
+        ? 'decoupling'
+        : ptype === 'diode'
+          ? 'flyback'
+          : ptype === 'level_shifter'
+            ? 'level_shift'
+            : ptype === 'regulator' || ptype === 'fuse'
+              ? 'power_rail'
+              : 'inline_series';
+    const attachGpio =
+      placement === 'decoupling' || placement === 'power_rail' || placement === 'flyback'
+        ? null
+        : pins[0]?.gpio ?? null;
+    setInlineComponents((prev) => [
+      ...prev,
+      {
+        id: makeInlineId(),
+        catalog_id: part.id,
+        name: part.name,
+        part_type: ptype,
+        value: part.electrical_value || part.part_number,
+        placement,
+        gpio: attachGpio,
+        pin_role: attachGpio != null ? pins[0]?.role ?? null : 'power',
+        quantity: 1,
+        notes: part.wiring_notes,
+        purchase_url: part.purchase_url ?? null,
+        vendor: part.vendor ?? null,
+      },
+    ]);
+    setInlinePickerOpen(false);
+    setInlineSearch('');
+  };
+
+  const addBlankInline = () => {
+    setInlineComponents((prev) => [
+      ...prev,
+      {
+        id: makeInlineId(),
+        catalog_id: null,
+        name: 'Inline Resistor',
+        part_type: 'resistor',
+        value: '1 kΩ',
+        placement: 'inline_series',
+        gpio: pins[0]?.gpio ?? null,
+        pin_role: pins[0]?.role ?? null,
+        quantity: 1,
+        notes: '',
+        purchase_url: null,
+        vendor: null,
+      },
+    ]);
+  };
+
+  const updateInline = (id: string, patch: Partial<InlineComponent>) => {
+    setInlineComponents((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
+  };
+
+  const removeInline = (id: string) => {
+    setInlineComponents((prev) => prev.filter((it) => it.id !== id));
   };
 
   const applyUnitPreset = (target: 'F' | 'C') => {
@@ -221,12 +582,22 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
       setError('Please enter a purpose name and hardware label.');
       return;
     }
-    if (pins.length === 0) {
-      setError('Assign at least one GPIO pin.');
+    if (pins.length === 0 && kind !== 'passive_component') {
+      setError('Assign at least one GPIO pin (or choose Passive / Supporting Component for power-rail parts).');
       return;
     }
     setSaving(true);
     try {
+      const cleanedInline = inlineComponents
+        .filter((it) => it.name.trim().length > 0)
+        .map((it) => ({
+          ...it,
+          name: it.name.trim(),
+          value: it.value.trim(),
+          notes: it.notes.trim(),
+          quantity: Math.max(1, Number(it.quantity) || 1),
+        }));
+
       const payload = {
         catalog_id: selectedCatalog?.id ?? editingComponent?.catalog_id ?? null,
         name: name.trim(),
@@ -235,6 +606,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
         pins,
         config,
         secondary_unit: secondaryUnit.trim() ? secondaryUnit.trim() : null,
+        inline_components: cleanedInline,
       };
       const updated = editingComponent
         ? await api.updateComponent(device.id, editingComponent.id, payload)
@@ -247,28 +619,16 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
     }
   };
 
-  const filteredCatalog = catalog.filter((item) => {
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      item.name.toLowerCase().includes(q) ||
-      item.part_number.toLowerCase().includes(q) ||
-      item.category.toLowerCase().includes(q) ||
-      item.description.toLowerCase().includes(q) ||
-      item.companion_hardware.some((c) => c.name.toLowerCase().includes(q))
-    );
-  });
-
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>
             <Cpu size={17} color="#38bdf8" />
             {editingComponent
               ? `Edit Hardware on ${device.name}`
               : step === 'pick'
-                ? `Add Hardware to ${device.name}`
+                ? `Add Hardware to ${device.name} (${pickCatalogTotal.toLocaleString()} Catalog Parts)`
                 : `Configure ${hardwareLabel}`}
           </h2>
           <button className="btn btn-icon btn-ghost" onClick={onClose}>
@@ -278,17 +638,64 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
 
         {step === 'pick' ? (
           <div className="modal-body">
-            <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-              <input
-                className="input"
-                placeholder="Search real parts (e.g., Noctua, EMC2101, BME280, MCP9808, TMP36, DS18B20, Relay, MOSFET)…"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                autoFocus
-              />
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+              <div style={{ position: 'relative', flex: '1 1 260px', display: 'flex', alignItems: 'center' }}>
+                <Search
+                  size={14}
+                  style={{ position: 'absolute', left: 10, color: 'var(--text-muted)', pointerEvents: 'none' }}
+                />
+                <input
+                  className="input"
+                  style={{ paddingLeft: 30, width: '100%' }}
+                  placeholder="Search 4,700+ parts (BME680, Noctua, ADS1115, TMC2209, 4.7kΩ, 100nF, 0x76)…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  autoFocus
+                />
+              </div>
+              <select
+                className="select"
+                style={{ width: 220 }}
+                value={pickCategory}
+                onChange={(e) => setPickCategory(e.target.value)}
+              >
+                <option value="All">All Categories</option>
+                {pickCategories.map((c) => (
+                  <option key={c.name} value={c.name}>
+                    {c.name} ({c.count.toLocaleString()})
+                  </option>
+                ))}
+              </select>
+              <label
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 12,
+                  cursor: 'pointer',
+                  padding: '6px 9px',
+                  borderRadius: 6,
+                  border: `1px solid ${pickInlineOnly ? 'var(--accent)' : 'var(--border)'}`,
+                  background: pickInlineOnly ? 'rgba(56, 189, 248, 0.12)' : 'var(--bg-subtle)',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={pickInlineOnly}
+                  onChange={(e) => setPickInlineOnly(e.target.checked)}
+                  style={{ margin: 0 }}
+                />
+                Basic Passives
+              </label>
               <button className="btn" style={{ flexShrink: 0 }} onClick={chooseCustom}>
                 Custom Pins
               </button>
+            </div>
+
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+              {pickLoading
+                ? 'Searching catalog…'
+                : `Showing ${pickItems.length.toLocaleString()} of ${pickTotal.toLocaleString()} matching parts`}
             </div>
 
             {error && <div className="callout error">{error}</div>}
@@ -300,8 +707,9 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 gap: 10,
               }}
             >
-              {filteredCatalog.map((item) => {
+              {pickItems.map((item) => {
                 const reqCompanions = item.companion_hardware.filter((c) => c.required).length;
+                const defInline = item.default_inline_components?.length ?? 0;
                 return (
                   <div
                     key={item.id}
@@ -309,31 +717,53 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                     onClick={() => chooseCatalogItem(item)}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                      <div>
+                      <div style={{ minWidth: 0 }}>
                         <strong style={{ fontSize: 13.5 }}>{item.name}</strong>
                         <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                          {item.part_number} · {item.supply_voltage}
+                          {item.part_number} · {item.source ?? 'Curated'} · {item.supply_voltage}
                         </div>
                       </div>
-                      <span className="tag">{item.category}</span>
+                      <span className="tag" style={{ fontSize: 10 }}>{item.category}</span>
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
                       {item.description}
                     </div>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'space-between' }}>
                       <span className="mono" style={{ fontSize: 11, color: '#7dd3fc' }}>
-                        Pins: {item.pin_requirements.map((r) => `GP${r.recommended_gpio} (${r.role})`).join(', ')}
+                        {item.pin_requirements.length > 0
+                          ? `Pins: ${item.pin_requirements.map((r) => `GP${r.recommended_gpio} (${r.role})`).join(', ')}`
+                          : 'Inline / Power-Rail Part'}
                       </span>
-                      {reqCompanions > 0 && (
-                        <span className="badge-required">
-                          +{reqCompanions} req. board{reqCompanions > 1 ? 's' : ''}
-                        </span>
-                      )}
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        {defInline > 0 && (
+                          <span className="badge-optional">+{defInline} inline</span>
+                        )}
+                        {reqCompanions > 0 && (
+                          <span className="badge-required">
+                            +{reqCompanions} req. board{reqCompanions > 1 ? 's' : ''}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
               })}
             </div>
+
+            {pickItems.length < pickTotal && (
+              <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={pickLoading}
+                  onClick={() => loadPickCatalog(pickItems.length, true)}
+                >
+                  {pickLoading
+                    ? 'Loading…'
+                    : `Load More (${(pickTotal - pickItems.length).toLocaleString()} more)`}
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
@@ -341,24 +771,39 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
               {selectedCatalog && (
                 <>
                   <div className="callout">
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 4 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
                         <Sparkles size={14} color="#38bdf8" />
                         {selectedCatalog.name} ({selectedCatalog.part_number})
                       </div>
-                      {selectedCatalog.purchase_url && (
-                        <a
-                          href={selectedCatalog.purchase_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="buy-link"
-                        >
-                          Buy on {selectedCatalog.vendor ?? 'Store'} <ExternalLink size={11} />
-                        </a>
-                      )}
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        {selectedCatalog.datasheet_url && (
+                          <a
+                            href={selectedCatalog.datasheet_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="buy-link"
+                          >
+                            <FileText size={11} /> Datasheet
+                          </a>
+                        )}
+                        {selectedCatalog.purchase_url && (
+                          <a
+                            href={selectedCatalog.purchase_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="buy-link"
+                          >
+                            Buy on {selectedCatalog.vendor ?? 'Store'} <ExternalLink size={11} />
+                          </a>
+                        )}
+                      </div>
                     </div>
                     <div style={{ fontSize: 11.5, color: '#bae6fd', marginBottom: 4 }}>
                       <strong>Power:</strong> {selectedCatalog.supply_voltage}
+                      {selectedCatalog.i2c_addresses?.length
+                        ? ` · I2C: ${selectedCatalog.i2c_addresses.join(', ')}`
+                        : ''}
                     </div>
                     <div>{wiringHint}</div>
                     {formulaHint && (
@@ -372,7 +817,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                     <div className="companion-box">
                       <div className="companion-header">
                         <Layers size={12} />
-                        Required & Recommended Secondary Boards / Power
+                        Required &amp; Recommended Secondary Boards / Power
                       </div>
                       {selectedCatalog.companion_hardware.map((sub, i) => (
                         <div className="companion-item" key={i}>
@@ -444,6 +889,8 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                     <option value="pwm_output">PWM Output / Dimmer (Slider)</option>
                     <option value="analog_sensor">Analog Sensor (ADC Readback)</option>
                     <option value="digital_input">Digital Input (Open/Closed)</option>
+                    <option value="status_led">Status LED (On/Off)</option>
+                    <option value="passive_component">Passive / Supporting Electronic Component</option>
                   </select>
                 </div>
                 <div className="field">
@@ -487,6 +934,12 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                     <Plus size={12} /> Add Pin
                   </button>
                 </div>
+
+                {pins.length === 0 && (
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    No direct GPIO pins assigned (appropriate for standalone power-rail passives/regulators; click <strong>Add Pin</strong> if connected to a GPIO).
+                  </div>
+                )}
 
                 {pins.map((p, idx) => {
                   const conflictOwner = occupiedGpios.get(p.gpio);
@@ -563,7 +1016,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 })}
               </div>
 
-              {/* Calibration / Scale Factor & Non-Linear Curves */}
+              {/* NEW: Inline & Supporting Electronic Components (Resistors, Capacitors, Diodes, Level Shifters) */}
               <div
                 style={{
                   background: 'var(--bg-panel)',
@@ -576,218 +1029,440 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600 }}>
-                    <Info size={13} color="var(--accent)" />
-                    <span>Calibration & Scaling Curve</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600 }}>
+                    <Zap size={13} color="var(--emerald)" />
+                    <span>
+                      Inline &amp; Supporting Electronic Components ({inlineComponents.length})
+                    </span>
                   </div>
-                  <select
-                    className="select"
-                    style={{ width: 220, padding: '4px 8px', fontSize: 12 }}
-                    value={calMode}
-                    onChange={(e) =>
-                      setCalibrationMode(
-                        e.target.value as 'linear' | 'polynomial' | 'lookup_table' | 'steinhart_hart',
-                      )
-                    }
-                  >
-                    <option value="linear">Linear (raw × scale + offset)</option>
-                    <option value="polynomial">Polynomial (c₀ + c₁x + c₂x²…)</option>
-                    <option value="lookup_table">Lookup Table (piecewise points)</option>
-                    <option value="steinhart_hart">Steinhart-Hart (NTC Thermistor)</option>
-                  </select>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setInlinePickerOpen((o) => !o)}
+                    >
+                      <Search size={12} /> {inlinePickerOpen ? 'Hide Catalog Picker' : 'Pick from Catalog (1,000+)'}
+                    </button>
+                    <button type="button" className="btn btn-sm" onClick={addBlankInline}>
+                      <Plus size={12} /> Custom Inline Part
+                    </button>
+                  </div>
                 </div>
 
-                {calMode === 'linear' && (
-                  <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr 1fr 1fr' }}>
-                    <div className="field">
-                      <label>Scale Factor</label>
-                      <input
-                        type="number"
-                        step="any"
-                        className="input mono"
-                        value={config.scale}
-                        onChange={(e) => setConfig((c) => ({ ...c, scale: Number(e.target.value) }))}
-                      />
-                    </div>
-                    <div className="field">
-                      <label>Offset</label>
-                      <input
-                        type="number"
-                        step="any"
-                        className="input mono"
-                        value={config.offset}
-                        onChange={(e) => setConfig((c) => ({ ...c, offset: Number(e.target.value) }))}
-                      />
-                    </div>
-                    <div className="field">
-                      <label>Min</label>
-                      <input
-                        type="number"
-                        step="any"
-                        className="input mono"
-                        value={config.min_value}
-                        onChange={(e) => setConfig((c) => ({ ...c, min_value: Number(e.target.value) }))}
-                      />
-                    </div>
-                    <div className="field">
-                      <label>Max</label>
-                      <input
-                        type="number"
-                        step="any"
-                        className="input mono"
-                        value={config.max_value}
-                        onChange={(e) => setConfig((c) => ({ ...c, max_value: Number(e.target.value) }))}
-                      />
-                    </div>
-                  </div>
-                )}
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                  Track resistors, capacitors, flyback diodes, MOSFETs, or level shifters wired inline between this board and your Pico's pins or power rails.
+                </div>
 
-                {calMode === 'polynomial' && (
-                  <div className="field">
-                    <label>Coefficients [c₀, c₁, c₂, c₃…] (comma-separated, ascending powers of x)</label>
+                {/* One-click common inline passives */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                  {INLINE_QUICK_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ fontSize: 11, padding: '3px 8px' }}
+                      onClick={() => addInlineFromPreset(preset.item)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Searchable Basic/Passive Catalog Picker */}
+                {inlinePickerOpen && (
+                  <div
+                    style={{
+                      border: '1px solid var(--accent)',
+                      borderRadius: 'var(--radius-sm)',
+                      padding: 10,
+                      background: 'var(--bg-subtle)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
                     <input
-                      className="input mono"
-                      value={polyText}
-                      onChange={(e) => {
-                        setPolyText(e.target.value);
-                        const coeffs = e.target.value
-                          .split(',')
-                          .map((s) => Number(s.trim()))
-                          .filter((n) => !Number.isNaN(n));
-                        if (coeffs.length) {
-                          setConfig((c) => ({ ...c, calibration: { type: 'polynomial', coeffs } }));
-                        }
-                      }}
-                      placeholder="-58, 180, 0"
+                      className="input"
+                      placeholder="Search resistors (4.7k, 220, 10k), caps (100nF, 1000uF), diodes (1N4007, Zener), MOSFETs (IRLZ44N), optocouplers…"
+                      value={inlineSearch}
+                      onChange={(e) => setInlineSearch(e.target.value)}
+                      autoFocus
                     />
+                    <div style={{ maxHeight: 190, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      {inlineLoading ? (
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>Searching passive parts…</div>
+                      ) : inlineMatches.length === 0 ? (
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>No matching inline/passive parts found.</div>
+                      ) : (
+                        inlineMatches.map((part) => (
+                          <button
+                            key={part.id}
+                            type="button"
+                            className="btn btn-sm"
+                            style={{
+                              justifyContent: 'space-between',
+                              textAlign: 'left',
+                              width: '100%',
+                              padding: '6px 10px',
+                            }}
+                            onClick={() => addInlineFromCatalog(part)}
+                          >
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              <strong>{part.name}</strong>{' '}
+                              <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                                ({part.electrical_value || part.part_number})
+                              </span>
+                            </span>
+                            <span className="tag" style={{ fontSize: 10, flexShrink: 0 }}>+ Attach</span>
+                          </button>
+                        ))
+                      )}
+                    </div>
                   </div>
                 )}
 
-                {calMode === 'lookup_table' && config.calibration?.type === 'lookup_table' && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                        Piecewise linear interpolation points (Raw → Scaled)
-                      </span>
+                {/* Configured Inline Components List */}
+                {inlineComponents.map((inl) => (
+                  <div
+                    key={inl.id}
+                    style={{
+                      border: '1px solid var(--border)',
+                      borderRadius: 'var(--radius-sm)',
+                      padding: 9,
+                      background: 'var(--bg-subtle)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 7,
+                    }}
+                  >
+                    <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 110px 64px 30px', gap: 6, alignItems: 'center' }}>
+                      <input
+                        className="input"
+                        value={inl.name}
+                        onChange={(e) => updateInline(inl.id, { name: e.target.value })}
+                        placeholder="Part name (e.g. 4.7 kΩ Resistor)"
+                      />
+                      <input
+                        className="input mono"
+                        value={inl.value}
+                        onChange={(e) => updateInline(inl.id, { value: e.target.value })}
+                        placeholder="Value (4.7 kΩ)"
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        max={99}
+                        className="input mono"
+                        value={inl.quantity}
+                        onChange={(e) => updateInline(inl.id, { quantity: Number(e.target.value) })}
+                        title="Quantity"
+                      />
                       <button
                         type="button"
-                        className="btn btn-sm"
-                        onClick={() => {
-                          const pts = config.calibration?.type === 'lookup_table' ? config.calibration.points : [];
-                          setConfig((c) => ({
-                            ...c,
-                            calibration: { type: 'lookup_table', points: [...pts, [0, 0]] },
-                          }));
-                        }}
+                        className="btn btn-icon btn-ghost"
+                        style={{ color: 'var(--rose)' }}
+                        onClick={() => removeInline(inl.id)}
+                        title="Remove inline part"
                       >
-                        <Plus size={11} /> Add Point
+                        <Trash2 size={13} />
                       </button>
                     </div>
-                    {config.calibration.points.map((pt, idx) => (
-                      <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 30px', gap: 6 }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '120px 150px 160px 1fr', gap: 6, alignItems: 'center' }}>
+                      <select
+                        className="select"
+                        style={{ fontSize: 11.5 }}
+                        value={inl.part_type}
+                        onChange={(e) => updateInline(inl.id, { part_type: e.target.value })}
+                      >
+                        <option value="resistor">Resistor</option>
+                        <option value="capacitor">Capacitor</option>
+                        <option value="diode">Diode</option>
+                        <option value="mosfet">MOSFET</option>
+                        <option value="transistor">Transistor (BJT)</option>
+                        <option value="level_shifter">Level Shifter</option>
+                        <option value="regulator">Regulator</option>
+                        <option value="optocoupler">Optocoupler</option>
+                        <option value="fuse">Fuse / Polyfuse</option>
+                        <option value="relay">Relay</option>
+                        <option value="other">Other</option>
+                      </select>
+                      <select
+                        className="select"
+                        style={{ fontSize: 11.5 }}
+                        value={inl.placement}
+                        onChange={(e) => updateInline(inl.id, { placement: e.target.value })}
+                      >
+                        <option value="inline_series">Inline / Series</option>
+                        <option value="pull_up">Pull-Up to 3V3</option>
+                        <option value="pull_down">Pull-Down to GND</option>
+                        <option value="decoupling">Decoupling (VCC–GND)</option>
+                        <option value="voltage_divider">Voltage Divider</option>
+                        <option value="flyback">Flyback (Anti-Parallel)</option>
+                        <option value="level_shift">Level Shift (3.3V↔5V)</option>
+                        <option value="power_rail">Power Rail</option>
+                        <option value="custom">Custom</option>
+                      </select>
+                      <select
+                        className="select mono"
+                        style={{ fontSize: 11.5 }}
+                        value={inl.gpio != null ? String(inl.gpio) : 'power'}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === 'power') {
+                            updateInline(inl.id, { gpio: null, pin_role: 'power' });
+                          } else {
+                            const g = Number(v);
+                            const matched = pins.find((p) => p.gpio === g);
+                            updateInline(inl.id, { gpio: g, pin_role: matched?.role ?? null });
+                          }
+                        }}
+                      >
+                        <option value="power">Power / GND Rail</option>
+                        {pins.map((p) => (
+                          <option key={`${p.role}-${p.gpio}`} value={String(p.gpio)}>
+                            On GP{p.gpio} ({p.role})
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        className="input"
+                        style={{ fontSize: 11.5 }}
+                        value={inl.notes}
+                        onChange={(e) => updateInline(inl.id, { notes: e.target.value })}
+                        placeholder="Wiring note (e.g. between GP6 & 3V3)"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Calibration / Scale Factor & Non-Linear Curves */}
+              {kind !== 'passive_component' && (
+                <div
+                  style={{
+                    background: 'var(--bg-panel)',
+                    border: 'var(--border-width) solid var(--border)',
+                    borderRadius: 'var(--radius-md)',
+                    padding: 12,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600 }}>
+                      <Info size={13} color="var(--accent)" />
+                      <span>Calibration &amp; Scaling Curve</span>
+                    </div>
+                    <select
+                      className="select"
+                      style={{ width: 220, padding: '4px 8px', fontSize: 12 }}
+                      value={calMode}
+                      onChange={(e) =>
+                        setCalibrationMode(
+                          e.target.value as 'linear' | 'polynomial' | 'lookup_table' | 'steinhart_hart',
+                        )
+                      }
+                    >
+                      <option value="linear">Linear (raw × scale + offset)</option>
+                      <option value="polynomial">Polynomial (c₀ + c₁x + c₂x²…)</option>
+                      <option value="lookup_table">Lookup Table (piecewise points)</option>
+                      <option value="steinhart_hart">Steinhart-Hart (NTC Thermistor)</option>
+                    </select>
+                  </div>
+
+                  {calMode === 'linear' && (
+                    <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr 1fr 1fr' }}>
+                      <div className="field">
+                        <label>Scale Factor</label>
                         <input
                           type="number"
                           step="any"
                           className="input mono"
-                          value={pt[0]}
-                          onChange={(e) => {
-                            const nextPts: [number, number][] = (
-                              config.calibration?.type === 'lookup_table' ? config.calibration.points : []
-                            ).map((p, i) => (i === idx ? [Number(e.target.value), p[1]] : p));
-                            setConfig((c) => ({ ...c, calibration: { type: 'lookup_table', points: nextPts } }));
-                          }}
-                          placeholder="Raw"
+                          value={config.scale}
+                          onChange={(e) => setConfig((c) => ({ ...c, scale: Number(e.target.value) }))}
                         />
+                      </div>
+                      <div className="field">
+                        <label>Offset</label>
                         <input
                           type="number"
                           step="any"
                           className="input mono"
-                          value={pt[1]}
-                          onChange={(e) => {
-                            const nextPts: [number, number][] = (
-                              config.calibration?.type === 'lookup_table' ? config.calibration.points : []
-                            ).map((p, i) => (i === idx ? [p[0], Number(e.target.value)] : p));
-                            setConfig((c) => ({ ...c, calibration: { type: 'lookup_table', points: nextPts } }));
-                          }}
-                          placeholder="Scaled"
+                          value={config.offset}
+                          onChange={(e) => setConfig((c) => ({ ...c, offset: Number(e.target.value) }))}
                         />
+                      </div>
+                      <div className="field">
+                        <label>Min</label>
+                        <input
+                          type="number"
+                          step="any"
+                          className="input mono"
+                          value={config.min_value}
+                          onChange={(e) => setConfig((c) => ({ ...c, min_value: Number(e.target.value) }))}
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Max</label>
+                        <input
+                          type="number"
+                          step="any"
+                          className="input mono"
+                          value={config.max_value}
+                          onChange={(e) => setConfig((c) => ({ ...c, max_value: Number(e.target.value) }))}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {calMode === 'polynomial' && (
+                    <div className="field">
+                      <label>Coefficients [c₀, c₁, c₂, c₃…] (comma-separated, ascending powers of x)</label>
+                      <input
+                        className="input mono"
+                        value={polyText}
+                        onChange={(e) => {
+                          setPolyText(e.target.value);
+                          const coeffs = e.target.value
+                            .split(',')
+                            .map((s) => Number(s.trim()))
+                            .filter((n) => !Number.isNaN(n));
+                          if (coeffs.length) {
+                            setConfig((c) => ({ ...c, calibration: { type: 'polynomial', coeffs } }));
+                          }
+                        }}
+                        placeholder="-58, 180, 0"
+                      />
+                    </div>
+                  )}
+
+                  {calMode === 'lookup_table' && config.calibration?.type === 'lookup_table' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                          Piecewise linear interpolation points (Raw → Scaled)
+                        </span>
                         <button
                           type="button"
-                          className="btn btn-icon btn-ghost"
-                          style={{ color: 'var(--rose)' }}
+                          className="btn btn-sm"
                           onClick={() => {
-                            const nextPts = (
-                              config.calibration?.type === 'lookup_table' ? config.calibration.points : []
-                            ).filter((_, i) => i !== idx);
-                            setConfig((c) => ({ ...c, calibration: { type: 'lookup_table', points: nextPts } }));
+                            const pts = config.calibration?.type === 'lookup_table' ? config.calibration.points : [];
+                            setConfig((c) => ({
+                              ...c,
+                              calibration: { type: 'lookup_table', points: [...pts, [0, 0]] },
+                            }));
                           }}
                         >
-                          <Trash2 size={12} />
+                          <Plus size={11} /> Add Point
                         </button>
                       </div>
-                    ))}
-                  </div>
-                )}
-
-                {calMode === 'steinhart_hart' && config.calibration?.type === 'steinhart_hart' && (
-                  <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
-                    {(['a', 'b', 'c', 'r_series_ohms', 'v_ref'] as const).map((field) => {
-                      const sh = config.calibration as Extract<CalibrationCurve, { type: 'steinhart_hart' }>;
-                      return (
-                        <div className="field" key={field}>
-                          <label>{field}</label>
+                      {config.calibration.points.map((pt, idx) => (
+                        <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 30px', gap: 6 }}>
                           <input
                             type="number"
                             step="any"
                             className="input mono"
-                            value={sh[field]}
-                            onChange={(e) =>
-                              setConfig((c) => ({
-                                ...c,
-                                calibration: { ...sh, [field]: Number(e.target.value) },
-                              }))
-                            }
+                            value={pt[0]}
+                            onChange={(e) => {
+                              const nextPts: [number, number][] = (
+                                config.calibration?.type === 'lookup_table' ? config.calibration.points : []
+                              ).map((p, i) => (i === idx ? [Number(e.target.value), p[1]] : p));
+                              setConfig((c) => ({ ...c, calibration: { type: 'lookup_table', points: nextPts } }));
+                            }}
+                            placeholder="Raw"
                           />
+                          <input
+                            type="number"
+                            step="any"
+                            className="input mono"
+                            value={pt[1]}
+                            onChange={(e) => {
+                              const nextPts: [number, number][] = (
+                                config.calibration?.type === 'lookup_table' ? config.calibration.points : []
+                              ).map((p, i) => (i === idx ? [p[0], Number(e.target.value)] : p));
+                              setConfig((c) => ({ ...c, calibration: { type: 'lookup_table', points: nextPts } }));
+                            }}
+                            placeholder="Scaled"
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-icon btn-ghost"
+                            style={{ color: 'var(--rose)' }}
+                            onClick={() => {
+                              const nextPts = (
+                                config.calibration?.type === 'lookup_table' ? config.calibration.points : []
+                              ).filter((_, i) => i !== idx);
+                              setConfig((c) => ({ ...c, calibration: { type: 'lookup_table', points: nextPts } }));
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
                         </div>
-                      );
-                    })}
-                    <label className="perm-check" style={{ fontSize: 12, alignSelf: 'end', paddingBottom: 8 }}>
-                      <input
-                        type="checkbox"
-                        checked={config.calibration.output_fahrenheit}
-                        onChange={(e) => {
-                          const sh = config.calibration as Extract<CalibrationCurve, { type: 'steinhart_hart' }>;
-                          setConfig((c) => ({
-                            ...c,
-                            unit: e.target.checked ? '°F' : '°C',
-                            calibration: { ...sh, output_fahrenheit: e.target.checked },
-                          }));
-                        }}
-                      />
-                      <span>Output °F</span>
-                    </label>
-                  </div>
-                )}
-
-                {/* Live Calibration Tester */}
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', paddingTop: 6, borderTop: '1px dashed var(--border)' }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Test Raw Input:</span>
-                  <input
-                    className="input mono"
-                    style={{ width: 92, padding: '4px 8px', fontSize: 12 }}
-                    value={testRaw}
-                    onChange={(e) => setTestRaw(e.target.value)}
-                  />
-                  <button type="button" className="btn btn-sm" onClick={handleTestCalibration}>
-                    Preview Output
-                  </button>
-                  {testResult && (
-                    <span className="mono" style={{ fontSize: 12, color: 'var(--emerald)', fontWeight: 600 }}>
-                      {testResult}
-                    </span>
+                      ))}
+                    </div>
                   )}
+
+                  {calMode === 'steinhart_hart' && config.calibration?.type === 'steinhart_hart' && (
+                    <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
+                      {(['a', 'b', 'c', 'r_series_ohms', 'v_ref'] as const).map((field) => {
+                        const sh = config.calibration as Extract<CalibrationCurve, { type: 'steinhart_hart' }>;
+                        return (
+                          <div className="field" key={field}>
+                            <label>{field}</label>
+                            <input
+                              type="number"
+                              step="any"
+                              className="input mono"
+                              value={sh[field]}
+                              onChange={(e) =>
+                                setConfig((c) => ({
+                                  ...c,
+                                  calibration: { ...sh, [field]: Number(e.target.value) },
+                                }))
+                              }
+                            />
+                          </div>
+                        );
+                      })}
+                      <label className="perm-check" style={{ fontSize: 12, alignSelf: 'end', paddingBottom: 8 }}>
+                        <input
+                          type="checkbox"
+                          checked={config.calibration.output_fahrenheit}
+                          onChange={(e) => {
+                            const sh = config.calibration as Extract<CalibrationCurve, { type: 'steinhart_hart' }>;
+                            setConfig((c) => ({
+                              ...c,
+                              unit: e.target.checked ? '°F' : '°C',
+                              calibration: { ...sh, output_fahrenheit: e.target.checked },
+                            }));
+                          }}
+                        />
+                        <span>Output °F</span>
+                      </label>
+                    </div>
+                  )}
+
+                  {/* Live Calibration Tester */}
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', paddingTop: 6, borderTop: '1px dashed var(--border)' }}>
+                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Test Raw Input:</span>
+                    <input
+                      className="input mono"
+                      style={{ width: 92, padding: '4px 8px', fontSize: 12 }}
+                      value={testRaw}
+                      onChange={(e) => setTestRaw(e.target.value)}
+                    />
+                    <button type="button" className="btn btn-sm" onClick={handleTestCalibration}>
+                      Preview Output
+                    </button>
+                    {testResult && (
+                      <span className="mono" style={{ fontSize: 12, color: 'var(--emerald)', fontWeight: 600 }}>
+                        {testResult}
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             <div className="modal-footer">

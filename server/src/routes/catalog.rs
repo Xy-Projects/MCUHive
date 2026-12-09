@@ -1,6 +1,8 @@
 use crate::auth::{AuthUser, OwnerUser};
 use crate::calibration::apply_calibration;
-use crate::catalog::{builtin_catalog, find_catalog_item, recommend_pins};
+use crate::catalog::{
+    find_catalog_item, lookup_catalog_items, recommend_pins, search_catalog, CatalogSearchParams,
+};
 use crate::models::{
     adc_pico_w_gpios, valid_pico_w_gpios, CatalogHardware, ComponentConfig,
     ImportCatalogPackRequest,
@@ -8,7 +10,7 @@ use crate::models::{
 use crate::routes::devices::slugify_id;
 use crate::state::AppState;
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     Json,
 };
@@ -17,18 +19,97 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 
-pub async fn list_catalog(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let mut items = builtin_catalog();
-    if let Ok(db) = state.db.lock() {
-        if let Ok(custom) = db.list_custom_catalog() {
-            items.extend(custom);
-        }
-    }
+#[derive(Debug, Deserialize, Default)]
+pub struct CatalogQuery {
+    pub q: Option<String>,
+    pub category: Option<String>,
+    pub source: Option<String>,
+    pub kind: Option<String>,
+    pub inline_only: Option<bool>,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CatalogLookupQuery {
+    pub ids: String,
+}
+
+pub async fn list_catalog(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<CatalogQuery>,
+) -> Json<Value> {
+    let custom = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.list_custom_catalog().ok())
+        .unwrap_or_default();
+
+    let params = CatalogSearchParams {
+        q: query.q,
+        category: query.category,
+        source: query.source,
+        kind: query.kind,
+        inline_only: query.inline_only.unwrap_or(false),
+        limit: query.limit.unwrap_or(60).clamp(1, 500),
+        offset: query.offset.unwrap_or(0),
+    };
+    let res = search_catalog(&params, &custom);
+
     Json(json!({
-        "items": items,
+        "items": res.items,
+        "total": res.total,
+        "total_catalog_count": res.total_catalog_count,
+        "inline_part_count": res.inline_part_count,
+        "categories": res.categories,
+        "sources": res.sources,
+        "limit": params.limit,
+        "offset": params.offset,
         "valid_gpios": valid_pico_w_gpios(),
         "adc_gpios": adc_pico_w_gpios(),
     }))
+}
+
+pub async fn get_catalog_item(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<CatalogHardware>, (StatusCode, Json<Value>)> {
+    let custom = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.list_custom_catalog().ok())
+        .unwrap_or_default();
+    let Some(item) = find_catalog_item(&id, &custom) else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Catalog hardware not found" })),
+        ));
+    };
+    Ok(Json(item))
+}
+
+pub async fn lookup_catalog_batch(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<CatalogLookupQuery>,
+) -> Json<Value> {
+    let custom = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.list_custom_catalog().ok())
+        .unwrap_or_default();
+    let ids: Vec<String> = query
+        .ids
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(200)
+        .map(String::from)
+        .collect();
+    let items = lookup_catalog_items(&ids, &custom);
+    Json(json!({ "items": items }))
 }
 
 pub async fn recommend_for_device(
@@ -98,6 +179,7 @@ pub async fn upsert_custom_item(
         item.id = format!("custom-{}", slugify_id(&item.name));
     }
     item.custom = true;
+    item.source = "Custom".to_string();
 
     let db = state
         .db
@@ -167,6 +249,7 @@ pub async fn import_custom_pack(
             item.id = format!("custom-{}", slugify_id(&item.name));
         }
         item.custom = true;
+        item.source = "Custom".to_string();
         db.upsert_custom_catalog_item(&item)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
         imported += 1;

@@ -85,7 +85,23 @@ export type ComponentKind =
   | 'pwm_output'
   | 'analog_sensor'
   | 'digital_input'
-  | 'status_led';
+  | 'status_led'
+  | 'passive_component';
+
+export interface InlineComponent {
+  id: string;
+  catalog_id?: string | null;
+  name: string;
+  part_type: string;
+  value: string;
+  placement: string;
+  gpio?: number | null;
+  pin_role?: string | null;
+  quantity: number;
+  notes: string;
+  purchase_url?: string | null;
+  vendor?: string | null;
+}
 
 export interface PinBinding {
   role: string;
@@ -138,6 +154,7 @@ export interface DeviceComponent {
   pins: PinBinding[];
   config: ComponentConfig;
   state: ComponentState;
+  inline_components?: InlineComponent[];
 }
 
 export interface PinLiveState {
@@ -221,6 +238,11 @@ export interface CompanionHardware {
   vendor?: string | null;
 }
 
+export interface CatalogFacet {
+  name: string;
+  count: number;
+}
+
 export interface CatalogHardware {
   id: string;
   name: string;
@@ -235,8 +257,15 @@ export interface CatalogHardware {
   driver_hint: string;
   purchase_url?: string | null;
   vendor?: string | null;
+  datasheet_url?: string | null;
+  image_url?: string | null;
+  i2c_addresses?: string[];
+  source?: string;
+  electrical_value?: string | null;
+  is_inline_part?: boolean;
   pin_requirements: PinRequirement[];
   companion_hardware: CompanionHardware[];
+  default_inline_components?: InlineComponent[];
   default_config: ComponentConfig;
   secondary_unit?: string | null;
   custom?: boolean;
@@ -244,6 +273,13 @@ export interface CatalogHardware {
 
 export interface CatalogResponse {
   items: CatalogHardware[];
+  total: number;
+  total_catalog_count: number;
+  inline_part_count: number;
+  categories: CatalogFacet[];
+  sources: CatalogFacet[];
+  limit: number;
+  offset: number;
   valid_gpios: number[];
   adc_gpios: number[];
 }
@@ -276,6 +312,7 @@ export interface ComponentBlueprint {
   config: ComponentConfig;
   secondary_unit?: string | null;
   default_setpoint?: number | null;
+  inline_components?: InlineComponent[];
 }
 
 export interface DeviceBlueprint {

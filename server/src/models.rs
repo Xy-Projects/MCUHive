@@ -127,6 +127,47 @@ pub enum ComponentKind {
     AnalogSensor,
     DigitalInput,
     StatusLed,
+    PassiveComponent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InlineComponent {
+    pub id: String,
+    #[serde(default)]
+    pub catalog_id: Option<String>,
+    pub name: String,
+    /// "resistor" | "capacitor" | "diode" | "transistor" | "mosfet" | "level_shifter" | "regulator" | "optocoupler" | "fuse" | "relay" | "other"
+    #[serde(default = "default_inline_part_type")]
+    pub part_type: String,
+    #[serde(default)]
+    pub value: String,
+    /// "inline_series" | "pull_up" | "pull_down" | "decoupling" | "voltage_divider" | "flyback" | "level_shift" | "power_rail" | "custom"
+    #[serde(default = "default_inline_placement")]
+    pub placement: String,
+    #[serde(default)]
+    pub gpio: Option<u8>,
+    #[serde(default)]
+    pub pin_role: Option<String>,
+    #[serde(default = "default_inline_qty")]
+    pub quantity: u32,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub purchase_url: Option<String>,
+    #[serde(default)]
+    pub vendor: Option<String>,
+}
+
+fn default_inline_part_type() -> String {
+    "resistor".to_string()
+}
+
+fn default_inline_placement() -> String {
+    "inline_series".to_string()
+}
+
+fn default_inline_qty() -> u32 {
+    1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,6 +263,8 @@ pub struct DeviceComponent {
     pub pins: Vec<PinBinding>,
     pub config: ComponentConfig,
     pub state: ComponentState,
+    #[serde(default)]
+    pub inline_components: Vec<InlineComponent>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -357,6 +400,10 @@ pub struct CompanionHardware {
     pub vendor: Option<String>,
 }
 
+fn default_catalog_source() -> String {
+    "Curated".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogHardware {
     pub id: String,
@@ -372,8 +419,23 @@ pub struct CatalogHardware {
     pub driver_hint: String,
     pub purchase_url: Option<String>,
     pub vendor: Option<String>,
+    #[serde(default)]
+    pub datasheet_url: Option<String>,
+    #[serde(default)]
+    pub image_url: Option<String>,
+    #[serde(default)]
+    pub i2c_addresses: Vec<String>,
+    #[serde(default = "default_catalog_source")]
+    pub source: String,
+    #[serde(default)]
+    pub electrical_value: Option<String>,
+    #[serde(default)]
+    pub is_inline_part: bool,
     pub pin_requirements: Vec<PinRequirement>,
+    #[serde(default)]
     pub companion_hardware: Vec<CompanionHardware>,
+    #[serde(default)]
+    pub default_inline_components: Vec<InlineComponent>,
     pub default_config: ComponentConfig,
     pub secondary_unit: Option<String>,
     #[serde(default)]
@@ -541,6 +603,8 @@ pub struct UpsertComponentRequest {
     pub pins: Vec<PinBinding>,
     pub config: ComponentConfig,
     pub secondary_unit: Option<String>,
+    #[serde(default)]
+    pub inline_components: Vec<InlineComponent>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -592,6 +656,8 @@ pub struct ComponentBlueprint {
     pub config: ComponentConfig,
     pub secondary_unit: Option<String>,
     pub default_setpoint: Option<f64>,
+    #[serde(default)]
+    pub inline_components: Vec<InlineComponent>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

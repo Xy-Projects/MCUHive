@@ -1,8 +1,290 @@
 use crate::models::{
     adc_pico_w_gpios, valid_pico_w_gpios, CalibrationCurve, CatalogHardware, CompanionHardware,
-    ComponentConfig, ComponentKind, PinBinding, PinRequirement,
+    ComponentConfig, ComponentKind, InlineComponent, PinBinding, PinRequirement,
 };
-use std::collections::HashSet;
+use flate2::read::GzDecoder;
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
+use std::sync::OnceLock;
+
+static EMBEDDED_CATALOG_GZ: &[u8] = include_bytes!("../data/catalog_index.json.gz");
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CatalogFacet {
+    pub name: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CatalogSearchParams {
+    pub q: Option<String>,
+    pub category: Option<String>,
+    pub source: Option<String>,
+    pub kind: Option<String>,
+    pub inline_only: bool,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct CatalogSearchResult {
+    pub items: Vec<CatalogHardware>,
+    pub total: usize,
+    pub total_catalog_count: usize,
+    pub inline_part_count: usize,
+    pub categories: Vec<CatalogFacet>,
+    pub sources: Vec<CatalogFacet>,
+}
+
+pub struct CatalogIndex {
+    pub items: Vec<CatalogHardware>,
+    pub by_id: HashMap<String, usize>,
+    haystacks: Vec<String>,
+}
+
+fn build_haystack(item: &CatalogHardware) -> String {
+    let mut s = String::with_capacity(256);
+    s.push_str(&item.name);
+    s.push(' ');
+    s.push_str(&item.part_number);
+    s.push(' ');
+    s.push_str(&item.manufacturer);
+    s.push(' ');
+    s.push_str(&item.category);
+    s.push(' ');
+    s.push_str(&item.description);
+    s.push(' ');
+    s.push_str(&item.driver_hint);
+    s.push(' ');
+    s.push_str(&item.source);
+    if let Some(ev) = &item.electrical_value {
+        s.push(' ');
+        s.push_str(ev);
+    }
+    for addr in &item.i2c_addresses {
+        s.push(' ');
+        s.push_str(addr);
+    }
+    s.to_lowercase()
+}
+
+fn make_inline_part(
+    id: &str,
+    catalog_id: Option<&str>,
+    name: &str,
+    part_type: &str,
+    value: &str,
+    placement: &str,
+    pin_role: Option<&str>,
+    quantity: u32,
+    notes: &str,
+    purchase_url: Option<&str>,
+    vendor: Option<&str>,
+) -> InlineComponent {
+    InlineComponent {
+        id: id.to_string(),
+        catalog_id: catalog_id.map(String::from),
+        name: name.to_string(),
+        part_type: part_type.to_string(),
+        value: value.to_string(),
+        placement: placement.to_string(),
+        gpio: None,
+        pin_role: pin_role.map(String::from),
+        quantity,
+        notes: notes.to_string(),
+        purchase_url: purchase_url.map(String::from),
+        vendor: vendor.map(String::from),
+    }
+}
+
+fn enrich_flagship_item(item: &mut CatalogHardware) {
+    match item.id.as_str() {
+        "emc2101_fan" => {
+            item.i2c_addresses = vec!["0x4C".into()];
+        }
+        "bme280_climate" => {
+            item.i2c_addresses = vec!["0x76".into(), "0x77".into()];
+        }
+        "mcp9808_temp" => {
+            item.i2c_addresses = vec!["0x18".into(), "0x19".into(), "0x1A".into(), "0x1B".into()];
+        }
+        "sht40_climate" => {
+            item.i2c_addresses = vec!["0x44".into(), "0x45".into()];
+        }
+        "aht20_climate" => {
+            item.i2c_addresses = vec!["0x38".into()];
+        }
+        "scd40_co2" => {
+            item.i2c_addresses = vec!["0x62".into()];
+        }
+        "sparkfun_qwiic_relay" => {
+            item.i2c_addresses = vec!["0x18".into(), "0x19".into()];
+        }
+        "stemma_soil_moisture" => {
+            item.i2c_addresses = vec!["0x36".into(), "0x37".into(), "0x38".into(), "0x39".into()];
+        }
+        "ina219_power" => {
+            item.i2c_addresses = vec!["0x40".into(), "0x41".into(), "0x44".into(), "0x45".into()];
+        }
+        "ds18b20_temp" => {
+            item.default_inline_components = vec![make_inline_part(
+                "inl_ds18_pu",
+                Some("passive_res_4_7k"),
+                "4.7 kΩ 1/4W 1% Metal Film Resistor",
+                "resistor",
+                "4.7 kΩ",
+                "pull_up",
+                Some("data"),
+                1,
+                "Required 1-Wire pull-up connected between Yellow DQ data pin and 3V3 (Pin 36).",
+                Some("https://www.adafruit.com/product/4293"),
+                Some("Adafruit"),
+            )];
+        }
+        "ntc_10k_3950" => {
+            item.default_inline_components = vec![make_inline_part(
+                "inl_ntc_div",
+                Some("passive_res_10k"),
+                "10 kΩ 1/4W 1% Metal Film Resistor",
+                "resistor",
+                "10 kΩ 1%",
+                "voltage_divider",
+                Some("adc"),
+                1,
+                "Precision upper divider resistor between 3V3(OUT) (Pin 36) and ADC pin (GP26) for Steinhart-Hart calculation.",
+                Some("https://www.adafruit.com/product/4293"),
+                Some("Adafruit"),
+            )];
+        }
+        "tmp36_temp" => {
+            item.default_inline_components = vec![make_inline_part(
+                "inl_tmp36_cap",
+                Some("passive_cap_100nf"),
+                "100 nF (0.1 µF) 50V X7R Ceramic Capacitor",
+                "capacitor",
+                "100 nF",
+                "decoupling",
+                Some("power"),
+                1,
+                "Recommended decoupling cap across TMP36 +V and GND to reduce ADC noise.",
+                Some("https://www.adafruit.com/product/753"),
+                Some("Adafruit"),
+            )];
+        }
+        "neopixel_ws2812b" => {
+            item.default_inline_components = vec![
+                make_inline_part(
+                    "inl_np_res",
+                    Some("passive_res_330_ohm"),
+                    "330 Ω 1/4W 1% Metal Film Resistor",
+                    "resistor",
+                    "330 Ω",
+                    "inline_series",
+                    Some("data"),
+                    1,
+                    "Data-line protection resistor wired inline before the first NeoPixel DIN pin.",
+                    Some("https://www.adafruit.com/product/4293"),
+                    Some("Adafruit"),
+                ),
+                make_inline_part(
+                    "inl_np_cap",
+                    Some("passive_cap_1000uf_elec"),
+                    "1000 µF 16V–25V Electrolytic Capacitor",
+                    "capacitor",
+                    "1000 µF",
+                    "decoupling",
+                    Some("power"),
+                    1,
+                    "Bulk reservoir cap across external +5V and GND at strip power feed to absorb turn-on spikes.",
+                    Some("https://www.adafruit.com/product/1589"),
+                    Some("Adafruit"),
+                ),
+                make_inline_part(
+                    "inl_np_lvl",
+                    Some("passive_basic_74ahct125"),
+                    "74AHCT125 Quad 3.3V-to-5V High-Speed Level Shifter",
+                    "level_shifter",
+                    "3.3V → 5V",
+                    "level_shift",
+                    Some("data"),
+                    1,
+                    "Shifts Pico 3.3V data signal up to 5V logic for reliable long-strip NeoPixel timing.",
+                    Some("https://www.adafruit.com/product/1787"),
+                    Some("Adafruit"),
+                ),
+            ];
+        }
+        "noctua_nfp12_12v" => {
+            item.default_inline_components = vec![make_inline_part(
+                "inl_fan_lvl",
+                Some("passive_basic_74ahct125"),
+                "74AHCT125 Quad 3.3V-to-5V High-Speed Level Shifter",
+                "level_shifter",
+                "3.3V → 5V",
+                "level_shift",
+                Some("pwm"),
+                1,
+                "Optional: boosts 3.3V GP2 PWM signal to 5V for strict Intel 4-pin fan spec.",
+                Some("https://www.adafruit.com/product/1787"),
+                Some("Adafruit"),
+            )];
+        }
+        "dc_fan_mosfet" | "mosfet_pwm_dimmer" => {
+            item.default_inline_components = vec![make_inline_part(
+                "inl_mosfet_flyback",
+                Some("passive_diode_1n4007"),
+                "1N4007 Rectifier / Flyback Diode (1000V 1A)",
+                "diode",
+                "1N4007",
+                "flyback",
+                Some("power"),
+                1,
+                "Place anti-parallel across inductive DC fan/motor/solenoid loads (cathode band to +V).",
+                Some("https://www.adafruit.com/product/755"),
+                Some("Adafruit"),
+            )];
+        }
+        _ => {}
+    }
+}
+
+pub fn catalog_index() -> &'static CatalogIndex {
+    static INDEX: OnceLock<CatalogIndex> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut items = flagship_catalog();
+        for item in &mut items {
+            enrich_flagship_item(item);
+        }
+
+        let mut by_id: HashMap<String, usize> = HashMap::with_capacity(5200);
+        for (idx, it) in items.iter().enumerate() {
+            by_id.insert(it.id.clone(), idx);
+        }
+
+        let mut gz = GzDecoder::new(EMBEDDED_CATALOG_GZ);
+        let mut raw = String::new();
+        if gz.read_to_string(&mut raw).is_ok() {
+            if let Ok(extra) = serde_json::from_str::<Vec<CatalogHardware>>(&raw) {
+                items.reserve(extra.len());
+                for it in extra {
+                    if !by_id.contains_key(&it.id) {
+                        let idx = items.len();
+                        by_id.insert(it.id.clone(), idx);
+                        items.push(it);
+                    }
+                }
+            }
+        }
+
+        let haystacks = items.iter().map(build_haystack).collect();
+        CatalogIndex {
+            items,
+            by_id,
+            haystacks,
+        }
+    })
+}
 
 fn companion_stemma_relay(required: bool, connection: &str) -> CompanionHardware {
     CompanionHardware {
@@ -59,7 +341,7 @@ fn companion_barrel_jack(connection: &str) -> CompanionHardware {
     }
 }
 
-pub fn builtin_catalog() -> Vec<CatalogHardware> {
+fn flagship_catalog() -> Vec<CatalogHardware> {
     let all_gpios = valid_pico_w_gpios();
     let adc_gpios = adc_pico_w_gpios();
     let i2c_sda_gpios = vec![0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 26];
@@ -139,6 +421,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: Some("RPM".to_string()),
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -208,6 +497,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: Some("RPM".to_string()),
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -268,6 +564,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: Some("RPM".to_string()),
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -323,6 +626,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
 
@@ -376,6 +686,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: Some("%RH".to_string()),
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -427,6 +744,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -478,6 +802,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: Some("%RH".to_string()),
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -529,6 +860,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: Some("%RH".to_string()),
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -580,6 +918,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: Some("°F".to_string()),
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -622,6 +967,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -680,6 +1032,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
 
@@ -723,6 +1082,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -767,6 +1133,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -811,6 +1184,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -862,6 +1242,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
 
@@ -911,6 +1298,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -961,6 +1355,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1015,6 +1416,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
 
@@ -1068,6 +1476,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1119,6 +1534,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: Some("V".to_string()),
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1160,6 +1582,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1201,6 +1630,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1249,6 +1685,13 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 calibration: None,
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1299,17 +1742,247 @@ pub fn builtin_catalog() -> Vec<CatalogHardware> {
                 }),
             },
             secondary_unit: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Curated".to_string(),
+            electrical_value: None,
+            is_inline_part: false,
+            default_inline_components: vec![],
             custom: false,
         },
     ]
 }
 
 pub fn find_catalog_item(id: &str, custom_items: &[CatalogHardware]) -> Option<CatalogHardware> {
-    custom_items
-        .iter()
-        .find(|i| i.id == id)
-        .cloned()
-        .or_else(|| builtin_catalog().into_iter().find(|item| item.id == id))
+    if let Some(found) = custom_items.iter().find(|i| i.id == id) {
+        return Some(found.clone());
+    }
+    let idx = catalog_index();
+    idx.by_id.get(id).and_then(|&i| idx.items.get(i)).cloned()
+}
+
+pub fn lookup_catalog_items(ids: &[String], custom_items: &[CatalogHardware]) -> Vec<CatalogHardware> {
+    let idx = catalog_index();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for id in ids {
+        if !seen.insert(id.as_str()) {
+            continue;
+        }
+        if let Some(c) = custom_items.iter().find(|i| i.id == *id) {
+            out.push(c.clone());
+        } else if let Some(&pos) = idx.by_id.get(id) {
+            if let Some(item) = idx.items.get(pos) {
+                out.push(item.clone());
+            }
+        }
+    }
+    out
+}
+
+pub fn match_i2c_address_in_catalog(addr: u8) -> Vec<String> {
+    let hex = format!("0x{:02X}", addr);
+    let idx = catalog_index();
+    let mut matches: Vec<(i32, String)> = Vec::new();
+    for item in &idx.items {
+        if item.i2c_addresses.iter().any(|a| a.eq_ignore_ascii_case(&hex)) {
+            let prio = match item.source.as_str() {
+                "Curated" => 100,
+                "Adafruit" => 80,
+                "SparkFun" => 70,
+                _ => 50,
+            };
+            matches.push((prio, item.name.clone()));
+        }
+    }
+    matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut out = Vec::new();
+    for (_, name) in matches {
+        if !out.contains(&name) {
+            out.push(name);
+            if out.len() >= 8 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn kind_to_snake(kind: &ComponentKind) -> &'static str {
+    match kind {
+        ComponentKind::FanController => "fan_controller",
+        ComponentKind::TemperatureSensor => "temperature_sensor",
+        ComponentKind::HumiditySensor => "humidity_sensor",
+        ComponentKind::RelaySwitch => "relay_switch",
+        ComponentKind::PwmOutput => "pwm_output",
+        ComponentKind::AnalogSensor => "analog_sensor",
+        ComponentKind::DigitalInput => "digital_input",
+        ComponentKind::StatusLed => "status_led",
+        ComponentKind::PassiveComponent => "passive_component",
+    }
+}
+
+pub fn search_catalog(
+    params: &CatalogSearchParams,
+    custom_items: &[CatalogHardware],
+) -> CatalogSearchResult {
+    let idx = catalog_index();
+
+    let query_norm = params
+        .q
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_default();
+    let tokens: Vec<&str> = query_norm.split_whitespace().collect();
+
+    let cat_filter = params
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+    let src_filter = params
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+    let kind_filter = params
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+
+    let mut cat_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut src_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut inline_part_count = 0usize;
+
+    // Collect facet totals across all parts (custom + embedded)
+    for item in custom_items {
+        *cat_counts.entry(item.category.clone()).or_insert(0) += 1;
+        *src_counts.entry("Custom".to_string()).or_insert(0) += 1;
+        if item.is_inline_part || item.kind == ComponentKind::PassiveComponent {
+            inline_part_count += 1;
+        }
+    }
+    for item in &idx.items {
+        *cat_counts.entry(item.category.clone()).or_insert(0) += 1;
+        *src_counts.entry(item.source.clone()).or_insert(0) += 1;
+        if item.is_inline_part || item.kind == ComponentKind::PassiveComponent {
+            inline_part_count += 1;
+        }
+    }
+
+    let score_item = |item: &CatalogHardware, haystack: &str| -> Option<i32> {
+        if params.inline_only && !item.is_inline_part && item.kind != ComponentKind::PassiveComponent
+        {
+            return None;
+        }
+        if let Some(cf) = cat_filter {
+            if !item.category.eq_ignore_ascii_case(cf) {
+                return None;
+            }
+        }
+        if let Some(sf) = src_filter {
+            let item_src = if item.custom { "Custom" } else { item.source.as_str() };
+            if !item_src.eq_ignore_ascii_case(sf) {
+                return None;
+            }
+        }
+        if let Some(kf) = kind_filter {
+            if kind_to_snake(&item.kind) != kf {
+                return None;
+            }
+        }
+
+        let mut score: i32 = match (item.custom, item.source.as_str()) {
+            (true, _) => 90,
+            (_, "Curated") => 80,
+            (_, "Adafruit") => 40,
+            (_, "SparkFun") => 35,
+            _ => 20,
+        };
+
+        if !tokens.is_empty() {
+            for tok in &tokens {
+                if !haystack.contains(tok) {
+                    return None;
+                }
+            }
+            let name_l = item.name.to_lowercase();
+            let pn_l = item.part_number.to_lowercase();
+            if pn_l == query_norm || item.id.eq_ignore_ascii_case(&query_norm) {
+                score += 1000;
+            } else if pn_l.starts_with(&query_norm) || name_l.starts_with(&query_norm) {
+                score += 450;
+            } else if name_l.contains(&query_norm) || pn_l.contains(&query_norm) {
+                score += 220;
+            }
+            if item.purchase_url.is_some() {
+                score += 15;
+            }
+            if !item.i2c_addresses.is_empty() {
+                score += 10;
+            }
+        }
+        Some(score)
+    };
+
+    // Match custom items + embedded items
+    enum RefItem<'a> {
+        Custom(&'a CatalogHardware),
+        BuiltIn(usize),
+    }
+
+    let mut matched: Vec<(i32, usize, RefItem<'_>)> = Vec::new();
+    let mut seq = 0usize;
+
+    for item in custom_items {
+        let h = build_haystack(item);
+        if let Some(sc) = score_item(item, &h) {
+            matched.push((sc, seq, RefItem::Custom(item)));
+            seq += 1;
+        }
+    }
+    for (i, item) in idx.items.iter().enumerate() {
+        if let Some(sc) = score_item(item, &idx.haystacks[i]) {
+            matched.push((sc, seq, RefItem::BuiltIn(i)));
+            seq += 1;
+        }
+    }
+
+    matched.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let total = matched.len();
+
+    let items: Vec<CatalogHardware> = matched
+        .into_iter()
+        .skip(params.offset)
+        .take(params.limit)
+        .map(|(_, _, r)| match r {
+            RefItem::Custom(c) => c.clone(),
+            RefItem::BuiltIn(i) => idx.items[i].clone(),
+        })
+        .collect();
+
+    let mut categories: Vec<CatalogFacet> = cat_counts
+        .into_iter()
+        .map(|(name, count)| CatalogFacet { name, count })
+        .collect();
+    categories.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+
+    let mut sources: Vec<CatalogFacet> = src_counts
+        .into_iter()
+        .map(|(name, count)| CatalogFacet { name, count })
+        .collect();
+    sources.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+
+    CatalogSearchResult {
+        items,
+        total,
+        total_catalog_count: idx.items.len() + custom_items.len(),
+        inline_part_count,
+        categories,
+        sources,
+    }
 }
 
 /// Suggest conflict-free pins for a catalog item given the GPIOs already in use on a device.
@@ -1334,4 +2007,33 @@ pub fn recommend_pins(item: &CatalogHardware, used_gpios: &HashSet<u8>) -> Vec<P
         });
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_catalog_loads_thousands_of_parts_and_passives() {
+        let idx = catalog_index();
+        assert!(
+            idx.items.len() >= 4000,
+            "Expected >= 4000 catalog items, got {}",
+            idx.items.len()
+        );
+        let passives = search_catalog(
+            &CatalogSearchParams {
+                q: Some("4.7".into()),
+                inline_only: true,
+                limit: 20,
+                ..Default::default()
+            },
+            &[],
+        );
+        assert!(passives.total >= 1, "Expected 4.7k resistor match");
+        assert!(passives.items.iter().any(|i| i.id == "passive_res_4_7k"));
+
+        let i2c_76 = match_i2c_address_in_catalog(0x76);
+        assert!(!i2c_76.is_empty(), "Expected I2C 0x76 matches (BME280/BMP280)");
+    }
 }

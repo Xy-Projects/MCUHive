@@ -264,6 +264,7 @@ pub async fn add_component(
             secondary_unit: req.secondary_unit,
             ..Default::default()
         },
+        inline_components: req.inline_components,
     };
 
     {
@@ -357,6 +358,7 @@ pub async fn update_component(
             pins: req.pins,
             config: req.config,
             state: next_state,
+            inline_components: req.inline_components,
         };
         db.upsert_component(&updated)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;

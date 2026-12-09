@@ -24,7 +24,10 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
   const [wiringNotes, setWiringNotes] = useState('');
   const [formulaDescription, setFormulaDescription] = useState('scaled = (raw × scale) + offset');
   const [purchaseUrl, setPurchaseUrl] = useState('');
+  const [datasheetUrl, setDatasheetUrl] = useState('');
   const [vendor, setVendor] = useState('');
+  const [electricalValue, setElectricalValue] = useState('');
+  const [isInlinePart, setIsInlinePart] = useState(false);
 
   const [unit, setUnit] = useState('°F');
   const [scale, setScale] = useState(1.0);
@@ -93,9 +96,13 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
         supply_voltage: supplyVoltage.trim() || '3.3V',
         wiring_notes: wiringNotes.trim() || 'Wire according to manufacturer datasheet.',
         formula_description: formulaDescription.trim(),
-        driver_hint: 'custom',
+        driver_hint: isInlinePart ? 'passive_inline' : 'custom',
         purchase_url: purchaseUrl.trim() || null,
         vendor: vendor.trim() || null,
+        datasheet_url: datasheetUrl.trim() || null,
+        electrical_value: electricalValue.trim() || null,
+        is_inline_part: isInlinePart || kind === 'passive_component',
+        source: 'Custom',
         pin_requirements: pins.map((p) => ({
           ...p,
           allowed_gpios: p.mode === 'adc' ? [26, 27, 28] : validGpios,
@@ -163,12 +170,24 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
               <div className="field">
                 <label>Category</label>
                 <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
-                  <option>Cooling & Fans</option>
-                  <option>Temperature & Climate</option>
-                  <option>Switching & Relays</option>
-                  <option>Lighting & PWM</option>
-                  <option>Greenhouse & Power</option>
-                  <option>Security & Inputs</option>
+                  <option>Passive &amp; Basic Electronics</option>
+                  <option>Temperature &amp; Climate</option>
+                  <option>Cooling &amp; Fans</option>
+                  <option>Switching &amp; Relays</option>
+                  <option>Motors, Servos &amp; Actuators</option>
+                  <option>Lighting &amp; PWM</option>
+                  <option>Displays &amp; Indicators</option>
+                  <option>Motion &amp; IMU</option>
+                  <option>Distance &amp; Proximity</option>
+                  <option>Optical &amp; Light</option>
+                  <option>Gas &amp; Air Quality</option>
+                  <option>Power &amp; Current Sensing</option>
+                  <option>Power Supplies &amp; Regulators</option>
+                  <option>ADC, DAC &amp; IO Expanders</option>
+                  <option>Greenhouse &amp; Power</option>
+                  <option>Security &amp; Inputs</option>
+                  <option>Audio &amp; Sound</option>
+                  <option>RF, GPS &amp; Communications</option>
                   <option>Custom</option>
                 </select>
               </div>
@@ -192,6 +211,8 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
                   <option value="pwm_output">PWM Output</option>
                   <option value="analog_sensor">Analog Sensor</option>
                   <option value="digital_input">Digital Input</option>
+                  <option value="status_led">Status LED</option>
+                  <option value="passive_component">Passive / Inline Component</option>
                 </select>
               </div>
             </div>
@@ -209,6 +230,25 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
                 <label>Vendor</label>
                 <input className="input" value={vendor} onChange={(e) => setVendor(e.target.value)} placeholder="Adafruit, DigiKey…" />
               </div>
+            </div>
+
+            <div className="form-grid" style={{ gridTemplateColumns: '1.4fr 1fr auto', alignItems: 'end' }}>
+              <div className="field">
+                <label>Datasheet PDF URL (optional)</label>
+                <input className="input" value={datasheetUrl} onChange={(e) => setDatasheetUrl(e.target.value)} placeholder="https://.../datasheet.pdf" />
+              </div>
+              <div className="field">
+                <label>Electrical Value (optional)</label>
+                <input className="input mono" value={electricalValue} onChange={(e) => setElectricalValue(e.target.value)} placeholder="e.g., 4.7 kΩ, 100 nF, 1N4007" />
+              </div>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, paddingBottom: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={isInlinePart || kind === 'passive_component'}
+                  onChange={(e) => setIsInlinePart(e.target.checked)}
+                />
+                Inline / Passive Part
+              </label>
             </div>
 
             <div className="form-grid">

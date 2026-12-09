@@ -22,21 +22,11 @@ const PICO_DRIVERS_PY: &str = include_str!("../../../firmware/pico-micropython/d
 const AGENT_VERSION: &str = "0.6.0-mpy";
 
 fn match_i2c_address(addr: u8) -> Vec<String> {
-    match addr {
-        0x18 => vec![
-            "Adafruit MCP9808 High-Accuracy Temp Sensor".into(),
-            "SparkFun Qwiic Single Relay (0x18)".into(),
-        ],
-        0x19 => vec!["SparkFun Qwiic Single Relay (Alt Addr 0x19)".into()],
-        0x36 => vec!["Adafruit STEMMA Capacitive Soil Moisture Sensor".into()],
-        0x38 => vec!["Adafruit AHT20 Temperature & Humidity Sensor".into()],
-        0x40 => vec!["Adafruit INA219 High-Side Current & Voltage Sensor".into()],
-        0x44 => vec!["Adafruit Sensirion SHT40 Temp & Humidity Sensor".into()],
-        0x4C => vec!["Adafruit EMC2101 I2C PC Fan Controller & Temp Sensor".into()],
-        0x62 => vec!["Adafruit SCD-40 True CO2, Temp & Humidity Sensor".into()],
-        0x76 | 0x77 => vec!["Adafruit BME280 Temp, Humidity & Pressure Breakout".into()],
-        _ => vec!["Unrecognized I2C Device".into()],
+    let matches = crate::catalog::match_i2c_address_in_catalog(addr);
+    if !matches.is_empty() {
+        return matches;
     }
+    vec!["Unrecognized I2C Device".into()]
 }
 
 fn require_configure(

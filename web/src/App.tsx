@@ -1,29 +1,24 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   Bell,
   BookOpen,
-  Cpu,
   Download,
-  ExternalLink,
-  FileUp,
   GitBranch,
   Globe,
-  Layers,
   LogOut,
   Map as MapIcon,
   Plus,
   Settings,
   Sparkles,
-  Trash2,
   Users,
-  Zap,
 } from 'lucide-react';
 import { api, connectUiWebSocket } from './api';
 import { AdminUsersModal } from './components/AdminUsersModal';
 import { AlertsAuditView } from './components/AlertsAuditView';
 import { AuthScreen } from './components/AuthScreen';
 import { AutomationView } from './components/AutomationView';
+import { CatalogView } from './components/CatalogView';
 import { ComponentWizard } from './components/ComponentWizard';
 import { CustomCatalogModal } from './components/CustomCatalogModal';
 import { DeviceGroupsModal } from './components/DeviceGroupsModal';
@@ -90,9 +85,9 @@ export default function App() {
   const [wsConnected, setWsConnected] = useState(false);
 
   const [catalog, setCatalog] = useState<CatalogHardware[]>([]);
+  const [catalogTotalCount, setCatalogTotalCount] = useState(0);
+  const [catalogRefreshSeq, setCatalogRefreshSeq] = useState(0);
   const [validGpios, setValidGpios] = useState<number[]>([]);
-  const [catalogSearch, setCatalogSearch] = useState('');
-  const [catalogCategory, setCatalogCategory] = useState('All');
 
   const [telemetryByDevice, setTelemetryByDevice] = useState<Record<string, TelemetryPoint[]>>({});
   const [siteTelemetry, setSiteTelemetry] = useState<TelemetryPoint[]>([]);
@@ -117,10 +112,10 @@ export default function App() {
   const [showFloorplan, setShowFloorplan] = useState(false);
   const [showGroups, setShowGroups] = useState(false);
   const [showCustomCatalog, setShowCustomCatalog] = useState(false);
-  const catalogPackInputRef = useRef<HTMLInputElement | null>(null);
   const [wizardTarget, setWizardTarget] = useState<{
     device: Device;
     editing?: DeviceComponent | null;
+    preselectCatalogItem?: CatalogHardware | null;
   } | null>(null);
   const [seedingDemo, setSeedingDemo] = useState(false);
 
@@ -148,10 +143,12 @@ export default function App() {
 
   const refreshCatalog = useCallback(() => {
     api
-      .listCatalog()
+      .listCatalog({ limit: 60 })
       .then((res) => {
         setCatalog(res.items);
+        setCatalogTotalCount(res.total_catalog_count);
         setValidGpios(res.valid_gpios);
+        setCatalogRefreshSeq((n) => n + 1);
       })
       .catch(console.error);
   }, []);
@@ -480,28 +477,6 @@ export default function App() {
     }
   };
 
-  const categories = useMemo(
-    () => ['All', ...Array.from(new Set(catalog.map((c) => c.category)))],
-    [catalog],
-  );
-
-  const filteredCatalog = catalog.filter((item) => {
-    if (catalogCategory !== 'All' && item.category !== catalogCategory) return false;
-    const q = catalogSearch.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      item.name.toLowerCase().includes(q) ||
-      item.part_number.toLowerCase().includes(q) ||
-      item.manufacturer.toLowerCase().includes(q) ||
-      item.category.toLowerCase().includes(q) ||
-      item.description.toLowerCase().includes(q) ||
-      item.wiring_notes.toLowerCase().includes(q) ||
-      item.companion_hardware.some(
-        (sub) => sub.name.toLowerCase().includes(q) || sub.role.toLowerCase().includes(q),
-      )
-    );
-  });
-
   if (!authLoaded) {
     return (
       <div className="auth-page">
@@ -627,6 +602,13 @@ export default function App() {
             >
               <BookOpen size={14} />
               Catalog
+              {catalogTotalCount > 0 && (
+                <span className="tag mono" style={{ fontSize: 10, padding: '0px 5px', marginLeft: 4 }}>
+                  {catalogTotalCount >= 1000
+                    ? `${(catalogTotalCount / 1000).toFixed(1)}k`
+                    : catalogTotalCount}
+                </span>
+              )}
             </button>
           </nav>
         </div>
@@ -810,177 +792,20 @@ export default function App() {
         )}
 
         {tab === 'catalog' && (
-          <div className="catalog-page">
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'center', justifyContent: 'space-between' }}>
-              <div>
-                <h2 style={{ margin: 0, fontSize: 19 }}>
-                  Recognized Hardware Catalog ({catalog.length} Verified Parts)
-                </h2>
-                <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
-                  Real sensors, fan controllers, relay boards, MOSFET drivers, wiring guides, companion power boards, and direct purchase links for Pico W / Pico 2 W.
-                </p>
-              </div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                <input
-                  className="input"
-                  style={{ width: 280 }}
-                  placeholder="Search parts, relays, MOSFETs, NTC…"
-                  value={catalogSearch}
-                  onChange={(e) => setCatalogSearch(e.target.value)}
-                />
-                {user.is_owner && (
-                  <>
-                    <input
-                      ref={catalogPackInputRef}
-                      type="file"
-                      accept=".json,application/json"
-                      style={{ display: 'none' }}
-                      onChange={handleImportCustomCatalog}
-                    />
-                    <button className="btn btn-sm btn-primary" onClick={() => setShowCustomCatalog(true)}>
-                      <Plus size={13} /> Add Custom Part
-                    </button>
-                    <button className="btn btn-sm" onClick={() => catalogPackInputRef.current?.click()}>
-                      <FileUp size={13} /> Import Pack
-                    </button>
-                    <button className="btn btn-sm" onClick={handleExportCustomCatalog}>
-                      <Download size={13} /> Export Custom
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="category-pills">
-              {categories.map((cat) => (
-                <button
-                  key={cat}
-                  className={`category-pill ${catalogCategory === cat ? 'active' : ''}`}
-                  onClick={() => setCatalogCategory(cat)}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
-
-            <div className="catalog-grid">
-              {filteredCatalog.map((item) => (
-                <div className="catalog-card" key={item.id}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                    <div>
-                      <strong style={{ fontSize: 14.5 }}>{item.name}</strong>
-                      <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
-                        {item.manufacturer} · {item.part_number}
-                      </div>
-                    </div>
-                    <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
-                      {item.custom && (
-                        <span className="tag" style={{ color: 'var(--accent)', borderColor: 'var(--accent)' }}>
-                          Custom
-                        </span>
-                      )}
-                      <span className="tag">{item.category}</span>
-                      {item.custom && user.is_owner && (
-                        <button
-                          className="btn btn-icon btn-ghost"
-                          style={{ width: 24, height: 24, color: 'var(--rose)' }}
-                          title="Delete custom hardware"
-                          onClick={() => handleDeleteCustomCatalog(item.id)}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                    <span className="tag" style={{ color: 'var(--amber-text)', borderColor: 'var(--amber)' }}>
-                      <Zap size={10} style={{ marginRight: 4 }} />
-                      {item.supply_voltage}
-                    </span>
-                    {item.purchase_url && (
-                      <a
-                        href={item.purchase_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="buy-link"
-                      >
-                        Buy on {item.vendor ?? 'Store'} <ExternalLink size={11} />
-                      </a>
-                    )}
-                  </div>
-
-                  <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                    {item.description}
-                  </p>
-
-                  <div className="pin-badges">
-                    {item.pin_requirements.map((req) => (
-                      <span key={req.role} className="pin-pill mono">
-                        GP{req.recommended_gpio} · {req.role} ({req.mode})
-                      </span>
-                    ))}
-                  </div>
-
-                  <div className="callout" style={{ fontSize: 11.5, padding: '8px 10px' }}>
-                    <strong>Wiring:</strong> {item.wiring_notes}
-                    <div className="mono" style={{ marginTop: 4, color: 'var(--amber-text)' }}>
-                      Formula: {item.formula_description}
-                    </div>
-                  </div>
-
-                  {item.companion_hardware.length > 0 && (
-                    <div className="companion-box">
-                      <div className="companion-header">
-                        <Layers size={11} />
-                        Secondary / Companion Hardware ({item.companion_hardware.length})
-                      </div>
-                      {item.companion_hardware.map((sub, idx) => (
-                        <div className="companion-item" key={idx}>
-                          <div className="companion-item-top">
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                              <span className={sub.required ? 'badge-required' : 'badge-optional'}>
-                                {sub.required ? 'Required' : 'Optional'}
-                              </span>
-                              <strong style={{ fontSize: 11.5 }}>{sub.name}</strong>
-                            </div>
-                            {sub.purchase_url && (
-                              <a
-                                href={sub.purchase_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="buy-link"
-                                style={{ fontSize: 10, padding: '1px 6px' }}
-                              >
-                                {sub.vendor ?? 'Buy'} <ExternalLink size={10} />
-                              </a>
-                            )}
-                          </div>
-                          <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-                            {sub.connection}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {selectedDevice && selectedDevice.permissions.can_configure && (
-                    <button
-                      className="btn btn-sm"
-                      style={{ marginTop: 'auto', alignSelf: 'flex-start' }}
-                      onClick={() => {
-                        setTab('map');
-                        setWizardTarget({ device: selectedDevice, editing: null });
-                      }}
-                    >
-                      <Cpu size={13} />
-                      Attach to {selectedDevice.name}
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
+          <CatalogView
+            isOwner={user.is_owner}
+            selectedDevice={selectedDevice}
+            refreshTrigger={catalogRefreshSeq}
+            onOpenCustomModal={() => setShowCustomCatalog(true)}
+            onImportPack={handleImportCustomCatalog}
+            onExportCustom={handleExportCustomCatalog}
+            onDeleteCustom={handleDeleteCustomCatalog}
+            onAttachToDevice={(dev, item) => {
+              setTab('map');
+              setWizardTarget({ device: dev, editing: null, preselectCatalogItem: item });
+            }}
+            onCatalogStats={(total) => setCatalogTotalCount(total)}
+          />
         )}
       </main>
 
@@ -1079,6 +904,7 @@ export default function App() {
           catalog={catalog}
           validGpios={validGpios}
           editingComponent={wizardTarget.editing}
+          preselectCatalogItem={wizardTarget.preselectCatalogItem}
           onClose={() => setWizardTarget(null)}
           onSaved={(updatedDevice) => {
             setDevices((prev) => prev.map((d) => (d.id === updatedDevice.id ? updatedDevice : d)));

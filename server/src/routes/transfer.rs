@@ -32,6 +32,7 @@ pub fn device_to_blueprint(device: &Device) -> DeviceBlueprint {
             config: c.config.clone(),
             secondary_unit: c.state.secondary_unit.clone(),
             default_setpoint: c.state.setpoint,
+            inline_components: c.inline_components.clone(),
         })
         .collect();
 
@@ -250,6 +251,7 @@ pub async fn import_site(
                         secondary_unit: c_bp.secondary_unit.clone(),
                         ..Default::default()
                     },
+                    inline_components: c_bp.inline_components.clone(),
                 };
                 db.upsert_component(&comp)
                     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;

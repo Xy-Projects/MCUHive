@@ -15,6 +15,7 @@ import type {
   DeviceGroup,
   DevicePermissionOverride,
   DeviceSafetyConfig,
+  InlineComponent,
   LocalUsbDrive,
   MapZone,
   NotificationChannel,
@@ -208,6 +209,7 @@ export const api = {
       pins: PinBinding[];
       config: ComponentConfig;
       secondary_unit?: string | null;
+      inline_components?: InlineComponent[];
     },
   ) =>
     request<Device>(`/api/devices/${deviceId}/components`, {
@@ -226,6 +228,7 @@ export const api = {
       pins: PinBinding[];
       config: ComponentConfig;
       secondary_unit?: string | null;
+      inline_components?: InlineComponent[];
     },
   ) =>
     request<Device>(`/api/devices/${deviceId}/components/${componentId}`, {
@@ -247,7 +250,32 @@ export const api = {
       },
     ),
 
-  listCatalog: () => request<CatalogResponse>('/api/catalog'),
+  listCatalog: (params?: {
+    q?: string;
+    category?: string;
+    source?: string;
+    kind?: string;
+    inline_only?: boolean;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.q?.trim()) sp.set('q', params.q.trim());
+    if (params?.category && params.category !== 'All') sp.set('category', params.category);
+    if (params?.source && params.source !== 'All') sp.set('source', params.source);
+    if (params?.kind && params.kind !== 'All') sp.set('kind', params.kind);
+    if (params?.inline_only) sp.set('inline_only', 'true');
+    if (params?.limit != null) sp.set('limit', String(params.limit));
+    if (params?.offset != null) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return request<CatalogResponse>(`/api/catalog${qs ? `?${qs}` : ''}`);
+  },
+  getCatalogItem: (id: string) =>
+    request<CatalogHardware>(`/api/catalog/item/${encodeURIComponent(id)}`),
+  lookupCatalogBatch: (ids: string[]) =>
+    request<{ items: CatalogHardware[] }>(
+      `/api/catalog/lookup?ids=${encodeURIComponent(ids.join(','))}`,
+    ),
   upsertCustomCatalogItem: (item: CatalogHardware) =>
     request<CatalogHardware>('/api/catalog/custom', {
       method: 'POST',

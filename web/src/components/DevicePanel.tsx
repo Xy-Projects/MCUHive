@@ -8,6 +8,7 @@ import {
   Edit3,
   ExternalLink,
   Fan,
+  FileText,
   Gauge,
   Layers,
   Lock,
@@ -79,6 +80,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   const [draftName, setDraftName] = useState('');
   const [draftRoom, setDraftRoom] = useState('');
   const [sliderDrafts, setSliderDrafts] = useState<Record<string, number>>({});
+  const [resolvedCatalog, setResolvedCatalog] = useState<Record<string, CatalogHardware>>({});
 
   // Diagnostics / Hardware tools state
   const [i2cSda, setI2cSda] = useState(0);
@@ -123,6 +125,32 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
       });
     }
   }, [device?.id, device?.safety]);
+
+  // Batch-lookup any attached component catalog_ids not present on page 1 of the catalog
+  useEffect(() => {
+    if (!device) return;
+    const known = new Set(catalog.map((c) => c.id));
+    Object.keys(resolvedCatalog).forEach((k) => known.add(k));
+    const missing = Array.from(
+      new Set(
+        device.components
+          .map((c) => c.catalog_id)
+          .filter((id): id is string => Boolean(id) && !known.has(id as string)),
+      ),
+    );
+    if (missing.length === 0) return;
+    api
+      .lookupCatalogBatch(missing)
+      .then((res) => {
+        if (res.items.length === 0) return;
+        setResolvedCatalog((prev) => {
+          const next = { ...prev };
+          for (const it of res.items) next[it.id] = it;
+          return next;
+        });
+      })
+      .catch(() => {});
+  }, [device, catalog, resolvedCatalog]);
 
   if (!device) {
     return (
@@ -344,8 +372,10 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
               device.components.map((comp) => {
                 const isFan = comp.kind === 'fan_controller';
                 const isPwm = comp.kind === 'pwm_output';
-                const isTemp = comp.kind === 'temperature_sensor' || comp.kind === 'analog_sensor';
-                const isRelay = comp.kind === 'relay_switch';
+                const isTemp = comp.kind === 'temperature_sensor' || comp.kind === 'analog_sensor' || comp.kind === 'humidity_sensor';
+                const isRelay = comp.kind === 'relay_switch' || comp.kind === 'status_led';
+                const isPassive = comp.kind === 'passive_component';
+                const inlineParts = comp.inline_components ?? [];
 
                 const currentSlider =
                   sliderDrafts[comp.id] ?? comp.state.setpoint ?? comp.state.value ?? comp.config.min_value;
@@ -374,8 +404,30 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                         <div>
                           <div>{comp.name}</div>
                           <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 400 }}>
-                            {comp.hardware_label} · <span className="mono">{formatPinList(comp)}</span>
+                            {comp.hardware_label}
+                            {comp.pins.length > 0 ? (
+                              <> · <span className="mono">{formatPinList(comp)}</span></>
+                            ) : (
+                              <> · <span className="mono">Power / Inline Rail</span></>
+                            )}
                           </div>
+                          {inlineParts.length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                              {inlineParts.map((inl) => (
+                                <span
+                                  key={inl.id}
+                                  className="tag mono"
+                                  style={{ fontSize: 10, color: 'var(--emerald)', borderColor: 'var(--emerald)' }}
+                                  title={`${inl.name} (${inl.placement.replace(/_/g, ' ')}) — ${inl.notes}`}
+                                >
+                                  <Zap size={9} style={{ marginRight: 3 }} />
+                                  {inl.gpio != null ? `GP${inl.gpio}: ` : ''}
+                                  {inl.quantity > 1 ? `${inl.quantity}× ` : ''}
+                                  {inl.value || inl.name}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -537,6 +589,18 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                         </span>
                       </div>
                     )}
+
+                    {/* Standalone Passive / Supporting Electronic Component */}
+                    {isPassive && (
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <span className="tag mono" style={{ color: 'var(--emerald)', borderColor: 'var(--emerald)' }}>
+                          Passive / Supporting Circuit Part
+                        </span>
+                        <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                          Documented on board
+                        </span>
+                      </div>
+                    )}
                   </div>
                 );
               })
@@ -563,9 +627,10 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                   ) : (
                     device.components.map((comp) => {
                       const catItem = comp.catalog_id
-                        ? catalog.find((c) => c.id === comp.catalog_id)
+                        ? catalog.find((c) => c.id === comp.catalog_id) ?? resolvedCatalog[comp.catalog_id]
                         : undefined;
                       const companions = catItem?.companion_hardware ?? [];
+                      const inlineParts = comp.inline_components ?? [];
 
                       return (
                         <div className="hw-row" key={comp.id}>
@@ -573,9 +638,22 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                             <div style={{ minWidth: 0 }}>
                               <div style={{ fontSize: 12.5, fontWeight: 600, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                                 <span className="mono" style={{ color: 'var(--accent)' }}>
-                                  Pins {comp.pins.map((p) => p.gpio).join(', ')}
+                                  {comp.pins.length > 0
+                                    ? `Pins ${comp.pins.map((p) => p.gpio).join(', ')}`
+                                    : 'Power / Rail'}
                                 </span>
                                 <span>— {comp.hardware_label}</span>
+                                {catItem?.datasheet_url && (
+                                  <a
+                                    href={catItem.datasheet_url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="buy-link"
+                                    style={{ fontSize: 10, padding: '1px 6px' }}
+                                  >
+                                    <FileText size={10} /> Datasheet
+                                  </a>
+                                )}
                                 {catItem?.purchase_url && (
                                   <a
                                     href={catItem.purchase_url}
@@ -624,6 +702,47 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                               );
                             })}
                           </div>
+                          {inlineParts.length > 0 && (
+                            <div className="companion-box" style={{ marginTop: 4 }}>
+                              <div className="companion-header">
+                                <Zap size={11} />
+                                Inline Electronic Components ({inlineParts.length})
+                              </div>
+                              {inlineParts.map((inl) => (
+                                <div className="companion-item" key={inl.id}>
+                                  <div className="companion-item-top">
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                      <span className="tag mono" style={{ fontSize: 10, color: 'var(--emerald)', borderColor: 'var(--emerald)' }}>
+                                        {inl.gpio != null ? `GP${inl.gpio}` : 'Power / GND'} ──[ {inl.placement.replace(/_/g, ' ')} ]──
+                                      </span>
+                                      <strong style={{ fontSize: 11.5 }}>
+                                        {inl.quantity > 1 ? `${inl.quantity}× ` : ''}
+                                        {inl.value ? `${inl.value} · ` : ''}
+                                        {inl.name}
+                                      </strong>
+                                    </div>
+                                    {inl.purchase_url && (
+                                      <a
+                                        href={inl.purchase_url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="buy-link"
+                                        style={{ fontSize: 10, padding: '1px 6px' }}
+                                      >
+                                        {inl.vendor ?? 'Buy'} <ExternalLink size={10} />
+                                      </a>
+                                    )}
+                                  </div>
+                                  {inl.notes && (
+                                    <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                                      {inl.notes}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
                           {companions.length > 0 && (
                             <div className="companion-box" style={{ marginTop: 4 }}>
                               <div className="companion-header">
