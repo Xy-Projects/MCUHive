@@ -156,6 +156,19 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
       .catch(() => {});
   }, [device, catalog, resolvedCatalog]);
 
+  useEffect(() => {
+    let active = true;
+    api
+      .getFirmwareInfo()
+      .then((info) => {
+        if (active) setServerAgentVersion(info.agent_version);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   if (!device) {
     return (
       <aside className="side-panel" style={{ justifyContent: 'center', alignItems: 'center', padding: 28 }}>
@@ -243,19 +256,6 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
       setTestingPin(false);
     }
   };
-
-  useEffect(() => {
-    let active = true;
-    api
-      .getFirmwareInfo()
-      .then((info) => {
-        if (active) setServerAgentVersion(info.agent_version);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const handlePushOta = async () => {
     setToolMsg(null);
