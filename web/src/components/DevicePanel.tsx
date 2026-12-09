@@ -635,9 +635,48 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                       )}
                     </div>
 
-                    {/* Fan Controller or PWM Slider */}
+                    {/* Fan Controller or PWM / Servo Slider */}
                     {(isFan || isPwm) && (
                       <>
+                        {(comp.config.pulse_ms ?? 0) > 0 && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                              padding: '8px 10px',
+                              borderRadius: 8,
+                              background: 'rgba(56, 189, 248, 0.08)',
+                              border: '1px solid rgba(56, 189, 248, 0.35)',
+                              marginBottom: 8,
+                            }}
+                          >
+                            <div>
+                              <div className="mono" style={{ fontSize: 12, fontWeight: 700, color: '#38bdf8' }}>
+                                MOMENTARY SERVO TAP ({comp.config.pulse_ms} ms)
+                              </div>
+                              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                                Swings to press angle, holds {comp.config.pulse_ms} ms, returns &amp; relaxes
+                              </div>
+                            </div>
+                            <button
+                              disabled={!canControl}
+                              className="btn btn-primary btn-sm"
+                              onClick={() =>
+                                onSendCommand(
+                                  device.id,
+                                  comp.id,
+                                  currentSlider > comp.config.min_value ? currentSlider : 75,
+                                )
+                              }
+                            >
+                              <Zap size={13} />
+                              Press ({Math.round(currentSlider > comp.config.min_value ? currentSlider : 75)}
+                              {comp.config.unit})
+                            </button>
+                          </div>
+                        )}
                         <div className="big-readout">
                           <div className="mono">
                             <span className="big-value">{Math.round(currentSlider)}</span>
@@ -776,38 +815,59 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                       </>
                     )}
 
-                    {/* Relay Switch */}
+                    {/* Relay Switch or Momentary Pushbutton Tapper */}
                     {isRelay && (
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span
-                          className="mono"
-                          style={{
-                            fontSize: 18,
-                            fontWeight: 700,
-                            color:
+                      (comp.config.pulse_ms ?? 0) > 0 ? (
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                          <div>
+                            <span className="mono" style={{ fontSize: 14, fontWeight: 700, color: '#38bdf8' }}>
+                              MOMENTARY ({comp.config.pulse_ms} ms)
+                            </span>
+                            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                              Auto-releases locally on Pico after each tap
+                            </div>
+                          </div>
+                          <button
+                            disabled={!canControl}
+                            className="btn btn-primary"
+                            onClick={() => onSendCommand(device.id, comp.id, 1)}
+                          >
+                            <Zap size={14} />
+                            Tap Button
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <span
+                            className="mono"
+                            style={{
+                              fontSize: 18,
+                              fontWeight: 700,
+                              color:
+                                (comp.state.setpoint ?? comp.state.value ?? 0) > 0.5
+                                  ? 'var(--emerald)'
+                                  : 'var(--text-muted)',
+                            }}
+                          >
+                            {(comp.state.setpoint ?? comp.state.value ?? 0) > 0.5 ? 'ACTIVE (ON)' : 'OFF'}
+                          </span>
+                          <button
+                            disabled={!canControl}
+                            className={`btn ${
                               (comp.state.setpoint ?? comp.state.value ?? 0) > 0.5
-                                ? 'var(--emerald)'
-                                : 'var(--text-muted)',
-                          }}
-                        >
-                          {(comp.state.setpoint ?? comp.state.value ?? 0) > 0.5 ? 'ACTIVE (ON)' : 'OFF'}
-                        </span>
-                        <button
-                          disabled={!canControl}
-                          className={`btn ${
-                            (comp.state.setpoint ?? comp.state.value ?? 0) > 0.5
-                              ? 'btn-danger'
-                              : 'btn-emerald'
-                          }`}
-                          onClick={() => {
-                            const currentlyOn = (comp.state.setpoint ?? comp.state.value ?? 0) > 0.5;
-                            onSendCommand(device.id, comp.id, currentlyOn ? 0 : 1);
-                          }}
-                        >
-                          <Power size={14} />
-                          {(comp.state.setpoint ?? comp.state.value ?? 0) > 0.5 ? 'Turn Off' : 'Turn On'}
-                        </button>
-                      </div>
+                                ? 'btn-danger'
+                                : 'btn-emerald'
+                            }`}
+                            onClick={() => {
+                              const currentlyOn = (comp.state.setpoint ?? comp.state.value ?? 0) > 0.5;
+                              onSendCommand(device.id, comp.id, currentlyOn ? 0 : 1);
+                            }}
+                          >
+                            <Power size={14} />
+                            {(comp.state.setpoint ?? comp.state.value ?? 0) > 0.5 ? 'Turn Off' : 'Turn On'}
+                          </button>
+                        </div>
+                      )
                     )}
 
                     {/* Digital Input */}

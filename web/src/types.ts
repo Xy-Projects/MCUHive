@@ -131,6 +131,7 @@ export interface ComponentConfig {
   max_value: number;
   pwm_freq_hz?: number | null;
   poll_interval_ms?: number | null;
+  pulse_ms?: number | null;
   invert: boolean;
   calibration?: CalibrationCurve | null;
 }

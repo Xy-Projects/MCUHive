@@ -1058,7 +1058,7 @@ _ATTACHABLE_ALLOW_RE = re.compile(
 def is_non_attachable_item(item: dict[str, Any]) -> bool:
     """Returns True if a scraped vendor storefront item is merchandise/SBC/card noise, not an attachable part."""
     src = str(item.get("source") or "")
-    if src in ("Curated", "KiCad", "Fritzing", "SparkFun", "ESPHome", "RadioShack", "DFRobot", "Seeed Studio", "Blakadder", "OpenBeken"):
+    if src in ("Curated", "KiCad", "Fritzing", "SparkFun", "ESPHome", "ESPHome Devices", "RadioShack", "DFRobot", "Seeed Studio", "Blakadder", "OpenBeken", "iFixit"):
         return False
     if item.get("is_inline_part"):
         return False
@@ -1355,7 +1355,7 @@ _NATIVE_DRIVER_RE = re.compile(
     r"tmp102|tmp117|lm75|mlx90614|ds3231|ds18b20|dht(11|22)|am2302|"
     r"bh1750|veml7700|tsl2591|tcs34725|ina219|ina260|ina3221|ads1[01]15|"
     r"mcp4725|pca9685|emc2101|qwiic.*relay|stemma.*soil|neopixel|ws2812|"
-    r"hx711|max6675|hc-sr04|2760342|276-0342|ping\)\)\)|sct-?013"
+    r"hx711|max6675|hc-sr04|2760342|276-0342|ping\)\)\)|sct-?013|servo_pusher"
     r")"
 )
 
@@ -1377,18 +1377,24 @@ def enrich_and_classify_item(item: dict[str, Any], had_raw_pin_guide: bool) -> d
     ident = f"{item.get('id', '')} {name} {pn} {desc}"
     low = ident.lower()
 
-    # 1. Canonical chip match (prefer specific match on name + part_number first)
+    # 1. Canonical chip match (prefer specific match on name + part_number first; never hijack appliance blueprints/teardowns)
+    is_appliance_item = (
+        item.get("form_factor") == "appliance"
+        or item.get("category") == "Home Appliances & Retrofits"
+        or src in ("Blakadder", "OpenBeken", "iFixit", "ESPHome Devices")
+    )
     matched_chip: dict[str, Any] | None = None
     name_pn = f"{name} {pn}"
-    for chip in CANONICAL_CHIPS:
-        if re.search(chip["re"], name_pn, re.I):
-            matched_chip = chip
-            break
-    if matched_chip is None and not item.get("is_inline_part"):
+    if not is_appliance_item:
         for chip in CANONICAL_CHIPS:
-            if re.search(chip["re"], ident, re.I):
+            if re.search(chip["re"], name_pn, re.I):
                 matched_chip = chip
                 break
+        if matched_chip is None and not item.get("is_inline_part"):
+            for chip in CANONICAL_CHIPS:
+                if re.search(chip["re"], ident, re.I):
+                    matched_chip = chip
+                    break
 
     chip_upgraded = False
     if matched_chip and not item.get("is_inline_part"):
@@ -1500,7 +1506,7 @@ def enrich_and_classify_item(item: dict[str, Any], had_raw_pin_guide: bool) -> d
         form_factor = "passive"
     elif src == "KiCad":
         form_factor = "bare_ic"
-    elif src in ("Blakadder", "OpenBeken") or item.get("category") == "Home Appliances & Retrofits":
+    elif src in ("Blakadder", "OpenBeken", "iFixit", "ESPHome Devices") or item.get("category") == "Home Appliances & Retrofits":
         form_factor = "appliance"
     elif item.get("category") in ("Switching & Relays", "Cooling & Fans", "Motors, Servos & Actuators", "Power Supplies & Regulators") or any(
         k in name.lower() for k in ("relay", "fan", "motor", "servo", "pump", "solenoid", "transformer", "sct-013", "ultrasonic")
@@ -1513,9 +1519,11 @@ def enrich_and_classify_item(item: dict[str, Any], had_raw_pin_guide: bool) -> d
     # 6. Assign verification: "verified" | "schematic" | "inferred"
     if src == "Curated":
         verification = "verified"
+    elif src == "iFixit" and item.get("verification") in ("schematic", "inferred"):
+        verification = str(item["verification"])
     elif had_raw_pin_guide and matched_chip and matched_chip.get("native") and form_factor != "bare_ic":
         verification = "verified"
-    elif had_raw_pin_guide or src in ("KiCad", "Fritzing", "SparkFun", "ESPHome", "RadioShack", "DFRobot", "Seeed Studio", "Blakadder", "OpenBeken") or chip_upgraded:
+    elif had_raw_pin_guide or src in ("KiCad", "Fritzing", "SparkFun", "ESPHome", "ESPHome Devices", "RadioShack", "DFRobot", "Seeed Studio", "Blakadder", "OpenBeken") or chip_upgraded:
         verification = "schematic"
     else:
         verification = "inferred"
@@ -1531,7 +1539,7 @@ def enrich_and_classify_item(item: dict[str, Any], had_raw_pin_guide: bool) -> d
         or {"miso", "sck", "cs"}.issubset(roles)
         or {"tx", "rx"}.issubset(roles)
     )
-    if (matched_chip and matched_chip.get("native")) or _NATIVE_DRIVER_RE.search(name_pn) or (
+    if (matched_chip and matched_chip.get("native")) or _NATIVE_DRIVER_RE.search(f"{name_pn} {item.get('driver_hint', '')}") or (
         item.get("id", "") in ("emc2101_fan", "bme280_climate", "mcp9808_temp", "sht40_climate", "aht20_climate", "ina219_power", "sparkfun_qwiic_relay", "neopixel_ws2812b", "ds18b20_temp")
     ):
         driver_support = "native"

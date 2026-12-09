@@ -446,14 +446,22 @@ pub async fn send_component_command(
             .find(|c| c.id == component_id)
             .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({ "error": "Component not found" }))))?;
 
+        let is_momentary = comp.config.pulse_ms.unwrap_or(0) > 0;
         let clamped = req
             .value
             .clamp(comp.config.min_value, comp.config.max_value);
         let cname = comp.name.clone();
         let cunit = comp.config.unit.clone();
         let mut st = comp.state;
-        st.setpoint = Some(clamped);
-        st.value = Some(clamped);
+        // For momentary pulse outputs (button tappers / servo pushers), keep stored resting state
+        // at min_value so a Pico reboot or config sync can NEVER replay an old button press!
+        let stored_val = if is_momentary {
+            comp.config.min_value
+        } else {
+            clamped
+        };
+        st.setpoint = Some(stored_val);
+        st.value = Some(stored_val);
         st.updated_at = Some(now_iso.clone());
 
         db.update_component_state(&component_id, &st)

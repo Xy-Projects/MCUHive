@@ -20,6 +20,7 @@ Outputs: server/data/catalog_index.json.gz (embedded into mcuhive-server at comp
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import gzip
 import html
 import json
@@ -27,6 +28,9 @@ import os
 import re
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
@@ -142,9 +146,10 @@ def make_config(
     max_value: float = 100.0,
     pwm_freq_hz: int | None = None,
     poll_interval_ms: int | None = 2000,
+    pulse_ms: int | None = None,
     invert: bool = False,
 ) -> dict[str, Any]:
-    return {
+    cfg: dict[str, Any] = {
         "unit": unit,
         "scale": scale,
         "offset": offset,
@@ -155,6 +160,9 @@ def make_config(
         "invert": invert,
         "calibration": None,
     }
+    if pulse_ms is not None:
+        cfg["pulse_ms"] = pulse_ms
+    return cfg
 
 
 # ============================================================================
@@ -2531,22 +2539,108 @@ def build_appliance_blueprints_catalog() -> list[dict[str, Any]]:
         "Digital Appliance Pushbutton Tapper (PC817 Optocoupler — Hot-Chassis Safe)",
         "APP-OPTO-BTN",
         "relay_switch",
-        "Safely press tactile front-panel buttons on digital coffee makers, espresso machines, microwaves, air purifiers, or treadmills from a Pico GPIO using a PC817 optocoupler for 100% galvanic isolation from non-isolated ('hot-chassis') appliance PCBs.",
-        "3.3V Pico LED Drive (Galvanically Isolated Output)",
-        "⚡ HOT-CHASSIS SAFETY: Many cheap appliances float their 5V logic rail directly on AC mains! NEVER connect Pico GND to an appliance control board. Drive PC817 Pin 1 (Anode) via 220 Ω from Pico GP14 and Pin 2 (Cathode) to Pico GND; solder isolated Pins 4 (Collector) & 3 (Emitter) across the appliance's tactile button pads (check DC polarity with multimeter first).",
-        "Pulse GP14 HIGH for 200–500 ms to simulate a finger button press.",
+        "Option A (Internal Mod): Safely press tactile front-panel buttons on digital coffee makers (Ninja, Keurig, Cuisinart, Breville), espresso machines, microwaves, or air purifiers from a Pico GPIO using a PC817 optocoupler (5 kV isolation) with automatic 350 ms momentary button-tap pulse.",
+        "3.3V Pico LED Drive (5 kV Galvanically Isolated Output)",
+        "⚡ HOT-CHASSIS SAFETY: Unplug appliance before opening! Many appliances float their 5V logic rail directly on AC mains — NEVER connect Pico GND to an appliance PCB! Step 1: With appliance unplugged, find the 2 diagonal legs of the tactile Start/Brew switch that beep in continuity when pressed. Step 2: Carefully check DC voltage across those 2 pads while powered (typically 3.3–5V idle → 0V pressed) to mark (+) and (-). Step 3: Unplug again; wire PC817 Pin 1 (Anode) via 220 Ω to Pico GP14, Pin 2 (Cathode) to Pico GND, Pin 4 (Collector) to Button (+), and Pin 3 (Emitter) to Button (-). Momentary pulse_ms=350 automatically releases after each tap!",
+        "Momentary 350 ms tap (pulse_ms=350) simulates a crisp finger press; works with One-Shot Daily Timers!",
         "digital_out",
         [make_pin_req("button", "Optocoupler LED Drive (via 220Ω)", "digital_out", 14, ALL_GPIOS)],
         [
+            make_guide_row("⚡ Bench Safety", "Unplug AC Mains First!", "external", "Unplug appliance and wait 60s for bulk caps to discharge before opening the bezel. NEVER share Pico GND with an appliance control board!"),
+            make_guide_row("🔍 Multimeter Check", "Tactile Button (+) & (-) Pads", "optional", "Unplugged: verify continuity beep across 2 diagonal switch legs when pressed. Powered briefly: measure idle DC volts (3.3–5V → 0V pressed) to identify (+) & (-). If capacitive touch or >12V AC, use Option B (SG90 Servo Pusher) instead!"),
             make_guide_row("PC817 Pin 1 (Anode)", "Pico GP14 (Pin 19) via 220 Ω", "gpio", "Drives internal IR LED (~9 mA @ 3.3V) safely within Pico GPIO limits.", pin_role="button"),
             make_guide_row("PC817 Pin 2 (Cathode)", "Pico GND (Pin 38)", "ground", "Pico-side ground ONLY — do NOT bridge to appliance ground!"),
-            make_guide_row("PC817 Pin 4 (Collector)", "Appliance Tactile Switch (+) Pad", "external", "Isolated output — wire to the more positive pad of the appliance's pushbutton."),
-            make_guide_row("PC817 Pin 3 (Emitter)", "Appliance Tactile Switch (-) Pad", "external", "Isolated output — wire to the lower-voltage pad of the appliance's pushbutton (swap 3/4 if button doesn't trigger)."),
+            make_guide_row("PC817 Pin 4 (Collector)", "Appliance Tactile Switch (+) Pad", "external", "5 kV isolated output — wire to the more positive pad of the appliance's pushbutton."),
+            make_guide_row("PC817 Pin 3 (Emitter)", "Appliance Tactile Switch (-) Pad", "external", "5 kV isolated output — wire to the lower-voltage pad of the pushbutton (swap pins 3 & 4 if it doesn't trigger)."),
         ],
-        make_config("state", min_value=0.0, max_value=1.0),
+        make_config("state", min_value=0.0, max_value=1.0, pulse_ms=350),
         [
             make_inline("inl_opto_ic", "PC817 / LTV-817 Optocoupler (4-Pin DIP, 5kV Isolation)", "other", "PC817", "inline_series", "Provides 5,000 Vrms galvanic isolation between Pico and appliance PCB.", catalog_id="passive_basic_pc817", pin_role="button"),
             make_inline("inl_opto_r", "220 Ω 1/4W 1% Metal Film Resistor", "resistor", "220 Ω", "inline_series", "Current-limiting resistor in series between Pico GPIO and PC817 Pin 1.", catalog_id="passive_res_220_ohm", pin_role="button"),
+        ],
+    )
+
+    # 2b. Zero-Opening Micro-Servo Button Pusher (Option B — Tactile & Capacitive Touch!)
+    add_app(
+        "appliance_servo_button_pusher",
+        "Zero-Opening Appliance Button Pusher (SG90 / MG90S Micro-Servo — Fingerbot Style)",
+        "APP-SERVO-PUSH",
+        "pwm_output",
+        "Option B (Zero Opening / Zero AC Exposure): Externally press ANY appliance pushbutton — including Ninja, Keurig, Breville, washer, or capacitive-touch panels (using a tiny strip of conductive copper foil/stylus tip on the arm) — using a 50 Hz SG90/MG90S micro-servo with automatic press-and-return (pulse_ms=600) and silent auto-relax.",
+        "5V Servo Power (Pico VBUS Pin 40) + 3.3V 50 Hz PWM Signal",
+        "Zero disassembly & zero mains contact! Mount an SG90/MG90S micro-servo beside the appliance's Start/Brew button with 3M VHB tape (for capacitive touch panels, wrap the servo horn tip in conductive copper foil grounded via a 100 pF touch pad or stylus foam). Wire Brown→Pico GND, Red→Pico VBUS 5V (Pin 40) with a 100–470 µF cap across 5V/GND, and Orange→Pico GP14. Setpoint (e.g., 75%) swings the horn to press for pulse_ms (600 ms), returns to 0° rest, and disables PWM so the servo stays silent!",
+        "50 Hz Servo PWM (0.5–2.4 ms pulse): Tap swings to Press Angle (%), holds pulse_ms (600 ms), returns to 0°, then relaxes.",
+        "servo_pusher",
+        [make_pin_req("pwm", "SG90 Servo Signal (Orange, 50 Hz)", "pwm", 14, ALL_GPIOS)],
+        [
+            make_guide_row("Orange (Signal)", "Pico GP14 (Pin 19)", "gpio", "50 Hz servo PWM driven by native MCUHive servo_pusher driver (auto-relaxes after press).", pin_role="pwm"),
+            make_guide_row("Red (+5V Power)", "Pico VBUS 5V (Pin 40)", "power", "5V servo supply — add 100 µF–470 µF decoupling cap across Red & Brown near the servo to prevent Pico brownouts!"),
+            make_guide_row("Brown (GND)", "Pico GND (Pin 38)", "ground", "Common Pico ground."),
+            make_guide_row("Servo Horn Tip", "Mounted Over Appliance Start / Brew Button", "external", "Secure servo body with 3M VHB tape. For flat capacitive-touch buttons, attach a tiny piece of conductive stylus foam/copper tape to the horn tip!"),
+            make_guide_row("Companion Sensor", "Optional GP26 (GL5528 LDR or SCT-013)", "optional", "Pair with an Optical LED Sensor or SCT-013 current clamp + Cycle-Complete Alert to get notified when brewing/cycle finishes."),
+        ],
+        make_config("%", min_value=0.0, max_value=100.0, pwm_freq_hz=50, pulse_ms=600),
+        [
+            make_inline("inl_srv_cap", "100 µF 25V Electrolytic Capacitor", "capacitor", "100 µF 25V", "decoupling", "Placed across 5V VBUS and GND right at the servo header to absorb startup current spikes.", catalog_id="passive_cap_100uf_elec", pin_role="power"),
+            make_inline("inl_srv_r", "330 Ω 1/4W 1% Metal Film Resistor", "resistor", "330 Ω", "inline_series", "Optional signal protection resistor in series between Pico GP14 and SG90 Orange wire.", catalog_id="passive_res_330_ohm", pin_role="pwm"),
+        ],
+        companions=[
+            {
+                "name": "TowerPro SG90 / MG90S 9g Micro Servo Motor",
+                "role": "External Mechanical Button Pusher",
+                "required": True,
+                "connection": "Wire Orange→GP14, Red→VBUS (Pin 40), Brown→GND (Pin 38) and mount next to the appliance's Brew/Start button.",
+                "purchase_url": "https://www.adafruit.com/product/169",
+                "vendor": "Adafruit",
+            },
+        ],
+        buy_url="https://www.adafruit.com/product/169",
+        vendor="Adafruit",
+    )
+
+    # 2c. Digital Coffee Maker Dual-Path Retrofit (Ninja / Keurig / Cuisinart / Breville)
+    add_app(
+        "appliance_digital_coffee_maker_retrofit",
+        "Digital Coffee Maker — Dual-Path Smart Retrofit (Ninja / Keurig / Cuisinart / Breville)",
+        "APP-DIGITAL-COFFEE",
+        "relay_switch",
+        "Complete Pico retrofit guide for modern microcontroller coffee makers (SharkNinja CE/CM/CF/CFP/CP series, Keurig, Cuisinart, Breville, DeLonghi) where an AC outlet relay alone only puts the machine in Standby. Choose Option A (5 kV isolated PC817 button tap), Option B (zero-opening SG90 micro-servo pusher), plus Option C (Optical LED or SCT-013 brew-complete alert) right in Step 2!",
+        "Option A: 3.3V PC817 (5 kV Isolated) | Option B: 5V SG90 Servo (Zero-Opening)",
+        "Digital coffee makers wake in Standby when plugged in — they need a momentary Brew button tap (NOT a latched AC switch)! Pick your preferred path in Step 2's Retrofit Switcher: Option A (Internal PC817 Optocoupler + 220 Ω on GP14, pulse_ms=350, after multimeter check on tactile Brew switch pads — NEVER share GND!) OR Option B (Zero-Opening SG90 Micro-Servo on GP14 @ 50 Hz, pulse_ms=600 — works even on capacitive touch panels!). Add a second component on GP26 (GL5528 Optical LED Sensor over the Brew/Ready LED, or SCT-013-030 clamp on a split AC cord) + Cycle-Complete Alert for 'Coffee Ready!' notifications.",
+        "One-Shot Daily Timer triggers a 350 ms PC817 tap (or 600 ms SG90 press); GP26 Optical/SCT-013 Cycle-Complete Alert fires when brew finishes.",
+        "digital_out",
+        [make_pin_req("button", "Brew Button Trigger (Option A PC817 or switch to Option B Servo)", "digital_out", 14, ALL_GPIOS)],
+        [
+            make_guide_row("⚡ Safety First", "Unplug Before Opening (or Pick Option B)", "external", "Digital coffee makers use a two-board Power/Relay PCB + Front UI PCB; many float UI logic on mains! Never tie Pico GND to coffee maker GND — use PC817 (Option A) or external SG90 Servo (Option B)."),
+            make_guide_row("🔍 Bench Probe", "Verify Button Type & Polarity", "optional", "Physical clicking button → Option A: unplugged continuity across diagonal pads, then briefly check idle DC volts (3.3–5V → 0V pressed) to find (+)/(-). Flat capacitive touch → pick Option B (SG90 Servo + foil tip)!"),
+            make_guide_row("Option A: PC817 Pin 1", "Pico GP14 (Pin 19) via 220 Ω", "gpio", "Drives PC817 LED for 350 ms momentary Brew tap (auto-releases on Pico).", pin_role="button"),
+            make_guide_row("Option A: PC817 Pin 2", "Pico GND (Pin 38)", "ground", "Pico ground ONLY — isolated 5 kV from coffee maker PCB."),
+            make_guide_row("Option A: PC817 Pins 4/3", "Coffee Maker Brew Switch (+) / (-)", "external", "Solder isolated Collector (Pin 4) → (+) pad and Emitter (Pin 3) → (-) pad."),
+            make_guide_row("Option B (No-Open)", "Switch to SG90 Micro-Servo in Step 2", "optional", "Click 'Option B: SG90 Servo Pusher' in the Step 2 Retrofit Switcher for zero-soldering external button pressing (GP14 @ 50 Hz, 600 ms tap)."),
+            make_guide_row("Option C (Ready Alert)", "Companion Sensor on GP26 (ADC0)", "optional", "Add a second component: GL5528 Optical LED Sensor taped over the Brew/Ready LED (zero AC contact) OR SCT-013-030 clamp on a split cord, then create a Cycle-Complete Alert!"),
+        ],
+        make_config("state", min_value=0.0, max_value=1.0, pulse_ms=350),
+        [
+            make_inline("inl_dcoff_opto", "PC817 / LTV-817 Optocoupler (4-Pin DIP, 5kV Isolation)", "other", "PC817", "inline_series", "5 kV galvanic isolation across tactile Brew switch (Option A).", catalog_id="passive_basic_pc817", pin_role="button"),
+            make_inline("inl_dcoff_r", "220 Ω 1/4W 1% Metal Film Resistor", "resistor", "220 Ω", "inline_series", "Limits Pico GP14 current into PC817 Pin 1 (~9 mA).", catalog_id="passive_res_220_ohm", pin_role="button"),
+        ],
+        companions=[
+            {
+                "name": "Option B Alternative: TowerPro SG90 / MG90S 9g Micro Servo",
+                "role": "Zero-Opening External Button Pusher",
+                "required": False,
+                "connection": "Use instead of PC817 if you prefer not to open the coffee maker or if your model uses capacitive touch buttons.",
+                "purchase_url": "https://www.adafruit.com/product/169",
+                "vendor": "Adafruit",
+            },
+            {
+                "name": "Option C Ready Sensor: GL5528 Photoresistor (LDR) or YHDC SCT-013-030 Clamp",
+                "role": "Brew-Complete Detection ('Coffee Ready!' Alert)",
+                "required": False,
+                "connection": "Wire as a 2nd component on Pico GP26 (ADC0) and attach an 'Appliance Cycle Finished' alert rule.",
+                "purchase_url": "https://www.adafruit.com/product/161",
+                "vendor": "Adafruit",
+            },
         ],
     )
 
@@ -2624,7 +2718,7 @@ def build_appliance_blueprints_catalog() -> list[dict[str, Any]]:
             make_guide_row("Reed Switch", "Pico GP16 (Pin 21) & GND", "gpio", "Magnetic door contact (internal pull-up enabled).", pin_role="door_reed"),
             make_guide_row("COM / NO", "Garage Opener Wall-Button Terminals (Red/White)", "external", "Dry-contact isolated closure in parallel with existing push-button (low-voltage 12–24V)."),
         ],
-        make_config("state", min_value=0.0, max_value=1.0),
+        make_config("state", min_value=0.0, max_value=1.0, pulse_ms=500),
         recipe_5v_relay_module("relay"),
     )
 
@@ -3177,6 +3271,518 @@ def build_openbeken_appliance_catalog(
     return results
 
 
+# ============================================================================
+# 14. IFIXIT CONSUMER APPLIANCE TEARDOWN & CONTROL-BOARD CATALOG (PUBLIC API 2.0)
+# ============================================================================
+# (tree_path_tuple, human_label, default_control_style, max_models_per_brand)
+IFIXIT_TREE_BRANCHES: list[tuple[tuple[str, ...], str, str, int]] = [
+    (("Appliance", "Kitchen Appliance", "Coffee Maker"), "Coffee Maker", "digital_panel", 50),
+    (("Appliance", "Kitchen Appliance", "Tea Kettle"), "Tea Kettle", "digital_or_mech", 30),
+    (("Appliance", "Kitchen Appliance", "Air Fryer"), "Air Fryer", "digital_panel", 30),
+    (("Appliance", "Kitchen Appliance", "cooker"), "Multi-Cooker / Slow Cooker", "digital_panel", 30),
+    (("Appliance", "Kitchen Appliance", "Toaster Oven"), "Toaster Oven", "digital_or_mech", 25),
+    (("Appliance", "Kitchen Appliance", "Toaster"), "Toaster", "mechanical", 20),
+    (("Appliance", "Kitchen Appliance", "Blender"), "Blender", "digital_or_mech", 25),
+    (("Appliance", "Kitchen Appliance", "Mixer"), "Stand / Hand Mixer", "mechanical", 20),
+    (("Appliance", "Kitchen Appliance", "Food Processor"), "Food Processor", "digital_or_mech", 20),
+    (("Appliance", "Kitchen Appliance", "Coffee Grinder"), "Coffee Grinder", "mechanical", 20),
+    (("Appliance", "Kitchen Appliance", "Microwave"), "Microwave", "digital_panel", 25),
+    (("Appliance", "Kitchen Appliance", "Milk Frother"), "Milk Frother", "digital_panel", 20),
+    (("Appliance", "Kitchen Appliance", "Dessert Maker"), "Ice Cream / Dessert Maker", "digital_panel", 20),
+    (("Appliance", "Ice Maker"), "Ice Maker", "digital_panel", 20),
+    (("Appliance", "Water Dispenser"), "Water Dispenser", "digital_or_mech", 15),
+    (("Appliance", "Warming Drawer"), "Warming Drawer", "digital_panel", 15),
+    (("Appliance", "Washing Machine"), "Washing Machine", "digital_panel", 25),
+    (("Appliance", "Dryer"), "Clothes Dryer", "digital_panel", 25),
+    (("Appliance", "Combo Washer Dryer"), "Washer / Dryer Combo", "digital_panel", 20),
+    (("Appliance", "Dishwasher"), "Dishwasher", "digital_panel", 25),
+    (("Appliance", "Stove"), "Oven / Range", "digital_panel", 15),
+    (("Appliance", "Refrigerator"), "Refrigerator", "digital_panel", 6),
+    (("Appliance", "Vacuum Cleaner"), "Vacuum Cleaner", "digital_panel", 6),
+    (("Household", "HVAC"), "HVAC / Fan / Heater / Humidifier", "digital_panel", 15),
+]
+
+_IFIXIT_PCB_GUIDE_RE = re.compile(
+    r"(?i)\b(control\s*panel|control\s*board|main\s*board|circuit\s*board|pcb|power\s*module|"
+    r"power\s*board|display|button|switch|relay|heater|heating\s*element|pump|thermostat|"
+    r"thermal\s*fuse|sensor|motor|solenoid|valve|motherboard|ui\s*board|touchpad)\b"
+)
+
+
+def _ifixit_device_url(title: str) -> str:
+    return "https://www.ifixit.com/Device/" + urllib.parse.quote(title.replace(" ", "_"), safe="_-()")
+
+
+def _ifixit_fetch_category(slug: str) -> dict[str, Any] | None:
+    enc = urllib.parse.quote(slug.replace(" ", "_"), safe="_-()")
+    url = f"https://www.ifixit.com/api/2.0/wikis/CATEGORY/{enc}"
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return json.loads(resp.read().decode("utf-8", errors="ignore"))
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            return None
+        except Exception:
+            return None
+    return None
+
+
+def _crawl_ifixit_appliances_cached() -> list[dict[str, Any]]:
+    """
+    Loads iFixit's ENTIRE public category hierarchy in ONE HTTP request
+    (https://www.ifixit.com/api/2.0/categories — zero rate-limiting!), extracts all
+    real household appliance brand umbrellas & models (Ninja, Keurig, Breville,
+    Cuisinart, Mr. Coffee, Whirlpool, LG, Samsung, GE, HVAC, etc.), and politely
+    enriches top coffee-maker & Ninja models with their exact iFixit teardown guide
+    URLs and photos. Cached in scripts/.cache/ for instant future builds.
+    """
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    tree_cache = CACHE_DIR / "ifixit_categories_tree.json"
+    guides_cache = CACHE_DIR / "ifixit_guide_enrichment_v2.json"
+
+    if tree_cache.exists() and tree_cache.stat().st_size > 10000:
+        tree = json.loads(tree_cache.read_text(encoding="utf-8", errors="ignore"))
+    else:
+        print("      [ifixit] downloading single-request /api/2.0/categories hierarchy...")
+        req = urllib.request.Request("https://www.ifixit.com/api/2.0/categories", headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw_tree = resp.read()
+        tree_cache.write_bytes(raw_tree)
+        tree = json.loads(raw_tree.decode("utf-8", errors="ignore"))
+
+    def _collect_leaves(subtree: Any, cap: int) -> list[str]:
+        leaves: list[str] = []
+        if not isinstance(subtree, dict):
+            return leaves
+        for k, v in sorted(subtree.items()):
+            ks = str(k).strip()
+            if not ks or ks.lower().startswith("other "):
+                continue
+            if isinstance(v, dict) and v:
+                leaves.extend(_collect_leaves(v, cap - len(leaves)))
+            else:
+                leaves.append(ks)
+            if len(leaves) >= cap:
+                break
+        return leaves[:cap]
+
+    records: list[dict[str, Any]] = []
+    seen_titles: set[str] = set()
+
+    for path_tuple, hlabel, style, max_per_brand in IFIXIT_TREE_BRANCHES:
+        cur: Any = tree
+        for seg in path_tuple:
+            if isinstance(cur, dict):
+                cur = cur.get(seg)
+            else:
+                cur = None
+                break
+        if not isinstance(cur, dict):
+            continue
+
+        for brand_or_model, sub in sorted(cur.items()):
+            title = str(brand_or_model).strip()
+            if not title or len(title) < 3 or title.lower().startswith("other "):
+                continue
+
+            if isinstance(sub, dict) and sub:
+                # Brand/Series umbrella node (e.g. "Ninja Coffee Makers", "Keurig Coffee Maker", "Whirlpool Washing Machine")
+                leaves = _collect_leaves(sub, max_per_brand)
+                if title.lower() not in seen_titles:
+                    seen_titles.add(title.lower())
+                    records.append({
+                        "title": title,
+                        "appliance_type": hlabel,
+                        "control_style": style,
+                        "is_brand_umbrella": True,
+                        "sibling_models": leaves[:12],
+                        "url": _ifixit_device_url(title),
+                        "image_url": "",
+                        "guides": [],
+                    })
+                for leaf in leaves:
+                    if leaf.lower() in seen_titles:
+                        continue
+                    seen_titles.add(leaf.lower())
+                    records.append({
+                        "title": leaf,
+                        "appliance_type": hlabel,
+                        "control_style": style,
+                        "is_brand_umbrella": False,
+                        "parent_brand": title,
+                        "sibling_models": [],
+                        "url": _ifixit_device_url(leaf),
+                        "image_url": "",
+                        "guides": [],
+                    })
+            else:
+                if title.lower() in seen_titles:
+                    continue
+                seen_titles.add(title.lower())
+                records.append({
+                    "title": title,
+                    "appliance_type": hlabel,
+                    "control_style": style,
+                    "is_brand_umbrella": False,
+                    "sibling_models": [],
+                    "url": _ifixit_device_url(title),
+                    "image_url": "",
+                    "guides": [],
+                })
+
+    # Politely enrich priority models (all Ninja + Coffee Maker models + major Kitchen brands)
+    # with live iFixit teardown guide links & photos (cached so it only runs once!).
+    enriched_map: dict[str, dict[str, Any]] = {}
+    if guides_cache.exists() and guides_cache.stat().st_size > 200:
+        try:
+            enriched_map = json.loads(guides_cache.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            enriched_map = {}
+
+    priority_titles = [
+        r["title"] for r in records
+        if (
+            "ninja" in r["title"].lower()
+            or (r["appliance_type"] == "Coffee Maker" and not r["is_brand_umbrella"])
+        )
+        and r["title"] not in enriched_map
+    ][:280]
+
+    if priority_titles:
+        print(f"      [ifixit] politely fetching teardown guides for {len(priority_titles)} priority coffee/Ninja models...")
+
+        def _fetch_one(t: str) -> tuple[str, dict[str, Any]]:
+            time.sleep(0.10)
+            node = _ifixit_fetch_category(t)
+            if not isinstance(node, dict):
+                return t, {"guides": [], "image_url": ""}
+            gs = [
+                {"title": str(g.get("title") or "").strip(), "url": str(g.get("url") or "").strip(), "difficulty": str(g.get("difficulty") or "").strip()}
+                for g in (node.get("guides") or [])
+                if isinstance(g, dict) and g.get("title") and g.get("url")
+            ]
+            img_obj = node.get("image")
+            img_u = str(img_obj.get("standard") or img_obj.get("medium") or "") if isinstance(img_obj, dict) else ""
+            return t, {"guides": gs, "image_url": img_u}
+
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            for t, info in ex.map(_fetch_one, priority_titles):
+                enriched_map[t] = info
+        guides_cache.write_text(json.dumps(enriched_map, ensure_ascii=False), encoding="utf-8")
+
+    for r in records:
+        info = enriched_map.get(r["title"])
+        if info:
+            r["guides"] = info.get("guides") or []
+            if info.get("image_url"):
+                r["image_url"] = info["image_url"]
+
+    return records
+
+
+def build_ifixit_appliance_catalog(
+    seen_global_titles: set[str],
+    existing_pns: set[str],
+) -> list[dict[str, Any]]:
+    """
+    Converts crawled iFixit household appliance teardown records (Ninja, Keurig, Breville,
+    Cuisinart, Mr. Coffee, DeLonghi, KitchenAid, Whirlpool, LG, Samsung, GE, Bosch, etc.)
+    into honest, dual-path Raspberry Pi Pico retrofit entries:
+      - Option A: Galvanically isolated PC817 Optocoupler button tap (with multimeter verification checklist)
+      - Option B: Zero-opening SG90 micro-servo external button pusher (works on tactile & capacitive touch!)
+      - Option C: Non-invasive Optical LED / SCT-013 Cycle-Complete sensor
+      - Option D: Enclosed UL-listed AC IoT Power Relay cutoff (for mechanical-switch units)
+    """
+    try:
+        records = _crawl_ifixit_appliances_cached()
+    except Exception as exc:
+        print(f"      [warn] iFixit appliance crawl skipped: {exc}")
+        return []
+
+    results: list[dict[str, Any]] = []
+    for rec in records:
+        raw_title = str(rec.get("title") or "").strip()
+        if not raw_title or len(raw_title) < 3:
+            continue
+        app_type = str(rec.get("appliance_type") or "Appliance").strip()
+        style = str(rec.get("control_style") or "digital_panel")
+        is_umbrella = bool(rec.get("is_brand_umbrella"))
+        siblings: list[str] = list(rec.get("sibling_models") or [])
+        guides: list[dict[str, str]] = list(rec.get("guides") or [])
+        dev_url = str(rec.get("url") or "").strip() or None
+        img_url = str(rec.get("image_url") or "").strip() or None
+
+        # Ensure appliance type appears in title for great search discoverability (e.g., "Breville" -> "Breville (Coffee Maker)")
+        if app_type.lower().split("/")[0].strip() not in raw_title.lower() and not any(
+            k in raw_title.lower() for k in ("coffee", "espresso", "kettle", "fryer", "toaster", "blender", "mixer", "microwave", "washer", "dryer", "dishwasher", "fridge", "refrigerator", "oven", "stove", "cooker", "frother", "ice", "dispenser")
+        ):
+            base_name = f"{raw_title} ({app_type})"
+        else:
+            base_name = raw_title
+        display_name = f"{base_name} — All Models Retrofit" if is_umbrella else base_name
+
+        norm_title = re.sub(r"[^a-z0-9]", "", display_name.lower())
+        if norm_title in seen_global_titles:
+            continue
+        seen_global_titles.add(norm_title)
+
+        # Extract brand & model number cleanly
+        brand = raw_title.split()[0][:32]
+        m_model = re.search(r"\b([A-Z]{1,4}[-]?[0-9]{2,5}[A-Z0-9-]*)\b", raw_title)
+        pn = m_model.group(1) if m_model else f"IFX-{slugify(raw_title).upper()[:18]}"
+        norm_pn = re.sub(r"[^A-Z0-9]", "", pn.upper())
+        if len(norm_pn) >= 5:
+            existing_pns.add(norm_pn)
+
+        # Identify real control-board / electrical teardown guides from iFixit
+        pcb_guides = [g for g in guides if _IFIXIT_PCB_GUIDE_RE.search(g.get("title", ""))]
+        has_real_pcb_guide = len(pcb_guides) > 0
+        best_doc_url = (pcb_guides[0]["url"] if pcb_guides else (guides[0]["url"] if guides else dev_url))
+        guide_names = [g["title"] for g in (pcb_guides or guides)[:3]]
+
+        is_mech_default = (style == "mechanical")
+        if is_mech_default:
+            # Mechanical switch appliance -> default to safe enclosed UL-listed IoT Power Relay, with Servo/PC817 noted
+            pin_reqs = [make_pin_req("relay", "Option D: Enclosed IoT Power Relay (+)", "digital_out", 14, ALL_GPIOS)]
+            default_cfg = make_config("state", min_value=0.0, max_value=1.0)
+            default_inline: list[dict[str, Any]] = []
+            supply = "3.3V Logic → Enclosed 120VAC IoT Relay (or Option A/B Button Retrofit)"
+            pin_guide = [
+                make_guide_row("⚡ AC Mains Safety", "Use Enclosed UL-Listed Relay — Do NOT Tap Live Mains!", "external", "For mechanical-switch appliances, plug into an enclosed IoT Power Relay and leave the appliance switch ON. If your specific unit has digital pushbuttons instead, switch to Option A (PC817) or Option B (SG90 Servo) in Step 2!"),
+                make_guide_row("Option D: Relay (+)", "Pico GP14 (Pin 19)", "gpio", "Drives the opto-isolated control input of a UL-listed enclosed IoT Power Relay.", pin_role="relay"),
+                make_guide_row("Option D: Relay (-)", "Pico GND (Pin 38)", "ground", "Isolated control return ground."),
+                make_guide_row("Option B (Digital?)", "Switch to SG90 Servo Pusher in Step 2", "optional", "If your model has digital buttons or capacitive touch, click 'Option B: SG90 Micro-Servo' in Step 2 (zero opening!)."),
+                make_guide_row("Option C (Done Alert)", "Companion GP26 (SCT-013 or Optical LED)", "optional", "Add an SCT-013-030 AC clamp (split cord!) or GL5528 LDR sensor on GP26 + Cycle-Complete Alert."),
+            ]
+        else:
+            # Digital front-panel consumer appliance -> Dual-Path Rigor (Option A: PC817 350ms tap + Option B: SG90 Servo + Option C: Done Sensor)
+            pin_reqs = [make_pin_req("button", "Option A: PC817 Button Tap (via 220Ω) — or switch to Option B Servo", "digital_out", 14, ALL_GPIOS)]
+            default_cfg = make_config("state", min_value=0.0, max_value=1.0, pulse_ms=350)
+            default_inline = [
+                make_inline("inl_ifx_opto", "PC817 / LTV-817 Optocoupler (4-Pin DIP, 5kV Isolation)", "other", "PC817", "inline_series", "5 kV galvanic isolation across tactile Start/Brew button (Option A — safe on hot-chassis PCBs).", catalog_id="passive_basic_pc817", pin_role="button"),
+                make_inline("inl_ifx_r", "220 Ω 1/4W 1% Metal Film Resistor", "resistor", "220 Ω", "inline_series", "Current-limiting resistor from Pico GP14 to PC817 Pin 1 (~9 mA).", catalog_id="passive_res_220_ohm", pin_role="button"),
+            ]
+            supply = "Option A: 3.3V PC817 (5 kV Isolated) | Option B: 5V SG90 Servo (Zero-Opening)"
+            pin_guide = [
+                make_guide_row("⚡ Mains Isolation", "UNPLUG Before Opening! Never Share PCB GND!", "external", f"Consumer {app_type.lower()} control boards are proprietary and often non-isolated ('hot-chassis'). NEVER connect Pico GND to internal PCB rails! Use Option A (5 kV PC817) or Option B (external SG90 Servo)."),
+                make_guide_row("🔍 Multimeter Check", "Identify Tactile Switch (+) & (-) Pads", "optional", "Option A bench check: (1) Unplugged, probe diagonal tactile switch legs for continuity beep on press. (2) Briefly powered, measure idle DC volts (3.3–5V → 0V pressed) to mark (+) & (-). Flat capacitive touch or >12V AC? Pick Option B (SG90 Servo) instead!"),
+                make_guide_row("Option A: PC817 Pin 1", "Pico GP14 (Pin 19) via 220 Ω", "gpio", "Drives PC817 IR LED for a 350 ms momentary button tap (auto-releases on Pico).", pin_role="button"),
+                make_guide_row("Option A: PC817 Pin 2", "Pico GND (Pin 38)", "ground", "Pico ground ONLY — isolated 5 kV from appliance control board."),
+                make_guide_row("Option A: PC817 4 / 3", "Appliance Start / Brew Switch (+) & (-)", "external", "Solder Collector (Pin 4) → (+) pad, Emitter (Pin 3) → (-) pad (swap 3/4 if button doesn't trigger)."),
+                make_guide_row("Option B (No-Open)", "Switch to SG90 Micro-Servo in Step 2", "optional", "Zero chassis opening & zero mains risk! Click 'Option B: SG90 Servo Pusher' in Step 2 (GP14 @ 50 Hz, 600 ms tap; add copper foil tip for capacitive touch)."),
+                make_guide_row("Option C (Done Alert)", "Companion Sensor on GP26 (LDR or SCT-013)", "optional", "Add a 2nd component on GP26: GL5528 Optical LED Sensor taped over the Brew/Ready LED (zero AC contact) OR SCT-013-030 clamp on a split cord, paired with a Cycle-Complete Alert!"),
+            ]
+
+        if guide_names:
+            pin_guide.append(make_guide_row(
+                "📖 iFixit Teardown",
+                f"{len(guides)} iFixit Guide(s) Linked",
+                "optional",
+                "Verified disassembly guides: " + "; ".join(guide_names) + ". Open datasheet/teardown link for exact screw locations & bezel clips.",
+            ))
+
+        desc_parts = [f"{display_name} ({app_type}) — dual-path Raspberry Pi Pico retrofit (Option A: 5 kV isolated PC817 button tap w/ multimeter check; Option B: zero-opening SG90 servo pusher; Option C: Optical LED or SCT-013 ready alert)."]
+        if guide_names:
+            desc_parts.append("iFixit teardown guides: " + ", ".join(guide_names[:2]) + ".")
+        elif siblings:
+            desc_parts.append("Covers series models such as: " + ", ".join(siblings[:4]) + ".")
+        desc = " ".join(desc_parts)[:340]
+
+        wiring = (
+            f"⚡ DUAL-PATH RETROFIT ({app_type}): Official OEM PCB schematics are proprietary, so verify button pads with a multimeter before wiring! "
+            f"Option A (Internal Tactile Button): PC817 + 220 Ω on GP14 (pulse_ms=350, 5 kV isolated — NEVER share GND!). "
+            f"Option B (Zero-Opening / Capacitive Touch): Switch to SG90 Micro-Servo in Step 2 (GP14 @ 50 Hz, pulse_ms=600). "
+            f"Option C (Done Alert): Add GL5528 Optical LED or SCT-013 clamp on GP26 + Cycle-Complete Alert."
+        )
+        if guide_names:
+            wiring += f" iFixit disassembly: {guide_names[0]}."
+
+        results.append({
+            "id": f"ifx_{slugify(raw_title)[:48]}",
+            "name": display_name[:96],
+            "manufacturer": brand,
+            "part_number": pn[:48],
+            "category": "Home Appliances & Retrofits",
+            "kind": "relay_switch",
+            "description": desc,
+            "supply_voltage": supply,
+            "wiring_notes": wiring,
+            "formula_description": (
+                f"iFixit Teardown-Backed Retrofit ({len(guides)} guides) · Option A PC817 (350 ms tap) or Option B SG90 Servo"
+                if guides else
+                f"Brand-Series Appliance Retrofit · Option A PC817 (350 ms tap) or Option B SG90 Servo (verify with multimeter)"
+            ),
+            "driver_hint": "digital_out",
+            "purchase_url": dev_url,
+            "vendor": "iFixit",
+            "datasheet_url": best_doc_url,
+            "image_url": img_url,
+            "i2c_addresses": [],
+            "source": "iFixit",
+            "verification": "schematic" if has_real_pcb_guide else "inferred",
+            "form_factor": "appliance",
+            "electrical_value": None,
+            "is_inline_part": False,
+            "pin_requirements": pin_reqs,
+            "pin_guide": pin_guide,
+            "companion_hardware": [
+                {
+                    "name": "Option B: TowerPro SG90 / MG90S Micro-Servo (Zero-Opening Button Pusher)",
+                    "role": "External Button Pusher (No Teardown)",
+                    "required": False,
+                    "connection": "Use Option B in Step 2's Retrofit Switcher if you prefer not to open the appliance or if it uses capacitive touch buttons.",
+                    "purchase_url": "https://www.adafruit.com/product/169",
+                    "vendor": "Adafruit",
+                },
+                {
+                    "name": "Option C: GL5528 Optical LED Sensor or YHDC SCT-013-030 Current Clamp",
+                    "role": "Cycle-Complete / 'Ready!' Alert Sensor",
+                    "required": False,
+                    "connection": "Wire as a 2nd component on Pico GP26 (ADC0) and add an 'Appliance Cycle Finished' alert rule.",
+                    "purchase_url": "https://www.adafruit.com/product/161",
+                    "vendor": "Adafruit",
+                },
+            ],
+            "default_inline_components": default_inline,
+            "default_config": default_cfg,
+            "secondary_unit": None,
+            "custom": False,
+        })
+
+    return results
+
+
+# ============================================================================
+# 15. ESPHOME DEVICES COMMUNITY YAML DATABASE (esphome/esphome-devices)
+# ============================================================================
+def build_esphome_devices_catalog(
+    seen_global_titles: set[str],
+    existing_pns: set[str],
+) -> list[dict[str, Any]]:
+    """
+    Harvests consumer smart-appliance & control-board YAML pinouts from
+    github.com/esphome/esphome-devices (kettles, ceiling fans, heaters,
+    dehumidifiers, garage openers, switches, relays & power-monitoring plugs).
+    """
+    repo_dir = CACHE_DIR / "esphome-devices"
+    try:
+        if not (repo_dir / ".git").exists():
+            print("  [git] sparse-cloning esphome/esphome-devices (src/docs/devices/)...")
+            run_git([
+                "clone", "--depth", "1", "--filter=blob:none", "--sparse",
+                "https://github.com/esphome/esphome-devices.git",
+                str(repo_dir),
+            ])
+            run_git(["sparse-checkout", "set", "src/docs/devices"], cwd=repo_dir)
+    except Exception as exc:
+        print(f"      [warn] esphome-devices clone skipped: {exc}")
+        return []
+
+    base = repo_dir / "src" / "docs" / "devices"
+    if not base.exists():
+        return []
+
+    results: list[dict[str, Any]] = []
+    fm_title_re = re.compile(r'^title:\s*["\']?(.+?)["\']?\s*$', re.M)
+    fm_type_re = re.compile(r'^type:\s*["\']?(.+?)["\']?\s*$', re.M)
+    gpio_pin_re = re.compile(r"(?:pin|number)\s*:\s*[\"']?(GPIO\d+|D\d+|P\d+)[\"']?", re.I)
+
+    for md in sorted(base.glob("*/index.md")):
+        slug = md.parent.name
+        text = md.read_text(encoding="utf-8", errors="ignore")
+        m_t = fm_title_re.search(text[:1200])
+        title = m_t.group(1).strip() if m_t else slug.replace("-", " ")
+        m_ty = fm_type_re.search(text[:1200])
+        dtype = m_ty.group(1).strip().lower() if m_ty else ""
+        low = f"{title} {dtype} {slug}".lower()
+
+        # Skip plain light bulbs / LED strips to focus on appliances & control boards
+        if dtype in ("light", "bulb") or any(b in low for b in ("bulb", "e27", "e26", "gu10", "downlight", "led-strip", "led strip", "rgbw", "cct")):
+            if not any(k in low for k in ("fan", "relay", "switch", "plug", "kettle", "heater", "garage", "dehumidifier", "dryer")):
+                continue
+
+        # Extract decoded GPIO pins from YAML blocks
+        yaml_blocks = re.findall(r"```ya?ml(.*?)```", text, flags=re.S | re.I)
+        yaml_txt = "\n".join(yaml_blocks)
+        found_pins = list(dict.fromkeys(m.upper() for m in gpio_pin_re.findall(yaml_txt)))[:10]
+        if not found_pins:
+            continue
+
+        norm_title = re.sub(r"[^a-z0-9]", "", title.lower())
+        if norm_title in seen_global_titles:
+            continue
+        seen_global_titles.add(norm_title)
+
+        y_low = yaml_txt.lower()
+        has_relay = "switch:" in y_low or "relay" in y_low
+        has_fan = "fan:" in y_low or "fan" in low
+        has_pwm = "esp8266_pwm" in y_low or "ledc" in y_low or "pwm" in y_low
+        has_pwr = any(k in y_low for k in ("hlw8012", "bl0937", "bl0942", "cse7766", "ade7953"))
+        has_tuya = "tuya:" in y_low
+
+        kind = "fan_controller" if (has_fan and has_pwm) else ("pwm_output" if (has_pwm and not has_relay) else "relay_switch")
+        pin_reqs = [
+            make_pin_req(
+                "pwm" if kind in ("pwm_output", "fan_controller") else "relay",
+                f"Isolated Control ({found_pins[0]})",
+                "pwm" if kind in ("pwm_output", "fan_controller") else "digital_out",
+                14,
+                ALL_GPIOS,
+            )
+        ]
+        pin_guide = [
+            make_guide_row("⚡ AC Mains Safety", "Isolated Mains Input / Appliance Load ONLY", "external", "Unplug AC before probing! Verify 3.3V rail isolation before connecting a Pico; use PC817 optocouplers on non-isolated PCBs."),
+            make_guide_row("Board 3V3 / GND", "Pico 3V3 (Pin 36) / GND (Pin 38) [Isolated Only]", "power", "Internal 3.3V logic rail on original ESP control board."),
+        ]
+        for idx_p, bp in enumerate(found_pins[:6]):
+            if idx_p == 0:
+                pin_guide.append(make_guide_row(bp, "Pico GP14 (Pin 19) (or PC817)", "gpio", f"Primary control-board pin {bp} from ESPHome YAML.", pin_role=pin_reqs[0]["role"]))
+            else:
+                pin_guide.append(make_guide_row(bp, "Auxiliary Control-Board Pin", "optional", f"Decoded ESPHome control-board pin {bp}."))
+
+        doc_url = f"https://devices.esphome.io/devices/{slug}/"
+        pn = f"ESPD-{slugify(slug).upper()[:20]}"
+        existing_pns.add(re.sub(r"[^A-Z0-9]", "", pn))
+
+        feats = [f for f, ok in (("Relay", has_relay), ("Fan/PWM", has_fan or has_pwm), ("Power Meter", has_pwr), ("TuyaMCU UART", has_tuya)) if ok]
+        results.append({
+            "id": f"espd_{slugify(slug)[:48]}",
+            "name": title[:96],
+            "manufacturer": title.split()[0][:32] if title else "Consumer OEM",
+            "part_number": pn[:48],
+            "category": "Home Appliances & Retrofits",
+            "kind": kind,
+            "description": f"ESPHome community consumer device control board ({dtype or 'appliance'}{': ' + ', '.join(feats) if feats else ''}). Decoded YAML GPIOs: {', '.join(found_pins[:6])}."[:340],
+            "supply_voltage": "3.3V Internal Logic (⚡ AC Mains Powered PCB — Isolate!)",
+            "wiring_notes": f"⚡ MAINS ISOLATION WARNING: Unplug AC before servicing! ESPHome YAML pins: {', '.join(found_pins[:6])}. Use PC817 optocouplers or isolated 3.3V supply when bridging to Pico.",
+            "formula_description": f"ESPHome Device YAML · {' + '.join(feats) or 'GPIO Control'}",
+            "driver_hint": "tuyamcu_uart" if (has_tuya and not has_relay) else ("pwm_generic" if kind in ("pwm_output", "fan_controller") else "digital_out"),
+            "purchase_url": doc_url,
+            "vendor": "ESPHome Devices",
+            "datasheet_url": doc_url,
+            "image_url": None,
+            "i2c_addresses": [],
+            "source": "ESPHome Devices",
+            "verification": "schematic",
+            "form_factor": "appliance",
+            "electrical_value": None,
+            "is_inline_part": False,
+            "pin_requirements": pin_reqs,
+            "pin_guide": pin_guide,
+            "companion_hardware": [],
+            "default_inline_components": [],
+            "default_config": make_config("%" if kind in ("pwm_output", "fan_controller") else "state", min_value=0.0, max_value=100.0 if kind in ("pwm_output", "fan_controller") else 1.0),
+            "secondary_unit": None,
+            "custom": False,
+        })
+
+    return results
+
+
 def main() -> None:
     print("==> Building MCUHive Multi-Source Hardware Catalog...")
     addr_map, pid_addr_map = load_i2c_address_map()
@@ -3239,17 +3845,23 @@ def main() -> None:
     print(f"    [12/14] The Pi Hut Public JSON Catalog:     {len(pihut)} parts")
 
     blakadder = build_blakadder_appliance_catalog(seen_titles, existing_pns)
-    print(f"    [13/14] Blakadder Consumer Control Boards:  {len(blakadder)} parts")
+    print(f"    [13/16] Blakadder Consumer Control Boards:  {len(blakadder)} parts")
 
     openbeken = build_openbeken_appliance_catalog(seen_titles, existing_pns)
-    print(f"    [14/14] OpenBeken Consumer PCB Teardowns:   {len(openbeken)} parts")
+    print(f"    [14/16] OpenBeken Consumer PCB Teardowns:   {len(openbeken)} parts")
+
+    ifixit = build_ifixit_appliance_catalog(seen_titles, existing_pns)
+    print(f"    [15/16] iFixit Consumer Appliances:         {len(ifixit)} parts")
+
+    esphome_devs = build_esphome_devices_catalog(seen_titles, existing_pns)
+    print(f"    [16/16] ESPHome Devices Community Boards:   {len(esphome_devs)} parts")
 
     # Merge, prune storefront noise, cross-enrich chips, classify trust tiers, and enforce unique IDs
     all_items: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     pin_guided_cnt = 0
     pruned_cnt = 0
-    for item in (basics + commodity + appliances + adafruit + kicad + sparkfun + fritzing + esphome + radioshack + pimoroni + m5stack + pihut + blakadder + openbeken):
+    for item in (basics + commodity + appliances + adafruit + kicad + sparkfun + fritzing + esphome + radioshack + pimoroni + m5stack + pihut + blakadder + openbeken + ifixit + esphome_devs):
         cid = item["id"]
         if cid in seen_ids:
             continue

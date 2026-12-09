@@ -233,8 +233,9 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             Sensors, controllers, relays, motor drivers,{' '}
             <strong>consumer appliance control boards &amp; safe retrofits</strong>, and{' '}
             <strong>{inlineCount.toLocaleString()} basic/inline passives</strong> with Pin-by-Pin Pico wiring
-            guides indexed from 14 sources including Curated, Blakadder, OpenBeken, KiCad, Adafruit,
-            Pimoroni, The Pi Hut, Fritzing, M5Stack, SparkFun, ESPHome &amp; RadioShack.
+            guides indexed from 16 sources including Curated, iFixit Appliances, Blakadder, OpenBeken,
+            ESPHome Devices, KiCad, Adafruit, Pimoroni, The Pi Hut, Fritzing, M5Stack, SparkFun,
+            ESPHome &amp; RadioShack.
           </p>
         </div>
 
@@ -252,7 +253,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             <input
               className="input"
               style={{ width: 310, paddingLeft: 30 }}
-              placeholder="Search L3G4200D, 02A14, SCT-013, HW-803, BME680, 4.7kΩ, 0x68…"
+              placeholder="Search Ninja, Coffee Maker, Keurig, L3G4200D, SCT-013, BME680, 4.7kΩ…"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
             />

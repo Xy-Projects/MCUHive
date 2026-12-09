@@ -21,7 +21,7 @@ try:
 except ImportError:
     drivers = None
 
-FIRMWARE_VERSION = "0.7.0-mpy"
+FIRMWARE_VERSION = "0.7.2-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -157,6 +157,7 @@ class HardwareManager:
         self.i2c_buses = {}  # component_id -> SoftI2C
         self.driver_states = {}  # component_id -> per-driver state dict (e.g. gyro angles & bias)
         self.setpoints = {}
+        self.pulse_deadlines = {}  # component_id -> (ticks_ms_deadline, phase)
         self.pulse_counts = {}
         self.last_pulse_ms = {}
         self._hw_sig = None
@@ -189,6 +190,7 @@ class HardwareManager:
         self.handles.clear()
         self.i2c_buses.clear()
         self.driver_states.clear()
+        self.pulse_deadlines.clear()
         self.pulse_counts.clear()
         self.last_pulse_ms.clear()
 
@@ -282,8 +284,26 @@ class HardwareManager:
 
             self.handles[cid] = comp_handles
             sp = state.get("setpoint")
-            if sp is not None:
+            # Never replay momentary pulse triggers (e.g., coffee-maker button taps) on reboot or reconnect!
+            if sp is not None and not int(cfg.get("pulse_ms") or 0):
                 self.apply_setpoint(cid, float(sp))
+
+    def _is_servo(self, comp):
+        cfg = comp.get("config") or {}
+        if int(cfg.get("pwm_freq_hz") or 0) == 50:
+            return True
+        ident = "{} {} {}".format(
+            comp.get("catalog_id") or "",
+            comp.get("hardware_label") or "",
+            comp.get("name") or "",
+        ).lower()
+        return "servo" in ident or "sg90" in ident or "mg90" in ident
+
+    def _servo_duty_u16(self, frac, invert=False):
+        f = max(0.0, min(1.0, (1.0 - frac) if invert else frac))
+        # Standard 50 Hz hobby servo pulse width: 500 us (0 deg) .. 2400 us (180 deg) in 20,000 us period
+        pulse_us = 500.0 + f * 1900.0
+        return int((pulse_us / 20000.0) * 65535.0)
 
     def apply_setpoint(self, component_id, value):
         comp = self.components.get(component_id)
@@ -341,6 +361,12 @@ class HardwareManager:
                     print("NeoPixel error:", e)
 
         comp_handles = self.handles.get(component_id, {})
+        pulse_ms = int(cfg.get("pulse_ms") or 0)
+        is_servo = self._is_servo(comp)
+        if pulse_ms > 0:
+            pulse_ms = max(50, min(10000, pulse_ms))
+        self.pulse_deadlines.pop(component_id, None)
+
         for binding in comp.get("pins", []):
             role = binding["role"]
             mode = binding["mode"]
@@ -348,16 +374,86 @@ class HardwareManager:
             if handle is None:
                 continue
             if mode == "pwm":
-                duty_frac = (1.0 - frac) if invert else frac
-                handle.duty_u16(int(duty_frac * 65535))
+                if is_servo:
+                    try:
+                        handle.freq(50)
+                    except Exception:
+                        pass
+                    if value > min_v:
+                        handle.duty_u16(self._servo_duty_u16(frac, invert))
+                        if pulse_ms > 0:
+                            self.pulse_deadlines[component_id] = (
+                                time.ticks_add(time.ticks_ms(), pulse_ms),
+                                "servo_return",
+                            )
+                    else:
+                        handle.duty_u16(self._servo_duty_u16(0.0, invert))
+                        self.pulse_deadlines[component_id] = (
+                            time.ticks_add(time.ticks_ms(), 450),
+                            "servo_relax",
+                        )
+                else:
+                    duty_frac = (1.0 - frac) if invert else frac
+                    handle.duty_u16(int(duty_frac * 65535))
+                    if pulse_ms > 0 and value > min_v:
+                        self.pulse_deadlines[component_id] = (
+                            time.ticks_add(time.ticks_ms(), pulse_ms),
+                            "pwm_release",
+                        )
             elif mode == "digital_out":
                 active = value > min_v
                 level = (0 if active else 1) if invert else (1 if active else 0)
                 handle.value(level)
+                if pulse_ms > 0 and active:
+                    self.pulse_deadlines[component_id] = (
+                        time.ticks_add(time.ticks_ms(), pulse_ms),
+                        "digital_release",
+                    )
         return True
 
     def tick_fast(self, wdt=None):
-        """High-rate background integration for already-detected rate gyroscopes (never blocks on missing I2C)."""
+        """High-rate background loop for hardware-timed momentary button/servo releases and rate gyros."""
+        if self.pulse_deadlines:
+            now_ms = time.ticks_ms()
+            for cid, (deadline, phase) in list(self.pulse_deadlines.items()):
+                if time.ticks_diff(now_ms, deadline) < 0:
+                    continue
+                comp = self.components.get(cid)
+                if not comp:
+                    self.pulse_deadlines.pop(cid, None)
+                    continue
+                cfg = comp.get("config") or {}
+                min_v = float(cfg.get("min_value", 0.0))
+                invert = bool(cfg.get("invert", False))
+                comp_handles = self.handles.get(cid, {})
+                if phase == "digital_release":
+                    self.pulse_deadlines.pop(cid, None)
+                    for b in comp.get("pins", []):
+                        h = comp_handles.get(b["role"])
+                        if h is not None and b["mode"] == "digital_out":
+                            h.value(1 if invert else 0)
+                    self.setpoints[cid] = min_v
+                elif phase == "pwm_release":
+                    self.pulse_deadlines.pop(cid, None)
+                    for b in comp.get("pins", []):
+                        h = comp_handles.get(b["role"])
+                        if h is not None and b["mode"] == "pwm":
+                            h.duty_u16(65535 if invert else 0)
+                    self.setpoints[cid] = min_v
+                elif phase == "servo_return":
+                    for b in comp.get("pins", []):
+                        h = comp_handles.get(b["role"])
+                        if h is not None and b["mode"] == "pwm":
+                            h.duty_u16(self._servo_duty_u16(0.0, invert))
+                    self.pulse_deadlines[cid] = (time.ticks_add(now_ms, 450), "servo_relax")
+                elif phase == "servo_relax":
+                    self.pulse_deadlines.pop(cid, None)
+                    for b in comp.get("pins", []):
+                        h = comp_handles.get(b["role"])
+                        if h is not None and b["mode"] == "pwm":
+                            h.duty_u16(0)  # De-energize servo coil so it sits dead-silent!
+                    self.setpoints[cid] = min_v
+
         if drivers is None:
             return
         for cid, i2c in self.i2c_buses.items():

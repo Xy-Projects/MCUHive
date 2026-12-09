@@ -778,6 +778,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 100.0,
                 pwm_freq_hz: Some(25000),
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -858,6 +859,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 100.0,
                 pwm_freq_hz: Some(25000),
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -929,6 +931,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 100.0,
                 pwm_freq_hz: Some(25000),
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -995,6 +998,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 100.0,
                 pwm_freq_hz: Some(25000),
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1059,6 +1063,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 185.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(3000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1121,6 +1126,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 257.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1183,6 +1189,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 257.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(2500),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1245,6 +1252,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 185.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(3000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1307,6 +1315,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 5000.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(5000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1360,6 +1369,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 257.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1429,6 +1439,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 257.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(3000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1483,6 +1494,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 1.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1538,6 +1550,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 1.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1593,6 +1606,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 1.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1655,6 +1669,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 1.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1715,6 +1730,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 100.0,
                 pwm_freq_hz: Some(1000),
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1776,6 +1792,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 100.0,
                 pwm_freq_hz: Some(800000),
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1841,6 +1858,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 100.0,
                 pwm_freq_hz: Some(2000),
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1905,6 +1923,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 100.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(5000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -1967,6 +1986,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 3200.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -2019,6 +2039,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 1.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(1000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -2071,6 +2092,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 1.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(1000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -2130,6 +2152,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 3.3,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: None,
             },
@@ -2184,6 +2207,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 max_value: 221.0,
                 pwm_freq_hz: None,
                 poll_interval_ms: Some(2000),
+                pulse_ms: None,
                 invert: false,
                 calibration: Some(CalibrationCurve::SteinhartHart {
                     a: 0.001129148,
@@ -2751,15 +2775,28 @@ pub fn interfacing_recipes() -> Vec<InterfacingRecipe> {
         },
         InterfacingRecipe {
             id: "optocoupler_button_tap".into(),
-            name: "Isolated Appliance Pushbutton Tapper (PC817 Optocoupler — Hot-Chassis Safe)".into(),
+            name: "Option A: Isolated Pushbutton Tapper (PC817 Optocoupler — Hot-Chassis Safe)".into(),
             category: "Home Appliances & Retrofits".into(),
-            summary: "Presses digital front-panel buttons (coffee maker, espresso, microwave, air purifier) with 5,000 Vrms galvanic isolation so a hot-chassis appliance PCB can never harm your Pico.".into(),
-            when_to_use: "ALWAYS use galvanic isolation instead of direct GPIO wires when tapping buttons on any mains-powered appliance control board!".into(),
+            summary: "Presses tactile front-panel buttons (Ninja, Keurig, Cuisinart, Breville, microwave, air purifier) with 5,000 Vrms galvanic isolation so a hot-chassis appliance PCB can never harm your Pico.".into(),
+            when_to_use: "Option A (Internal Mod): Use on physical clicking buttons after verifying idle DC polarity with a multimeter. Set pulse_ms = 350 ms for a crisp momentary button tap!".into(),
             wiring_diagram: "Pico GP14 ─[220Ω]─▶ PC817 Pin 1 (LED+) | Pin 2 ─▶ Pico GND\n                    ═══ 5kV Optical Isolation ═══\nAppliance Button (+) ◀─ PC817 Pin 4 (C) | Pin 3 (E) ─▶ Appliance Button (-)".into(),
             pin_mode_hint: Some("digital_out".into()),
             components: vec![
                 recipe_part_from_catalog("rec_opto_ic", "passive_basic_pc817", "PC817 / LTV-817 Optocoupler (4-Pin DIP, 5kV Isolation)", "other", "PC817", "inline_series", Some("button"), 1, "Pin 1/2 on Pico side; isolated Pin 4 (Collector) & Pin 3 (Emitter) soldered across appliance tactile switch pads."),
                 recipe_part_from_catalog("rec_opto_r", "passive_res_220_ohm", "220 Ω 1/4W 1% Metal Film Resistor", "resistor", "220 Ω", "inline_series", Some("button"), 1, "Limits PC817 internal IR LED current to ~9 mA from Pico 3.3V GPIO."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "servo_button_pusher".into(),
+            name: "Option B: Zero-Opening Button Pusher (SG90 / MG90S Micro-Servo — Tactile & Capacitive)".into(),
+            category: "Home Appliances & Retrofits".into(),
+            summary: "Externally presses ANY appliance button (including capacitive touch panels with copper foil/stylus foam on the horn) with zero chassis opening and zero AC mains exposure.".into(),
+            when_to_use: "Option B (No-Open / Zero Soldering): Use when you don't want to open the appliance, void warranty, or touch hot-chassis PCBs — works at 50 Hz PWM with pulse_ms = 600 ms auto-return & silent relax!".into(),
+            wiring_diagram: "Pico VBUS 5V (Pin 40) ─┬─[100µF]─ GND\n                       └─▶ SG90 Red (+5V)  |  SG90 Brown ─▶ Pico GND\nPico GP14 (50Hz PWM) ──[330Ω]─▶ SG90 Orange (Signal)  [Mounts beside Brew button]".into(),
+            pin_mode_hint: Some("pwm".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_srv_cap", "passive_cap_100uf_elec", "100 µF 25V Electrolytic Capacitor", "capacitor", "100 µF 25V", "decoupling", Some("power"), 1, "Placed across VBUS 5V & GND right at the SG90 header to absorb servo startup current spikes."),
+                recipe_part_from_catalog("rec_srv_r", "passive_res_330_ohm", "330 Ω 1/4W 1% Metal Film Resistor", "resistor", "330 Ω", "inline_series", Some("pwm"), 1, "Optional signal protection resistor between Pico GP14 and SG90 Orange control wire."),
             ],
         },
         InterfacingRecipe {
@@ -2855,10 +2892,27 @@ mod tests {
             assert!(lm35.pin_guide.iter().any(|g| g.category == "gpio" && g.pin == "VOUT"));
         }
 
-        // Verify recipes resolve real catalog items
+        // Verify recipes resolve real catalog items (17 recipes including servo_button_pusher & optocoupler_button_tap)
         let recipes = interfacing_recipes();
-        assert!(recipes.len() >= 13);
+        assert!(recipes.len() >= 17, "Expected >= 17 recipes, got {}", recipes.len());
+        assert!(recipes.iter().any(|r| r.id == "servo_button_pusher"));
+        assert!(recipes.iter().any(|r| r.id == "optocoupler_button_tap"));
         assert!(recipes.iter().all(|r| !r.components.is_empty()));
+
+        // Verify Ninja / iFixit consumer appliances & dual-path blueprints are searchable
+        let ninja = search_catalog(
+            &CatalogSearchParams {
+                q: Some("ninja".into()),
+                limit: 20,
+                ..Default::default()
+            },
+            &[],
+        );
+        assert!(ninja.total >= 10, "Expected >= 10 Ninja matches, got {}", ninja.total);
+        let servo_bp = find_catalog_item("appliance_servo_button_pusher", &[])
+            .expect("SG90 zero-opening servo pusher blueprint present");
+        assert_eq!(servo_bp.default_config.pwm_freq_hz, Some(50));
+        assert_eq!(servo_bp.default_config.pulse_ms, Some(600));
 
         let i2c_76 = match_i2c_address_in_catalog(0x76);
         assert!(!i2c_76.is_empty(), "Expected I2C 0x76 matches (BME280/BMP280)");

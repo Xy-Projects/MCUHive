@@ -358,31 +358,6 @@ pub fn spawn_schedule_runner(state: Arc<AppState>) {
                         .map(|s| s.timezone)
                         .unwrap_or_else(|| "America/New_York".to_string());
                     let (wday, mins) = site_local_clock(&tz, now);
-                    let active = is_schedule_active(
-                        start_s,
-                        rule.schedule_end.as_deref(),
-                        &rule.schedule_days,
-                        wday,
-                        mins,
-                    );
-                    let desired = if active {
-                        Some((rule.action_value, "timer_on"))
-                    } else {
-                        rule.reset_value.map(|rv| (rv, "timer_off"))
-                    };
-                    let Some((raw_val, phase)) = desired else {
-                        continue;
-                    };
-                    // Only fire on state transitions so manual toggles aren't repeatedly overwritten
-                    if let Some(prev) = rule.last_output_value {
-                        if (prev - raw_val).abs() < 0.01 {
-                            continue;
-                        }
-                    } else if !active {
-                        // Don't fire an initial OFF transition before the timer ever started
-                        continue;
-                    }
-
                     let Ok(Some(target_dev)) = db.get_device(&rule.target_device_id) else {
                         continue;
                     };
@@ -393,13 +368,72 @@ pub fn spawn_schedule_runner(state: Arc<AppState>) {
                     else {
                         continue;
                     };
+                    let is_momentary = target_comp.config.pulse_ms.unwrap_or(0) > 0;
+                    let is_one_shot = is_momentary
+                        || rule
+                            .schedule_end
+                            .as_deref()
+                            .map(|s| s.trim().is_empty())
+                            .unwrap_or(true);
+
+                    let active = is_schedule_active(
+                        start_s,
+                        if is_one_shot {
+                            None
+                        } else {
+                            rule.schedule_end.as_deref()
+                        },
+                        &rule.schedule_days,
+                        wday,
+                        mins,
+                    );
+
+                    let (raw_val, phase) = if is_one_shot {
+                        // One-shot daily button tap / servo press: fire ONCE per scheduled start minute!
+                        if !active {
+                            continue;
+                        }
+                        if let Some(ref last_ts) = rule.last_triggered_at {
+                            if let Ok(dt) = DateTime::parse_from_rfc3339(last_ts) {
+                                if (now - dt.with_timezone(&Utc)).num_seconds() < 120 {
+                                    continue;
+                                }
+                            }
+                        }
+                        (rule.action_value, "timer_tap")
+                    } else {
+                        let desired = if active {
+                            Some((rule.action_value, "timer_on"))
+                        } else {
+                            rule.reset_value.map(|rv| (rv, "timer_off"))
+                        };
+                        let Some((rv, ph)) = desired else {
+                            continue;
+                        };
+                        // Only fire on state transitions so manual toggles aren't repeatedly overwritten
+                        if let Some(prev) = rule.last_output_value {
+                            if (prev - rv).abs() < 0.01 {
+                                continue;
+                            }
+                        } else if !active {
+                            // Don't fire an initial OFF transition before the timer ever started
+                            continue;
+                        }
+                        (rv, ph)
+                    };
+
                     let clamped = raw_val
                         .clamp(target_comp.config.min_value, target_comp.config.max_value);
                     let clamped = (clamped * 10.0).round() / 10.0;
 
                     let mut next_state = target_comp.state.clone();
-                    next_state.setpoint = Some(clamped);
-                    next_state.value = Some(clamped);
+                    let stored_val = if is_momentary {
+                        target_comp.config.min_value
+                    } else {
+                        clamped
+                    };
+                    next_state.setpoint = Some(stored_val);
+                    next_state.value = Some(stored_val);
                     next_state.updated_at = Some(now_iso.clone());
                     let _ = db.update_component_state(&target_comp.id, &next_state);
                     let _ = db.insert_telemetry(
@@ -496,5 +530,9 @@ mod tests {
         assert!(is_schedule_active("22:00", Some("06:00"), &[], Weekday::Sun, 23 * 60));
         assert!(is_schedule_active("22:00", Some("06:00"), &[], Weekday::Sun, 2 * 60));
         assert!(!is_schedule_active("22:00", Some("06:00"), &[], Weekday::Sun, 12 * 60));
+        // One-shot momentary button tap (no end time -> triggers only during 06:30 minute)
+        assert!(!is_schedule_active("06:30", None, &weekdays, Weekday::Mon, 6 * 60 + 29));
+        assert!(is_schedule_active("06:30", None, &weekdays, Weekday::Mon, 6 * 60 + 30));
+        assert!(!is_schedule_active("06:30", None, &weekdays, Weekday::Mon, 6 * 60 + 31));
     }
 }

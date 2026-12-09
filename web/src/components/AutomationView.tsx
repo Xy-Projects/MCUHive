@@ -143,6 +143,7 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
   const tgtMeta = actuatorChoices.find(
     (t) => `${t.device.id}::${t.comp.id}` === effectiveTarget,
   );
+  const tgtIsMomentary = (tgtMeta?.comp.config.pulse_ms ?? 0) > 0;
 
   const sortedCurve = useMemo(
     () => [...curvePoints].sort((a, b) => a[0] - b[0]),
@@ -204,11 +205,17 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
         threshold,
         hysteresis,
         action_value: actionValue,
-        reset_value: resetValue.trim() === '' ? null : Number(resetValue),
+        reset_value:
+          ruleType === 'schedule' && tgtIsMomentary
+            ? null
+            : resetValue.trim() === ''
+              ? null
+              : Number(resetValue),
         min_delta: minDelta,
         cooldown_s: cooldownS,
         schedule_start: ruleType === 'schedule' ? scheduleStart.trim() : '',
-        schedule_end: ruleType === 'schedule' ? scheduleEnd.trim() : '',
+        schedule_end:
+          ruleType === 'schedule' && !tgtIsMomentary ? scheduleEnd.trim() : '',
         schedule_days: ruleType === 'schedule' ? scheduleDays : [],
       });
       setName('');
@@ -359,7 +366,11 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
                 className={`btn btn-sm ${ruleType === 'schedule' ? 'btn-primary' : ''}`}
                 onClick={() => {
                   setRuleType('schedule');
-                  if (
+                  if (tgtMeta && (tgtMeta.comp.config.pulse_ms ?? 0) > 0) {
+                    setScheduleEnd('');
+                    setActionValue(tgtMeta.comp.kind === 'pwm_output' ? 75 : 1);
+                    setResetValue('');
+                  } else if (
                     tgtMeta &&
                     (tgtMeta.comp.kind === 'relay_switch' || tgtMeta.comp.kind === 'status_led')
                   ) {
@@ -441,7 +452,24 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
               <label>Target Actuator (Same or Different Pi)</label>
               <select
                 value={effectiveTarget}
-                onChange={(e) => setTargetKey(e.target.value)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setTargetKey(v);
+                  if (ruleType === 'schedule') {
+                    const picked = actuatorChoices.find((t) => `${t.device.id}::${t.comp.id}` === v);
+                    if (picked && (picked.comp.config.pulse_ms ?? 0) > 0) {
+                      setScheduleEnd('');
+                      setActionValue(picked.comp.kind === 'pwm_output' ? 75 : 1);
+                      setResetValue('');
+                    } else if (
+                      picked &&
+                      (picked.comp.kind === 'relay_switch' || picked.comp.kind === 'status_led')
+                    ) {
+                      setActionValue(1);
+                      setResetValue('0');
+                    }
+                  }
+                }}
               >
                 {actuatorChoices.map(({ device, comp }) => (
                   <option key={`${device.id}::${comp.id}`} value={`${device.id}::${comp.id}`}>
@@ -601,9 +629,25 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
                 gap: 12,
               }}
             >
+              {tgtIsMomentary && (
+                <div
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 7,
+                    background: 'rgba(16, 185, 129, 0.1)',
+                    border: '1px solid rgba(16, 185, 129, 0.4)',
+                    fontSize: 12,
+                    color: 'var(--emerald)',
+                  }}
+                >
+                  <strong>One-Shot Momentary Tap ({tgtMeta?.comp.config.pulse_ms} ms):</strong>{' '}
+                  At the scheduled start time, MCUHive triggers one crisp button tap (value {actionValue}
+                  {tgtMeta?.comp.kind === 'pwm_output' ? '%' : ''}) and your Pico releases it automatically — no Auto-Off needed!
+                </div>
+              )}
               <div className="form-grid-2">
                 <div className="field">
-                  <label>Turn-ON Time (Site Local)</label>
+                  <label>{tgtIsMomentary ? 'Trigger Tap Time (Site Local)' : 'Turn-ON Time (Site Local)'}</label>
                   <input
                     type="time"
                     value={scheduleStart}
@@ -611,17 +655,23 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
                     required
                   />
                 </div>
-                <div className="field">
-                  <label>Auto-Off Time (optional — blank stays ON)</label>
-                  <input
-                    type="time"
-                    value={scheduleEnd}
-                    onChange={(e) => setScheduleEnd(e.target.value)}
-                  />
-                </div>
+                {!tgtIsMomentary && (
+                  <div className="field">
+                    <label>Auto-Off Time (optional — blank = one-shot daily trigger)</label>
+                    <input
+                      type="time"
+                      value={scheduleEnd}
+                      onChange={(e) => setScheduleEnd(e.target.value)}
+                    />
+                  </div>
+                )}
                 <div className="field">
                   <label>
-                    Output When ON ({tgtMeta?.comp.kind === 'relay_switch' ? '1 = Relay ON' : tgtMeta?.comp.config.unit || 'value'})
+                    {tgtIsMomentary
+                      ? tgtMeta?.comp.kind === 'pwm_output'
+                        ? 'Servo Press Angle (%)'
+                        : 'Tap Value (1 = Press)'
+                      : `Output When ON (${tgtMeta?.comp.kind === 'relay_switch' ? '1 = Relay ON' : tgtMeta?.comp.config.unit || 'value'})`}
                   </label>
                   <input
                     type="number"
@@ -630,14 +680,16 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
                     onChange={(e) => setActionValue(Number(e.target.value))}
                   />
                 </div>
-                <div className="field">
-                  <label>Output At Auto-Off (0 = Relay OFF, blank = keep)</label>
-                  <input
-                    value={resetValue}
-                    onChange={(e) => setResetValue(e.target.value)}
-                    placeholder="0"
-                  />
-                </div>
+                {!tgtIsMomentary && (
+                  <div className="field">
+                    <label>Output At Auto-Off (0 = Relay OFF, blank = keep)</label>
+                    <input
+                      value={resetValue}
+                      onChange={(e) => setResetValue(e.target.value)}
+                      placeholder="0"
+                    />
+                  </div>
+                )}
               </div>
               <div>
                 <div

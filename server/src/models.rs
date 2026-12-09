@@ -213,6 +213,8 @@ pub struct ComponentConfig {
     #[serde(default)]
     pub poll_interval_ms: Option<u32>,
     #[serde(default)]
+    pub pulse_ms: Option<u32>,
+    #[serde(default)]
     pub invert: bool,
     #[serde(default)]
     pub calibration: Option<CalibrationCurve>,
@@ -236,6 +238,7 @@ impl Default for ComponentConfig {
             max_value: 100.0,
             pwm_freq_hz: None,
             poll_interval_ms: Some(2000),
+            pulse_ms: None,
             invert: false,
             calibration: None,
         }

@@ -319,7 +319,7 @@ class VirtualPico:
                     "device_id": self.device_id,
                     "token": self.token,
                     "board_type": self.board_type,
-                    "firmware_version": "0.7.0-sim",
+                    "firmware_version": "0.7.2-sim",
                     "ip_address": self.ip,
                     "rssi": -54,
                     "uptime_s": int(time.time() - boot_ts),
@@ -349,8 +349,14 @@ class VirtualPico:
                             cid = msg.get("component_id")
                             val = float(msg.get("value", 0.0))
                             if cid:
-                                self.setpoints[cid] = val
-                                print(f"[sim] {self.device_id} -> {cid} setpoint = {val}")
+                                comp = next((c for c in self.components if c["id"] == cid), None)
+                                pms = int(((comp or {}).get("config") or {}).get("pulse_ms") or 0)
+                                if pms > 0 and val > float(((comp or {}).get("config") or {}).get("min_value", 0.0)):
+                                    print(f"[sim] {self.device_id} -> {cid} momentary tap ({val} for {pms}ms)")
+                                    self.setpoints[cid] = float(((comp or {}).get("config") or {}).get("min_value", 0.0))
+                                else:
+                                    self.setpoints[cid] = val
+                                    print(f"[sim] {self.device_id} -> {cid} setpoint = {val}")
                             ws.send_json({
                                 "type": "ack",
                                 "command_id": msg.get("command_id", ""),

@@ -274,6 +274,9 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   const [recipePanelOpen, setRecipePanelOpen] = useState(false);
   const [selectedRecipeId, setSelectedRecipeId] = useState<string>('');
   const [recipeAppliedNote, setRecipeAppliedNote] = useState<string | null>(null);
+  const [activeRetrofitPath, setActiveRetrofitPath] = useState<
+    'opto' | 'servo' | 'optical_led' | 'sct013' | 'ac_relay' | null
+  >(null);
 
   // Non-linear calibration helper state
   const [polyText, setPolyText] = useState(
@@ -425,6 +428,19 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
         });
         setInlineComponents(defaults);
         setRecipeAppliedNote(null);
+        setActiveRetrofitPath(
+          item.id === 'appliance_servo_button_pusher'
+            ? 'servo'
+            : item.id === 'appliance_optical_led_sensor'
+              ? 'optical_led'
+              : item.id === 'appliance_washer_dryer_monitor'
+                ? 'sct013'
+                : item.id === 'appliance_coffee_maker_timer_monitor'
+                  ? 'ac_relay'
+                  : item.form_factor === 'appliance' && (item.default_config.pulse_ms ?? 0) > 0
+                    ? 'opto'
+                    : null,
+        );
         const suggested = suggestRecipeId(item);
         if (suggested) setSelectedRecipeId(suggested);
         setTestResult(null);
@@ -563,6 +579,259 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
 
   const removeInline = (id: string) => {
     setInlineComponents((prev) => prev.filter((it) => it.id !== id));
+  };
+
+  const applyApplianceRetrofitPath = (
+    path: 'opto' | 'servo' | 'optical_led' | 'sct013' | 'ac_relay',
+  ) => {
+    const baseName = (selectedCatalog?.name ?? name)
+      .replace(/\s*—\s*All Models Retrofit/i, '')
+      .replace(/\s*\(Option [A-D][^)]*\)/i, '')
+      .trim();
+    const freeDigital = [14, 15, 16, 17, 12, 13, 18, 19, 20, 21, 22, 2, 3, 6, 7].find(
+      (g) => !occupiedGpios.has(g),
+    ) ?? 14;
+    const freeAdc = [26, 27, 28].find((g) => !occupiedGpios.has(g)) ?? 26;
+
+    setActiveRetrofitPath(path);
+    setRecipeAppliedNote(null);
+
+    if (path === 'opto') {
+      setKind('relay_switch');
+      setName(`${baseName} — Brew Button (PC817)`.slice(0, 64));
+      setHardwareLabel(`${baseName} via PC817 Optocoupler`);
+      setPins([{ role: 'button', gpio: freeDigital, mode: 'digital_out' }]);
+      setConfig({
+        unit: 'state',
+        scale: 1,
+        offset: 0,
+        min_value: 0,
+        max_value: 1,
+        pwm_freq_hz: null,
+        poll_interval_ms: 2000,
+        pulse_ms: 350,
+        invert: false,
+      });
+      setInlineComponents([
+        {
+          id: makeInlineId(),
+          catalog_id: 'passive_basic_pc817',
+          name: 'PC817 / LTV-817 Optocoupler (4-Pin DIP, 5kV Isolation)',
+          part_type: 'optocoupler',
+          value: 'PC817',
+          placement: 'inline_series',
+          gpio: freeDigital,
+          pin_role: 'button',
+          quantity: 1,
+          notes: 'Pin 1 (Anode) via 220 Ω to Pico GPIO, Pin 2 to Pico GND. Isolated Pin 4 (C) & Pin 3 (E) across tactile Brew switch (+)/(-) pads — NEVER bridge Pico GND to appliance PCB!',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: makeInlineId(),
+          catalog_id: 'passive_res_220_ohm',
+          name: '220 Ω 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '220 Ω',
+          placement: 'inline_series',
+          gpio: freeDigital,
+          pin_role: 'button',
+          quantity: 1,
+          notes: 'Limits PC817 IR LED current (~9 mA @ 3.3V) from Pico GPIO.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ]);
+      setWiringHint(
+        `Option A (Internal Tactile Button, 5 kV Isolated): UNPLUG appliance first! Verify diagonal switch legs with multimeter continuity (beeps on press), then briefly check idle DC volts (3.3–5V → 0V pressed) to mark (+) and (-). Wire Pico GP${freeDigital} → 220 Ω → PC817 Pin 1, Pico GND → Pin 2, and isolated Pin 4/3 → Button (+)/(-). Momentary 350 ms pulse auto-releases on Pico!`,
+      );
+      setFormulaHint('Momentary 350 ms tap (pulse_ms=350) — compatible with One-Shot Daily Timers.');
+    } else if (path === 'servo') {
+      setKind('pwm_output');
+      setName(`${baseName} — Servo Button Pusher`.slice(0, 64));
+      setHardwareLabel(`${baseName} via SG90 Servo Pusher`);
+      setPins([{ role: 'pwm', gpio: freeDigital, mode: 'pwm' }]);
+      setConfig({
+        unit: '%',
+        scale: 1,
+        offset: 0,
+        min_value: 0,
+        max_value: 100,
+        pwm_freq_hz: 50,
+        poll_interval_ms: 2000,
+        pulse_ms: 600,
+        invert: false,
+      });
+      setInlineComponents([
+        {
+          id: makeInlineId(),
+          catalog_id: 'passive_cap_100uf_elec',
+          name: '100 µF 25V Electrolytic Capacitor',
+          part_type: 'capacitor',
+          value: '100 µF 25V',
+          placement: 'decoupling',
+          gpio: null,
+          pin_role: 'power',
+          quantity: 1,
+          notes: 'Placed across Pico VBUS (5V Pin 40) & GND near the SG90 servo to absorb startup current spikes.',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: makeInlineId(),
+          catalog_id: 'passive_res_330_ohm',
+          name: '330 Ω 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '330 Ω',
+          placement: 'inline_series',
+          gpio: freeDigital,
+          pin_role: 'pwm',
+          quantity: 1,
+          notes: 'Optional signal protection resistor in series with SG90 Orange wire.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ]);
+      setWiringHint(
+        `Option B (Zero-Opening External Retrofit — Tactile & Capacitive Touch!): Mount an SG90/MG90S micro-servo beside the Start/Brew button using 3M VHB tape (wrap horn tip in conductive copper foil/stylus foam for capacitive touch!). Wire Brown→Pico GND, Red→VBUS 5V (Pin 40) + 100 µF cap, Orange→GP${freeDigital}. Native 50 Hz servo driver swings to Press %, holds 600 ms, returns to 0°, and relaxes silently!`,
+      );
+      setFormulaHint('50 Hz Servo PWM (0.5–2.4 ms): Tap swings to Press %, holds 600 ms, returns & de-energizes.');
+    } else if (path === 'optical_led') {
+      setKind('analog_sensor');
+      setName(`${baseName} — Ready LED Sensor`.slice(0, 64));
+      setHardwareLabel(`${baseName} Optical LED Sensor (GL5528 LDR)`);
+      setPins([{ role: 'adc', gpio: freeAdc, mode: 'adc' }]);
+      setConfig({
+        unit: 'V',
+        scale: 1,
+        offset: 0,
+        min_value: 0,
+        max_value: 3.3,
+        pwm_freq_hz: null,
+        poll_interval_ms: 1000,
+        pulse_ms: null,
+        invert: false,
+      });
+      setInlineComponents([
+        {
+          id: makeInlineId(),
+          catalog_id: 'passive_res_10k',
+          name: '10 kΩ 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '10 kΩ',
+          placement: 'voltage_divider',
+          gpio: freeAdc,
+          pin_role: 'adc',
+          quantity: 1,
+          notes: 'Lower divider resistor from Pico ADC pin to AGND (Pin 33); LDR connects from 3V3 (Pin 36) to ADC pin.',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: makeInlineId(),
+          catalog_id: 'passive_cap_100nf',
+          name: '100 nF (0.1 µF) 50V X7R Ceramic Capacitor',
+          part_type: 'capacitor',
+          value: '100 nF',
+          placement: 'decoupling',
+          gpio: freeAdc,
+          pin_role: 'adc',
+          quantity: 1,
+          notes: 'Smooths multiplexed/PWM-dimmed appliance indicator LEDs.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ]);
+      setWiringHint(
+        `Option C1 (Zero-Contact Optical Ready Sensor): Wire a GL5528 photoresistor (LDR) between Pico 3V3 (Pin 36) & GP${freeAdc}, and 10 kΩ + 100 nF from GP${freeAdc} to AGND (Pin 33). Tape the LDR face-down over the appliance's Brew or Ready LED with black electrical tape, then add an 'Appliance Cycle Finished' alert!`,
+      );
+      setFormulaHint('LED ON raises ADC voltage (e.g. >1.8V); LED OFF drops near 0.1V. Pair with Cycle-Complete Alert.');
+    } else if (path === 'sct013') {
+      setKind('analog_sensor');
+      setName(`${baseName} — Brew Current (SCT-013)`.slice(0, 64));
+      setHardwareLabel(`${baseName} AC Current Monitor (SCT-013-030)`);
+      setPins([{ role: 'adc', gpio: freeAdc, mode: 'adc_ac_rms' }]);
+      setConfig({
+        unit: 'A',
+        scale: 30,
+        offset: 0,
+        min_value: 0,
+        max_value: 30,
+        pwm_freq_hz: null,
+        poll_interval_ms: 2000,
+        pulse_ms: null,
+        invert: false,
+      });
+      setInlineComponents([
+        {
+          id: makeInlineId(),
+          catalog_id: 'passive_res_10k',
+          name: '10 kΩ 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '10 kΩ',
+          placement: 'voltage_divider',
+          gpio: null,
+          pin_role: 'power',
+          quantity: 2,
+          notes: 'Two equal 10 kΩ resistors between 3V3 and AGND creating the 1.65V mid-rail virtual ground.',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: makeInlineId(),
+          catalog_id: 'passive_cap_10uf_elec',
+          name: '10 µF 50V Electrolytic Capacitor',
+          part_type: 'capacitor',
+          value: '10 µF',
+          placement: 'decoupling',
+          gpio: null,
+          pin_role: 'power',
+          quantity: 1,
+          notes: 'Bypasses the 1.65V virtual ground node to AGND.',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: makeInlineId(),
+          catalog_id: 'passive_res_1k',
+          name: '1 kΩ 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '1 kΩ',
+          placement: 'inline_series',
+          gpio: freeAdc,
+          pin_role: 'adc',
+          quantity: 1,
+          notes: 'Series protection resistor from SCT-013 Tip to Pico ADC pin.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ]);
+      setWiringHint(
+        `Option C2 (Non-Invasive AC Current Monitor): Clamp SCT-013-030 around ONE insulated power-cord conductor using a plug-in AC line splitter (never clamp an unsplit cord!). Wire 10k/10k 1.65V bias + 10 µF cap + 1 kΩ into GP${freeAdc} (adc_ac_rms), then add a Cycle-Complete Alert (Active > 4.0 A for 60 s → Idle < 1.5 A)!`,
+      );
+      setFormulaHint('Amps_RMS = V_rms × 30.0 (SCT-013-030). Fires Cycle-Complete Alert when heater draw drops.');
+    } else if (path === 'ac_relay') {
+      setKind('relay_switch');
+      setName(`${baseName} — AC Power Relay`.slice(0, 64));
+      setHardwareLabel(`${baseName} via UL-Listed IoT Power Relay`);
+      setPins([{ role: 'relay', gpio: freeDigital, mode: 'digital_out' }]);
+      setConfig({
+        unit: 'state',
+        scale: 1,
+        offset: 0,
+        min_value: 0,
+        max_value: 1,
+        pwm_freq_hz: null,
+        poll_interval_ms: 2000,
+        pulse_ms: null,
+        invert: false,
+      });
+      setInlineComponents([]);
+      setWiringHint(
+        `Option D (Enclosed AC Power Cutoff — Best for Mechanical-Switch Appliances or Auto-Shutoff): Plug appliance into the Normally-OFF outlet of a UL-listed Digital Loggers IoT Power Relay and wire green control (+)/(-) to Pico GP${freeDigital} & GND. (Note: digital coffee makers wake in Standby on AC restore — pair with Option A or B to press Brew!)`,
+      );
+      setFormulaHint('Latched relay state (0 = OFF, 1 = ON). Works with Start → Auto-Off Daily Timers.');
+    }
   };
 
   const applyInterfacingRecipe = (recipe: InterfacingRecipe, mode: 'replace' | 'append') => {
@@ -755,7 +1024,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 <input
                   className="input"
                   style={{ paddingLeft: 30, width: '100%' }}
-                  placeholder="Search 11,300+ parts (Coffee Maker, Sonoff, Tuya, L3G4200D, SCT-013, HW-803, BME680)…"
+                  placeholder="Search 13,900+ parts (Ninja, Coffee Maker, Keurig, Sonoff, L3G4200D, SCT-013, BME680)…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   autoFocus
@@ -1070,6 +1339,72 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
 
               {error && <div className="callout error">{error}</div>}
 
+              {(selectedCatalog?.form_factor === 'appliance' ||
+                selectedCatalog?.category === 'Home Appliances & Retrofits') && (
+                <div
+                  style={{
+                    border: '1px solid rgba(56, 189, 248, 0.45)',
+                    background: 'rgba(56, 189, 248, 0.07)',
+                    borderRadius: 'var(--radius-md)',
+                    padding: 12,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                    <strong style={{ fontSize: 12.5, color: '#38bdf8' }}>
+                      Appliance Retrofit Path — Pick How Your Pico Connects
+                    </strong>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      Add Control (A/B/D) + optional Ready Sensor (C1/C2) as a 2nd channel
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${activeRetrofitPath === 'opto' ? 'btn-primary' : ''}`}
+                      onClick={() => applyApplianceRetrofitPath('opto')}
+                      title="Internal tactile button tap with 5 kV PC817 galvanic isolation (350 ms pulse)"
+                    >
+                      Option A: Isolated PC817 Button Tap
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${activeRetrofitPath === 'servo' ? 'btn-primary' : ''}`}
+                      onClick={() => applyApplianceRetrofitPath('servo')}
+                      title="External SG90 micro-servo button pusher — zero disassembly, works on capacitive touch!"
+                    >
+                      Option B: Zero-Opening SG90 Servo Pusher
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${activeRetrofitPath === 'optical_led' ? 'btn-primary' : ''}`}
+                      onClick={() => applyApplianceRetrofitPath('optical_led')}
+                      title="Tape a GL5528 LDR over the Ready/Brew LED for zero-contact Cycle-Complete alerts"
+                    >
+                      Option C1: Optical Ready-LED Sensor
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${activeRetrofitPath === 'sct013' ? 'btn-primary' : ''}`}
+                      onClick={() => applyApplianceRetrofitPath('sct013')}
+                      title="Non-invasive SCT-013 AC clamp on split power cord for Cycle-Complete alerts"
+                    >
+                      Option C2: SCT-013 Current Clamp
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${activeRetrofitPath === 'ac_relay' ? 'btn-primary' : ''}`}
+                      onClick={() => applyApplianceRetrofitPath('ac_relay')}
+                      title="UL-listed enclosed AC Power Relay (for mechanical switches or hard auto-shutoff)"
+                    >
+                      Option D: Enclosed AC Relay Cutoff
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="form-grid">
                 <div className="field">
                   <label>Purpose Label (shown on UI card)</label>
@@ -1172,6 +1507,79 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                       </button>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {(kind === 'relay_switch' || kind === 'status_led' || kind === 'pwm_output') && (
+                <div className="form-grid">
+                  <div className="field">
+                    <label>
+                      Momentary Button-Tap Pulse (ms) — 0 = latched ON/OFF; &gt;0 auto-releases on Pico
+                    </label>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <input
+                        type="number"
+                        min={0}
+                        max={10000}
+                        step={50}
+                        className="input mono"
+                        style={{ width: 96 }}
+                        value={config.pulse_ms ?? 0}
+                        onChange={(e) => {
+                          const v = Math.max(0, Math.min(10000, Number(e.target.value) || 0));
+                          setConfig((c) => ({ ...c, pulse_ms: v > 0 ? v : null }));
+                        }}
+                      />
+                      {[
+                        { label: 'Latched', ms: 0 },
+                        { label: 'Tap 350ms', ms: 350 },
+                        { label: 'Servo 600ms', ms: 600 },
+                        { label: 'Hold 1.5s', ms: 1500 },
+                      ].map((p) => (
+                        <button
+                          key={p.ms}
+                          type="button"
+                          className={`btn btn-sm ${(config.pulse_ms ?? 0) === p.ms ? 'btn-primary' : ''}`}
+                          onClick={() => setConfig((c) => ({ ...c, pulse_ms: p.ms > 0 ? p.ms : null }))}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {kind === 'pwm_output' && (
+                    <div className="field">
+                      <label>PWM Frequency (Hz) — 50 Hz activates native SG90/MG90S servo mode</label>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <input
+                          type="number"
+                          min={50}
+                          max={50000}
+                          step={50}
+                          className="input mono"
+                          style={{ width: 104 }}
+                          value={config.pwm_freq_hz ?? 1000}
+                          onChange={(e) =>
+                            setConfig((c) => ({ ...c, pwm_freq_hz: Number(e.target.value) || 1000 }))
+                          }
+                        />
+                        {[
+                          { label: '50 Hz (Servo)', hz: 50 },
+                          { label: '1 kHz (LED)', hz: 1000 },
+                          { label: '25 kHz (Fan)', hz: 25000 },
+                        ].map((f) => (
+                          <button
+                            key={f.hz}
+                            type="button"
+                            className={`btn btn-sm ${config.pwm_freq_hz === f.hz ? 'btn-primary' : ''}`}
+                            onClick={() => setConfig((c) => ({ ...c, pwm_freq_hz: f.hz }))}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
