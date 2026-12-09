@@ -605,9 +605,9 @@ export const SiteSettingsModal: React.FC<SiteSettingsModalProps> = ({
                     <label>Default Telemetry Interval (ms)</label>
                     <input
                       type="number"
-                      min={500}
+                      min={200}
                       max={60000}
-                      step={500}
+                      step={100}
                       className="input mono"
                       value={telemetryMs}
                       onChange={(e) => setTelemetryMs(Number(e.target.value))}

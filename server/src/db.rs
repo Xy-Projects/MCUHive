@@ -214,6 +214,7 @@ impl Database {
             ("last_reboot_at", "TEXT"),
             ("free_mem_bytes", "INTEGER"),
             ("failsafe_active", "INTEGER NOT NULL DEFAULT 0"),
+            ("telemetry_interval_ms", "INTEGER"),
         ];
         for (col, col_def) in dev_migrations {
             if !dev_cols.iter().any(|c| c == col) {
@@ -1000,7 +1001,8 @@ impl Database {
             let mut stmt = self.conn.prepare(
                 "SELECT id, site_id, name, board_type, token, last_seen, ip_address, rssi,
                         firmware_version, map_x, map_y, room, notes, created_at,
-                        safety_json, uptime_s, boot_count, reset_reason, last_reboot_at, free_mem_bytes, failsafe_active
+                        safety_json, uptime_s, boot_count, reset_reason, last_reboot_at, free_mem_bytes, failsafe_active,
+                        telemetry_interval_ms
                  FROM devices WHERE site_id = ?1 ORDER BY created_at ASC",
             )?;
             let rows = stmt.query_map(params![sid], Self::map_device_row)?;
@@ -1013,7 +1015,8 @@ impl Database {
             let mut stmt = self.conn.prepare(
                 "SELECT id, site_id, name, board_type, token, last_seen, ip_address, rssi,
                         firmware_version, map_x, map_y, room, notes, created_at,
-                        safety_json, uptime_s, boot_count, reset_reason, last_reboot_at, free_mem_bytes, failsafe_active
+                        safety_json, uptime_s, boot_count, reset_reason, last_reboot_at, free_mem_bytes, failsafe_active,
+                        telemetry_interval_ms
                  FROM devices ORDER BY created_at ASC",
             )?;
             let rows = stmt.query_map([], Self::map_device_row)?;
@@ -1058,6 +1061,7 @@ impl Database {
             permissions: EffectivePermissions::default(),
             safety,
             diagnostics,
+            telemetry_interval_ms: row.get::<_, Option<i64>>(21)?.map(|v| v.clamp(200, 60000) as u32),
         })
     }
 
@@ -1065,7 +1069,8 @@ impl Database {
         let mut stmt = self.conn.prepare(
             "SELECT id, site_id, name, board_type, token, last_seen, ip_address, rssi,
                     firmware_version, map_x, map_y, room, notes, created_at,
-                    safety_json, uptime_s, boot_count, reset_reason, last_reboot_at, free_mem_bytes, failsafe_active
+                    safety_json, uptime_s, boot_count, reset_reason, last_reboot_at, free_mem_bytes, failsafe_active,
+                    telemetry_interval_ms
              FROM devices WHERE id = ?1",
         )?;
         let dev = stmt
@@ -1087,8 +1092,8 @@ impl Database {
             "INSERT INTO devices (
                 id, site_id, name, board_type, token, last_seen, ip_address, rssi, firmware_version,
                 map_x, map_y, room, notes, created_at, safety_json, uptime_s, boot_count, reset_reason,
-                last_reboot_at, free_mem_bytes, failsafe_active
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                last_reboot_at, free_mem_bytes, failsafe_active, telemetry_interval_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 device.id,
                 device.site_id,
@@ -1111,6 +1116,7 @@ impl Database {
                 device.diagnostics.last_reboot_at,
                 device.diagnostics.free_mem_bytes.map(|v| v as i64),
                 if device.diagnostics.failsafe_active { 1 } else { 0 },
+                device.telemetry_interval_ms.map(|v| v.clamp(200, 60000) as i64),
             ],
         )?;
         Ok(())
@@ -1171,13 +1177,19 @@ impl Database {
         map_x: Option<f64>,
         map_y: Option<f64>,
         notes: Option<&str>,
+        telemetry_interval_ms: Option<u32>,
     ) -> Result<bool, rusqlite::Error> {
         let Some(existing) = self.get_device(id)? else {
             return Ok(false);
         };
+        let next_interval: Option<i64> = match telemetry_interval_ms {
+            Some(0) => None, // 0 resets to site/component default
+            Some(v) => Some(v.clamp(200, 60000) as i64),
+            None => existing.telemetry_interval_ms.map(|v| v as i64),
+        };
         let rows = self.conn.execute(
             "UPDATE devices
-             SET site_id = ?2, name = ?3, board_type = ?4, room = ?5, map_x = ?6, map_y = ?7, notes = ?8
+             SET site_id = ?2, name = ?3, board_type = ?4, room = ?5, map_x = ?6, map_y = ?7, notes = ?8, telemetry_interval_ms = ?9
              WHERE id = ?1",
             params![
                 id,
@@ -1188,6 +1200,7 @@ impl Database {
                 map_x.unwrap_or(existing.map_x),
                 map_y.unwrap_or(existing.map_y),
                 notes.unwrap_or(&existing.notes),
+                next_interval,
             ],
         )?;
         Ok(rows > 0)
@@ -1662,6 +1675,7 @@ impl Database {
                     free_mem_bytes: Some(118400),
                     failsafe_active: false,
                 },
+                telemetry_interval_ms: None,
             })?;
 
             self.upsert_component(&DeviceComponent {
@@ -1777,6 +1791,7 @@ impl Database {
                 permissions: EffectivePermissions::default(),
                 safety: DeviceSafetyConfig::default(),
                 diagnostics: DeviceDiagnostics::default(),
+                telemetry_interval_ms: None,
             })?;
 
             self.upsert_component(&DeviceComponent {
@@ -1922,6 +1937,7 @@ impl Database {
                 permissions: EffectivePermissions::default(),
                 safety: DeviceSafetyConfig::default(),
                 diagnostics: DeviceDiagnostics::default(),
+                telemetry_interval_ms: None,
             })?;
 
             self.upsert_component(&DeviceComponent {
@@ -2065,6 +2081,7 @@ impl Database {
                 permissions: EffectivePermissions::default(),
                 safety: DeviceSafetyConfig::default(),
                 diagnostics: DeviceDiagnostics::default(),
+                telemetry_interval_ms: None,
             })?;
 
             self.upsert_component(&DeviceComponent {

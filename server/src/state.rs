@@ -185,14 +185,39 @@ impl AppState {
         }
     }
 
+    pub fn resolve_device_telemetry_ms(&self, device: &Device) -> u32 {
+        if let Some(ms) = device.telemetry_interval_ms {
+            return ms.clamp(200, 60000);
+        }
+        let min_comp = device
+            .components
+            .iter()
+            .filter_map(|c| c.config.poll_interval_ms)
+            .filter(|&ms| ms >= 150)
+            .min();
+        if let Some(ms) = min_comp {
+            return ms.clamp(200, 60000);
+        }
+        let site_ms = self
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| db.get_site(&device.site_id).ok().flatten())
+            .map(|s| s.telemetry_interval_ms)
+            .unwrap_or(2000);
+        site_ms.clamp(200, 60000)
+    }
+
     pub async fn push_config_to_device(&self, device_id: &str) {
         if let Ok(Some(device)) = self.get_enriched_device(device_id).await {
+            let interval_ms = self.resolve_device_telemetry_ms(&device);
             let _ = self
                 .send_to_device(
                     device_id,
                     ServerToDeviceMsg::SyncConfig {
                         components: device.components.clone(),
                         safety: device.safety.clone(),
+                        telemetry_interval_ms: interval_ms,
                     },
                 )
                 .await;

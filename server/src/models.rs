@@ -377,6 +377,8 @@ pub struct Device {
     pub safety: DeviceSafetyConfig,
     #[serde(default)]
     pub diagnostics: DeviceDiagnostics,
+    #[serde(default)]
+    pub telemetry_interval_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -616,6 +618,7 @@ pub struct UpdateDeviceRequest {
     pub map_x: Option<f64>,
     pub map_y: Option<f64>,
     pub notes: Option<String>,
+    pub telemetry_interval_ms: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -699,6 +702,8 @@ pub struct DeviceBlueprint {
     pub components: Vec<ComponentBlueprint>,
     #[serde(default)]
     pub safety: Option<DeviceSafetyConfig>,
+    #[serde(default)]
+    pub telemetry_interval_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

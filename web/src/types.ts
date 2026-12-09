@@ -215,6 +215,7 @@ export interface Device {
   permissions: EffectivePermissions;
   safety?: DeviceSafetyConfig;
   diagnostics?: DeviceDiagnostics;
+  telemetry_interval_ms?: number | null;
 }
 
 export interface TelemetryPoint {
@@ -354,6 +355,7 @@ export interface DeviceBlueprint {
   map_y: number;
   notes: string;
   components: ComponentBlueprint[];
+  telemetry_interval_ms?: number | null;
 }
 
 export interface SiteBlueprintMeta {

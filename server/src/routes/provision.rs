@@ -31,7 +31,7 @@ pub async fn prepare_provision(
     AuthUser(user): AuthUser,
     Json(req): Json<ProvisionPrepareRequest>,
 ) -> Result<(StatusCode, Json<ProvisionPrepareResponse>), (StatusCode, Json<Value>)> {
-    let (site, site_perm, effective_wifi_ssid, effective_wifi_pw, effective_ws_url, interval_ms) = {
+    let (site, site_perm, effective_wifi_ssid, effective_wifi_pw, effective_ws_url) = {
         let db = state
             .db
             .lock()
@@ -79,8 +79,7 @@ pub async fn prepare_provision(
             .unwrap_or(&site.server_ws_url)
             .to_string();
 
-        let interval = site.telemetry_interval_ms;
-        (site, perm, ssid, pw, ws_url, interval)
+        (site, perm, ssid, pw, ws_url)
     };
 
     let token = Uuid::new_v4().simple().to_string();
@@ -119,6 +118,11 @@ pub async fn prepare_provision(
             }
             db.rotate_device_token(existing_id, &token, Some(&req.board_type))
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+            if let Some(ref bp) = req.imported_blueprint {
+                if let Some(ms) = bp.telemetry_interval_ms {
+                    let _ = db.update_device_meta(existing_id, None, None, None, None, None, None, None, Some(ms));
+                }
+            }
         }
 
         // Disconnect any stale connection from the old board
@@ -174,6 +178,7 @@ pub async fn prepare_provision(
                 .and_then(|b| b.safety.clone())
                 .unwrap_or_else(DeviceSafetyConfig::default),
             diagnostics: DeviceDiagnostics::default(),
+            telemetry_interval_ms: bp.and_then(|b| b.telemetry_interval_ms),
         };
 
         {
@@ -218,6 +223,8 @@ pub async fn prepare_provision(
     });
     device.permissions = site_perm;
 
+    let effective_interval_ms = state.resolve_device_telemetry_ms(&device);
+
     let config_json = serde_json::to_string_pretty(&json!({
         "site_id": site.id,
         "site_name": site.name,
@@ -227,7 +234,7 @@ pub async fn prepare_provision(
         "wifi_ssid": effective_wifi_ssid,
         "wifi_password": effective_wifi_pw,
         "server_url": effective_ws_url,
-        "telemetry_interval_ms": interval_ms,
+        "telemetry_interval_ms": effective_interval_ms,
     }))
     .unwrap_or_default();
 

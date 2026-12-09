@@ -151,6 +151,11 @@
 
 ## Fixes & Changelog
 
+### v0.6.6 — Live Over-Wi-Fi Polling Rate Control (`200 ms`–`60 s`) (2026-12-09)
+- **Feature (End-to-End Live Polling Rate Sync — `0.6.6-mpy`)**: Added per-device `telemetry_interval_ms` persistence (`devices.telemetry_interval_ms`), `SyncConfig.telemetry_interval_ms` live WebSocket push (resolving `device.telemetry_interval_ms` → fastest component `poll_interval_ms` → `site.telemetry_interval_ms`, clamped `200..=60000 ms`), and `DeviceBlueprint` export/import preservation across `provision.rs` and `transfer.rs`.
+- **Feature (MicroPython Seamless Live Rate Switching)**: Updated `firmware/pico-micropython/main.py` (`0.6.6-mpy`), `ws_client.py` (`60 ms` poll wakeups), and `sim_pico.py` (`0.6.6-sim`) to apply live `telemetry_interval_ms` updates immediately without re-flashing, persist them in `failsafe.json`, and preserve active I2C buses & gyroscope angle integrators when hardware wiring hasn't changed.
+- **Feature (1-Click UI Polling Rate Controls)**: Added a compact **Live Polling Rate** bar (`250ms` / `500ms` / `1s` / `2s` / `5s` / `10s` / `Auto` + custom ms) to `DevicePanel.tsx`, per-component **Telemetry Poll Interval (ms)** controls in `ComponentWizard.tsx`, and lowered the Site Settings floor to `200 ms` in `SiteSettingsModal.tsx`.
+
 ### v0.6.5 — Watchdog-Safe Fast I2C Probing (2026-12-09)
 - **Fix (`BUG-010`)**: Fixed WebSerial re-flashing (`ProvisionModal.tsx`) dropping the USB serial connection at ~82% of `main.py` (~8 s) when re-flashing a Pico whose RP2040 hardware watchdog was already armed by acquiring `_w = machine.WDT(timeout=8300)` in Raw REPL and calling `_w.feed()` on every chunk and right before soft-reboot.
 - **Fix (`BUG-009`)**: Fixed RP2040 hardware watchdog reboot loop when an attached I2C sensor (e.g. `L3G4200D`) isn't yet responding on the bus (`scan=[]`) by lowering `SoftI2C` timeout from `50 ms` to `5 ms`, probing only each chip's 2–4 candidate addresses (`_probe_addrs`, `< 20 ms` worst-case) instead of scanning all 112 addresses, throttling missing-sensor re-probes to 5 seconds, skipping `tick_fast()` until initialized, and feeding `wdt` after every sensor read.

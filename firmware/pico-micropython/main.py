@@ -21,7 +21,7 @@ try:
 except ImportError:
     drivers = None
 
-FIRMWARE_VERSION = "0.6.5-mpy"
+FIRMWARE_VERSION = "0.6.6-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -60,10 +60,13 @@ def increment_boot_count():
     return count
 
 
-def save_local_failsafe(components_list, safety_cfg):
+def save_local_failsafe(components_list, safety_cfg, telemetry_ms=None):
     try:
+        payload = {"components": components_list, "safety": safety_cfg}
+        if telemetry_ms is not None:
+            payload["telemetry_interval_ms"] = int(telemetry_ms)
         with open(FAILSAFE_PATH, "w") as f:
-            json.dump({"components": components_list, "safety": safety_cfg}, f)
+            json.dump(payload, f)
     except Exception as e:
         print("Failed saving local failsafe.json:", e)
 
@@ -156,6 +159,7 @@ class HardwareManager:
         self.setpoints = {}
         self.pulse_counts = {}
         self.last_pulse_ms = {}
+        self._hw_sig = None
         self.led = None
         try:
             self.led = machine.Pin("LED", machine.Pin.OUT)
@@ -188,8 +192,34 @@ class HardwareManager:
         self.pulse_counts.clear()
         self.last_pulse_ms.clear()
 
+    def _compute_hw_sig(self, components_list):
+        sig = []
+        for comp in components_list:
+            cfg = comp.get("config", {})
+            pins = [
+                (int(b["gpio"]), b.get("role", ""), b.get("mode", ""))
+                for b in comp.get("pins", [])
+            ]
+            sig.append((
+                comp.get("id", ""),
+                comp.get("catalog_id") or "",
+                comp.get("hardware_label") or "",
+                comp.get("kind") or "",
+                tuple(pins),
+                cfg.get("pwm_freq_hz"),
+                bool(cfg.get("invert", False)),
+            ))
+        return tuple(sig)
+
     def apply_config(self, components_list):
+        sig = self._compute_hw_sig(components_list)
+        if sig == self._hw_sig and self.components:
+            # Wiring/driver config unchanged (e.g. live polling rate or label update):
+            # refresh metadata without resetting I2C buses or gyro angle integrators!
+            self.components = {comp["id"]: comp for comp in components_list}
+            return
         self._release_all()
+        self._hw_sig = sig
         self.components = {}
         for comp in components_list:
             cid = comp["id"]
@@ -669,6 +699,11 @@ def run():
             hw.apply_config(cached["components"])
         if cached.get("safety"):
             safety_cfg = cached["safety"]
+        if cached.get("telemetry_interval_ms") is not None:
+            try:
+                telemetry_ms = max(150, min(60000, int(cached["telemetry_interval_ms"])))
+            except Exception:
+                pass
 
     # Brief USB/REPL startup grace window before arming the RP2040 hardware watchdog
     # so re-flashing over WebSerial or interrupting via Ctrl-C can stop cleanly first.
@@ -740,8 +775,16 @@ def run():
                         hw.apply_config(comps)
                         if "safety" in data and data["safety"]:
                             safety_cfg = data["safety"]
-                        save_local_failsafe(comps, safety_cfg)
-                        print("Hub: synced {} component(s) from server.".format(len(comps)))
+                        if "telemetry_interval_ms" in data and data["telemetry_interval_ms"] is not None:
+                            try:
+                                new_ms = max(150, min(60000, int(data["telemetry_interval_ms"])))
+                                if new_ms != telemetry_ms:
+                                    telemetry_ms = new_ms
+                                    last_tx = time.ticks_add(time.ticks_ms(), -telemetry_ms)
+                            except Exception:
+                                pass
+                        save_local_failsafe(comps, safety_cfg, telemetry_ms)
+                        print("Hub: synced {} component(s) (poll={} ms).".format(len(comps), telemetry_ms))
                     elif mtype == "command":
                         cid = data.get("component_id")
                         action = data.get("action")

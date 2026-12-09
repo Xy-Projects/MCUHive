@@ -152,6 +152,7 @@ class VirtualPico:
         self.current_temp_c = base_temp_c
         self.components: list[dict] = []
         self.setpoints: dict[str, float] = {}
+        self.telemetry_ms: int = 2000
         self.stop_event = threading.Event()
         self.tick = 0
 
@@ -318,7 +319,7 @@ class VirtualPico:
                     "device_id": self.device_id,
                     "token": self.token,
                     "board_type": self.board_type,
-                    "firmware_version": "0.6.5-sim",
+                    "firmware_version": "0.6.6-sim",
                     "ip_address": self.ip,
                     "rssi": -54,
                     "uptime_s": int(time.time() - boot_ts),
@@ -337,7 +338,12 @@ class VirtualPico:
                             self._sync_config(msg.get("components", []))
                             if msg.get("safety"):
                                 safety_cfg = msg["safety"]
-                            print(f"[sim] {self.device_id} synced {len(self.components)} components (wdt={safety_cfg.get('watchdog_enabled', True)})")
+                            if msg.get("telemetry_interval_ms") is not None:
+                                try:
+                                    self.telemetry_ms = max(200, min(60000, int(msg["telemetry_interval_ms"])))
+                                except Exception:
+                                    pass
+                            print(f"[sim] {self.device_id} synced {len(self.components)} components (poll={self.telemetry_ms}ms, wdt={safety_cfg.get('watchdog_enabled', True)})")
                             last_tx = 0.0
                         elif mtype == "command":
                             cid = msg.get("component_id")
@@ -411,7 +417,7 @@ class VirtualPico:
                             break
 
                     now = time.time()
-                    if now - last_tx >= 2.0:
+                    if now - last_tx >= (self.telemetry_ms / 1000.0):
                         last_tx = now
                         rssi, pin_states, readings = self._compute_telemetry()
                         ws.send_json({

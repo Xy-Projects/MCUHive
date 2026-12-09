@@ -123,6 +123,7 @@ pub async fn create_device(
         permissions: perm,
         safety: DeviceSafetyConfig::default(),
         diagnostics: DeviceDiagnostics::default(),
+        telemetry_interval_ms: None,
     };
 
     {
@@ -181,12 +182,17 @@ pub async fn update_device(
             req.map_x.map(|v| v.clamp(4.0, 96.0)),
             req.map_y.map(|v| v.clamp(4.0, 96.0)),
             req.notes.as_deref(),
+            req.telemetry_interval_ms,
         )
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
     };
 
     if !updated {
         return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "Device not found" }))));
+    }
+
+    if req.telemetry_interval_ms.is_some() {
+        state.push_config_to_device(&id).await;
     }
 
     let mut device = state

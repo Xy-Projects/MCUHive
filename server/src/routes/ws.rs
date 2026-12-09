@@ -170,9 +170,11 @@ async fn handle_device_socket(socket: WebSocket, state: Arc<AppState>) {
                             device_name: device.name.clone(),
                         });
                         if !is_ota_stage1 {
+                            let interval_ms = state.resolve_device_telemetry_ms(&device);
                             let _ = out_tx.send(ServerToDeviceMsg::SyncConfig {
                                 components: device.components.clone(),
                                 safety: device.safety.clone(),
+                                telemetry_interval_ms: interval_ms,
                             });
                         }
 

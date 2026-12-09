@@ -83,6 +83,7 @@ pub enum ServerToDeviceMsg {
     SyncConfig {
         components: Vec<DeviceComponent>,
         safety: DeviceSafetyConfig,
+        telemetry_interval_ms: u32,
     },
     Command {
         command_id: String,

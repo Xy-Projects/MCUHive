@@ -190,7 +190,17 @@ export const api = {
   updateDevice: (
     id: string,
     patch: Partial<
-      Pick<Device, 'site_id' | 'name' | 'board_type' | 'room' | 'map_x' | 'map_y' | 'notes'>
+      Pick<
+        Device,
+        | 'site_id'
+        | 'name'
+        | 'board_type'
+        | 'room'
+        | 'map_x'
+        | 'map_y'
+        | 'notes'
+        | 'telemetry_interval_ms'
+      >
     >,
   ) =>
     request<Device>(`/api/devices/${id}`, {

@@ -57,7 +57,7 @@ pub async fn create_site(
             default_wifi_password_enc: pw_enc,
             server_ws_url: req.server_ws_url.trim().to_string(),
             timezone: req.timezone.trim().to_string(),
-            telemetry_interval_ms: req.telemetry_interval_ms.clamp(500, 60000),
+            telemetry_interval_ms: req.telemetry_interval_ms.clamp(200, 60000),
             floorplan_data_url: String::new(),
             zones: Vec::new(),
             created_at: now,
@@ -131,7 +131,7 @@ pub async fn update_site(
         let next_interval = req
             .telemetry_interval_ms
             .unwrap_or(existing.telemetry_interval_ms)
-            .clamp(500, 60000);
+            .clamp(200, 60000);
 
         db.update_site(
             &id,
@@ -157,6 +157,21 @@ pub async fn update_site(
         s.permissions = EffectivePermissions::full();
         s
     };
+
+    if req.telemetry_interval_ms.is_some() {
+        let dev_ids: Vec<String> = state
+            .db
+            .lock()
+            .ok()
+            .and_then(|db| db.list_devices(Some(&id)).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        for dev_id in dev_ids {
+            state.push_config_to_device(&dev_id).await;
+        }
+    }
 
     state.broadcast_ui(ServerToUiMsg::SitesChanged);
     Ok(Json(updated))

@@ -148,7 +148,7 @@ class WebSocketClient:
                 if not redirect_url:
                     raise RuntimeError("WebSocket upgrade failed: " + status_str)
             else:
-                raw_sock.settimeout(0.15)
+                raw_sock.settimeout(0.08)
                 return cls(raw_sock, stream)
         except Exception:
             try:
@@ -195,7 +195,7 @@ class WebSocketClient:
                 _write_all(self.stream, masked)
         finally:
             try:
-                self.raw_sock.settimeout(0.15)
+                self.raw_sock.settimeout(0.08)
             except Exception:
                 pass
 
@@ -229,7 +229,7 @@ class WebSocketClient:
             raise WebSocketClosed("Socket closed")
 
         if self._poller is not None:
-            events = self._poller.poll(150)
+            events = self._poller.poll(60)
             if not events:
                 return None
             # Data is already pending; give mbedTLS/TCP plenty of time to finish decrypting the record
@@ -240,7 +240,7 @@ class WebSocketClient:
         except OSError as e:
             if self._poller is not None:
                 try:
-                    self.raw_sock.settimeout(0.15)
+                    self.raw_sock.settimeout(0.08)
                 except Exception:
                     pass
             if e.args and e.args[0] in _TIMEOUT_ERRNOS:
@@ -251,7 +251,7 @@ class WebSocketClient:
         if hdr is None:
             if self._poller is not None:
                 try:
-                    self.raw_sock.settimeout(0.15)
+                    self.raw_sock.settimeout(0.08)
                 except Exception:
                     pass
             return None
@@ -278,7 +278,7 @@ class WebSocketClient:
             payload = self._recv_exact(length) if length else b""
         finally:
             try:
-                self.raw_sock.settimeout(0.15)
+                self.raw_sock.settimeout(0.08)
             except Exception:
                 pass
 

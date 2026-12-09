@@ -44,6 +44,7 @@ import { TrendChart } from './TrendChart';
 
 interface DevicePanelProps {
   device: Device | null;
+  siteTelemetryMs?: number;
   catalog: CatalogHardware[];
   validGpios: number[];
   telemetry: TelemetryPoint[];
@@ -61,6 +62,7 @@ interface DevicePanelProps {
 
 export const DevicePanel: React.FC<DevicePanelProps> = ({
   device,
+  siteTelemetryMs,
   catalog,
   validGpios,
   telemetry,
@@ -109,6 +111,11 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   });
   const [savingSafety, setSavingSafety] = useState(false);
 
+  // Live per-device polling rate state (must stay above early return!)
+  const [pollDraft, setPollDraft] = useState('');
+  const [savingPoll, setSavingPoll] = useState(false);
+  const [pollMsg, setPollMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
   useEffect(() => {
     setEditingMeta(false);
     setSliderDrafts({});
@@ -155,6 +162,21 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
       })
       .catch(() => {});
   }, [device, catalog, resolvedCatalog]);
+
+  useEffect(() => {
+    setPollMsg(null);
+    if (!device) {
+      setPollDraft('');
+      return;
+    }
+    const compIntervals = device.components
+      .map((c) => c.config?.poll_interval_ms)
+      .filter((v): v is number => typeof v === 'number' && v >= 200);
+    const eff =
+      device.telemetry_interval_ms ??
+      (compIntervals.length > 0 ? Math.min(...compIntervals) : siteTelemetryMs ?? 2000);
+    setPollDraft(String(eff));
+  }, [device?.id, device?.telemetry_interval_ms, device?.components, siteTelemetryMs]);
 
   useEffect(() => {
     let active = true;
@@ -275,6 +297,37 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
     }
   };
 
+  const compPollIntervals = device.components
+    .map((c) => c.config?.poll_interval_ms)
+    .filter((v): v is number => typeof v === 'number' && v >= 200);
+  const effectivePollMs =
+    device.telemetry_interval_ms ??
+    (compPollIntervals.length > 0 ? Math.min(...compPollIntervals) : siteTelemetryMs ?? 2000);
+
+  const handleSetPollRate = async (ms: number) => {
+    setPollMsg(null);
+    const clamped = ms === 0 ? 0 : Math.max(200, Math.min(60000, Math.round(ms)));
+    setSavingPoll(true);
+    try {
+      const updated = await api.updateDevice(device.id, { telemetry_interval_ms: clamped });
+      onDeviceUpdated?.(updated);
+      setPollMsg({
+        kind: 'ok',
+        text:
+          clamped === 0
+            ? 'Reset to Auto (component / site default) & synced live.'
+            : `Synced ${clamped} ms (${(1000 / clamped).toFixed(clamped < 1000 ? 1 : 2)} Hz) live to Pico.`,
+      });
+    } catch (e) {
+      setPollMsg({
+        kind: 'err',
+        text: e instanceof Error ? e.message : 'Failed to update polling rate',
+      });
+    } finally {
+      setSavingPoll(false);
+    }
+  };
+
   return (
     <aside className="side-panel">
       <div className="panel-header">
@@ -384,6 +437,124 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
       <div className="panel-body">
         {tab === 'controls' ? (
           <>
+            {canConfigure && (
+              <div
+                className="comp-card"
+                style={{ padding: '9px 11px', gap: 7 }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <Activity size={13} color="var(--accent)" />
+                    Live Polling Rate
+                  </span>
+                  <span className="mono" style={{ fontSize: 11, color: 'var(--accent)' }}>
+                    {effectivePollMs >= 1000 && effectivePollMs % 1000 === 0
+                      ? `${effectivePollMs / 1000}s`
+                      : `${effectivePollMs}ms`}{' '}
+                    ({(1000 / effectivePollMs).toFixed(effectivePollMs < 1000 ? 1 : 2)} Hz)
+                    {device.telemetry_interval_ms == null ? ' · Auto' : ''}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                  {[250, 500, 1000, 2000, 5000, 10000].map((preset) => {
+                    const active = effectivePollMs === preset && device.telemetry_interval_ms != null;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        className={`btn btn-sm ${active ? 'btn-primary' : ''}`}
+                        style={{ padding: '2px 7px', fontSize: 11 }}
+                        disabled={savingPoll}
+                        onClick={() => handleSetPollRate(preset)}
+                      >
+                        {preset >= 1000 ? `${preset / 1000}s` : `${preset}ms`}
+                      </button>
+                    );
+                  })}
+                  {device.telemetry_interval_ms != null && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ padding: '2px 7px', fontSize: 11 }}
+                      disabled={savingPoll}
+                      title="Use fastest component poll_interval_ms or site default"
+                      onClick={() => handleSetPollRate(0)}
+                    >
+                      Auto
+                    </button>
+                  )}
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      marginLeft: 'auto',
+                    }}
+                  >
+                    <input
+                      type="number"
+                      min={200}
+                      max={60000}
+                      step={50}
+                      className="input mono"
+                      style={{ width: 68, padding: '2px 6px', fontSize: 11 }}
+                      value={pollDraft}
+                      onChange={(e) => setPollDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const n = Number(pollDraft);
+                          if (!Number.isNaN(n) && n >= 200) handleSetPollRate(n);
+                        }
+                      }}
+                      title="Custom interval in milliseconds (200–60000)"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ padding: '2px 7px', fontSize: 11 }}
+                      disabled={savingPoll}
+                      onClick={() => {
+                        const n = Number(pollDraft);
+                        if (!Number.isNaN(n) && n >= 200) handleSetPollRate(n);
+                      }}
+                    >
+                      Set ms
+                    </button>
+                  </div>
+                </div>
+
+                {pollMsg && (
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: pollMsg.kind === 'ok' ? 'var(--emerald)' : 'var(--rose)',
+                    }}
+                  >
+                    {pollMsg.text}
+                  </div>
+                )}
+              </div>
+            )}
+
             {device.components.length === 0 ? (
               <div className="callout">
                 <strong>No purposes configured yet.</strong> Click <strong>Add Hardware</strong> to

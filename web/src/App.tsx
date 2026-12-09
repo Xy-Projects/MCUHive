@@ -680,6 +680,7 @@ export default function App() {
             />
             <DevicePanel
               device={selectedDevice}
+              siteTelemetryMs={activeSite?.telemetry_interval_ms}
               catalog={catalog}
               validGpios={validGpios}
               telemetry={selectedDevice ? telemetryByDevice[selectedDevice.id] ?? [] : []}

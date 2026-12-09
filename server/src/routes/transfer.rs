@@ -49,6 +49,7 @@ pub fn device_to_blueprint(device: &Device) -> DeviceBlueprint {
         notes: device.notes.clone(),
         components,
         safety: Some(device.safety.clone()),
+        telemetry_interval_ms: device.telemetry_interval_ms,
     }
 }
 
@@ -190,7 +191,7 @@ pub async fn import_site(
             } else {
                 bp.site.timezone.clone()
             },
-            telemetry_interval_ms: bp.site.telemetry_interval_ms.clamp(500, 60000),
+            telemetry_interval_ms: bp.site.telemetry_interval_ms.clamp(200, 60000),
             floorplan_data_url: bp.site.floorplan_data_url.clone(),
             zones: bp.site.zones.clone(),
             created_at: now.clone(),
@@ -231,6 +232,7 @@ pub async fn import_site(
                     .clone()
                     .unwrap_or_else(DeviceSafetyConfig::default),
                 diagnostics: DeviceDiagnostics::default(),
+                telemetry_interval_ms: dev_bp.telemetry_interval_ms,
             };
             db.insert_device(&dev)
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;

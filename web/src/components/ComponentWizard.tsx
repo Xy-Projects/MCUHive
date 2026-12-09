@@ -1037,6 +1037,39 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 </div>
               </div>
 
+              {kind !== 'passive_component' && (
+                <div className="field">
+                  <label>Telemetry Poll Interval (ms) — synced live to Pico</label>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <input
+                      type="number"
+                      min={200}
+                      max={60000}
+                      step={100}
+                      className="input mono"
+                      style={{ width: 110 }}
+                      value={config.poll_interval_ms ?? 2000}
+                      onChange={(e) =>
+                        setConfig((c) => ({
+                          ...c,
+                          poll_interval_ms: Math.max(200, Math.min(60000, Number(e.target.value) || 2000)),
+                        }))
+                      }
+                    />
+                    {[250, 500, 1000, 2000, 5000].map((ms) => (
+                      <button
+                        key={ms}
+                        type="button"
+                        className={`btn btn-sm ${config.poll_interval_ms === ms ? 'btn-primary' : ''}`}
+                        onClick={() => setConfig((c) => ({ ...c, poll_interval_ms: ms }))}
+                      >
+                        {ms >= 1000 ? `${ms / 1000}s` : `${ms}ms`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Pin Mapping Section */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
