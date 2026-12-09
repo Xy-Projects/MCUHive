@@ -21,7 +21,7 @@ try:
 except ImportError:
     drivers = None
 
-FIRMWARE_VERSION = "0.6.6-mpy"
+FIRMWARE_VERSION = "0.6.7-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -194,11 +194,11 @@ class HardwareManager:
 
     def _compute_hw_sig(self, components_list):
         sig = []
-        for comp in components_list:
-            cfg = comp.get("config", {})
+        for comp in components_list or []:
+            cfg = comp.get("config") or {}
             pins = [
                 (int(b["gpio"]), b.get("role", ""), b.get("mode", ""))
-                for b in comp.get("pins", [])
+                for b in (comp.get("pins") or [])
             ]
             sig.append((
                 comp.get("id", ""),
@@ -565,6 +565,11 @@ def _describe_wifi_status(st):
 def connect_wifi(ssid, password, hw, wdt=None):
     wlan = network.WLAN(network.STA_IF)
     wlan.active(True)
+    # Disable CYW43439 Wi-Fi power-saving sleep so DNS/TLS packets never stall at the AP
+    try:
+        wlan.config(pm=0xA11140)
+    except Exception:
+        pass
     if wlan.isconnected():
         return wlan
     try:
@@ -582,6 +587,9 @@ def connect_wifi(ssid, password, hw, wdt=None):
             last_st = st
         if wlan.isconnected() or st == 3:
             hw.set_status_led(True)
+            # Brief settle so lwIP DHCP gateway/DNS routes are ready before first socket call
+            time.sleep_ms(200)
+            feed_wdt(wdt)
             ip = wlan.ifconfig()[0]
             try:
                 rssi = wlan.status("rssi")
@@ -685,6 +693,7 @@ def run():
     wifi_password = cfg["wifi_password"]
     board_type = cfg.get("board_type") or detect_board_type()
     telemetry_ms = int(cfg.get("telemetry_interval_ms", 2000))
+    cfg = None
     print(
         "MCUHive Agent {} booting (device={}, site={}, board={}, reset={}, boot=#{})".format(
             FIRMWARE_VERSION, device_id, site_id, board_type, reset_reason, boot_count
@@ -704,23 +713,33 @@ def run():
                 telemetry_ms = max(150, min(60000, int(cached["telemetry_interval_ms"])))
             except Exception:
                 pass
+    cached = None
+    gc.collect()
 
-    # Brief USB/REPL startup grace window before arming the RP2040 hardware watchdog
+    # Brief USB/REPL startup grace window before networking starts
     # so re-flashing over WebSerial or interrupting via Ctrl-C can stop cleanly first.
     for i in range(10):
         hw.set_status_led((i % 2) == 0)
         time.sleep(0.25)
     hw.set_status_led(False)
 
+    # Defer arming the RP2040 hardware watchdog until after the initial Wi-Fi + TLS handshake
+    # succeeds (or after 45 s offline), so a slow DNS/TLS handshake can never cause a boot loop!
     wdt = None
-    if safety_cfg.get("watchdog_enabled", True):
-        try:
-            # RP2040 hardware WDT maximum timeout is 8388 ms
-            wdt_ms = max(1000, min(8300, int(safety_cfg.get("watchdog_timeout_ms", 8000))))
-            wdt = machine.WDT(timeout=wdt_ms)
-            print("MCUHive hardware watchdog armed:", wdt_ms, "ms")
-        except Exception as e:
-            print("Watchdog unavailable:", e)
+
+    def _ensure_wdt():
+        nonlocal wdt
+        if wdt is not None:
+            return wdt
+        if safety_cfg.get("watchdog_enabled", True):
+            try:
+                # RP2040 hardware WDT maximum timeout is 8388 ms
+                wdt_ms = max(1000, min(8300, int(safety_cfg.get("watchdog_timeout_ms", 8000))))
+                wdt = machine.WDT(timeout=wdt_ms)
+                print("MCUHive hardware watchdog armed:", wdt_ms, "ms")
+            except Exception as e:
+                print("Watchdog unavailable:", e)
+        return wdt
 
     last_server_comm_ms = time.ticks_ms()
     failsafe_active = False
@@ -736,8 +755,32 @@ def run():
             except Exception:
                 rssi = -55
 
-            print("Hub: connecting to {} (site={})...".format(server_url, site_id))
-            ws = WebSocketClient.connect(server_url, feed_fn=lambda: feed_wdt(wdt))
+            gc.collect()
+            print("Hub: connecting to {} (site={}, free RAM: {} B)...".format(server_url, site_id, gc.mem_free()))
+            # If hardware WDT is already armed (reconnect path), run a bounded Timer feeder
+            # (at most 4 feeds @ 2.5 s) so a slow TLS handshake on weak Wi-Fi cannot reboot the Pico.
+            conn_timer = None
+            if wdt is not None:
+                try:
+                    rem_feeds = [4]
+
+                    def _conn_wdt_cb(_t):
+                        if rem_feeds[0] > 0:
+                            rem_feeds[0] -= 1
+                            feed_wdt(wdt)
+
+                    conn_timer = machine.Timer(-1)
+                    conn_timer.init(period=2500, mode=machine.Timer.PERIODIC, callback=_conn_wdt_cb)
+                except Exception:
+                    conn_timer = None
+            try:
+                ws = WebSocketClient.connect(server_url, timeout=4.0, feed_fn=lambda: feed_wdt(wdt))
+            finally:
+                if conn_timer is not None:
+                    try:
+                        conn_timer.deinit()
+                    except Exception:
+                        pass
             uptime_s = max(0, time.ticks_diff(time.ticks_ms(), boot_ms) // 1000)
             ws.send_text(json.dumps({
                 "type": "hello",
@@ -785,6 +828,7 @@ def run():
                                 pass
                         save_local_failsafe(comps, safety_cfg, telemetry_ms)
                         print("Hub: synced {} component(s) (poll={} ms).".format(len(comps), telemetry_ms))
+                        _ensure_wdt()
                     elif mtype == "command":
                         cid = data.get("component_id")
                         action = data.get("action")
@@ -891,6 +935,7 @@ def run():
 
                 now = time.ticks_ms()
                 if time.ticks_diff(now, last_tx) >= telemetry_ms:
+                    _ensure_wdt()
                     last_tx = now
                     try:
                         rssi = wlan.status("rssi")
@@ -917,6 +962,7 @@ def run():
             for _ in range(3):
                 feed_wdt(wdt)
                 if time.ticks_diff(time.ticks_ms(), last_server_comm_ms) >= offline_ms:
+                    _ensure_wdt()
                     if not failsafe_active:
                         print("MCUHive entering autonomous edge failsafe mode!")
                     failsafe_active = True

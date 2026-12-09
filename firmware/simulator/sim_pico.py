@@ -319,7 +319,7 @@ class VirtualPico:
                     "device_id": self.device_id,
                     "token": self.token,
                     "board_type": self.board_type,
-                    "firmware_version": "0.6.6-sim",
+                    "firmware_version": "0.6.7-sim",
                     "ip_address": self.ip,
                     "rssi": -54,
                     "uptime_s": int(time.time() - boot_ts),

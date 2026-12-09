@@ -151,6 +151,9 @@
 
 ## Fixes & Changelog
 
+### v0.6.7 — Watchdog-Safe Boot & TLS Handshake Hardening (2026-12-09)
+- **Fix (`BUG-011`)**: Fixed RP2040 hardware watchdog boot loop during `Hub: connecting to wss://...` (`reset=watchdog` at ~8.1 s when DNS/mbedTLS stalled on weak Wi-Fi) by deferring `machine.WDT` arming until after initial Wi-Fi + Hub connection (with offline failsafe fallback), lowering `WebSocketClient.connect()` timeout from `8.0 s` to `4.0 s`, caching DNS lookups across reconnects, disabling CYW43439 Wi-Fi power-saving (`PM_NONE`), freeing boot dicts (`gc.collect()`) before TLS, wrapping reconnect handshakes in a bounded `Timer` WDT guard, and printing `DNS/TCP/TLS` handshake timings.
+
 ### v0.6.6 — Live Over-Wi-Fi Polling Rate Control (`200 ms`–`60 s`) (2026-12-09)
 - **Feature (End-to-End Live Polling Rate Sync — `0.6.6-mpy`)**: Added per-device `telemetry_interval_ms` persistence (`devices.telemetry_interval_ms`), `SyncConfig.telemetry_interval_ms` live WebSocket push (resolving `device.telemetry_interval_ms` → fastest component `poll_interval_ms` → `site.telemetry_interval_ms`, clamped `200..=60000 ms`), and `DeviceBlueprint` export/import preservation across `provision.rs` and `transfer.rs`.
 - **Feature (MicroPython Seamless Live Rate Switching)**: Updated `firmware/pico-micropython/main.py` (`0.6.6-mpy`), `ws_client.py` (`60 ms` poll wakeups), and `sim_pico.py` (`0.6.6-sim`) to apply live `telemetry_interval_ms` updates immediately without re-flashing, persist them in `failsafe.json`, and preserve active I2C buses & gyroscope angle integrators when hardware wiring hasn't changed.

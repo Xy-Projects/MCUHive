@@ -6,6 +6,7 @@ import gc
 import os
 import socket
 import struct
+import time
 
 try:
     import binascii
@@ -23,6 +24,8 @@ except ImportError:
     select = None
 
 _TIMEOUT_ERRNOS = (11, 110, 116)  # EAGAIN / ETIMEDOUT across MicroPython ports
+_DNS_CACHE = {}  # (host, port) -> (addr_info, ticks_ms)
+_DNS_TTL_MS = 600000  # 10 minutes
 
 
 class WebSocketClosed(Exception):
@@ -55,7 +58,7 @@ class WebSocketClient:
                 self._poller = None
 
     @classmethod
-    def connect(cls, url, timeout=8.0, feed_fn=None, _redirects=2):
+    def connect(cls, url, timeout=4.0, feed_fn=None, _redirects=2):
         use_tls = False
         if url.startswith("wss://"):
             use_tls = True
@@ -81,9 +84,20 @@ class WebSocketClient:
             host = host_port
             port = default_port
 
+        t0 = time.ticks_ms()
         if feed_fn:
             feed_fn()
-        addr_info = socket.getaddrinfo(host, port)[0]
+
+        cache_key = (host, port)
+        cached = _DNS_CACHE.get(cache_key)
+        addr_info = None
+        if cached is not None and time.ticks_diff(t0, cached[1]) < _DNS_TTL_MS:
+            addr_info = cached[0]
+        if addr_info is None:
+            addr_info = socket.getaddrinfo(host, port)[0]
+            _DNS_CACHE[cache_key] = (addr_info, time.ticks_ms())
+        t_dns = time.ticks_diff(time.ticks_ms(), t0)
+
         raw_sock = socket.socket(addr_info[0], addr_info[1])
         raw_sock.settimeout(timeout)
 
@@ -91,7 +105,12 @@ class WebSocketClient:
         try:
             if feed_fn:
                 feed_fn()
-            raw_sock.connect(addr_info[-1])
+            try:
+                raw_sock.connect(addr_info[-1])
+            except Exception:
+                _DNS_CACHE.pop(cache_key, None)
+                raise
+            t_tcp = time.ticks_diff(time.ticks_ms(), t0)
 
             if use_tls:
                 if ssl is None:
@@ -102,6 +121,7 @@ class WebSocketClient:
                 stream = ssl.wrap_socket(raw_sock, server_hostname=host)
             else:
                 stream = raw_sock
+            t_tls = time.ticks_diff(time.ticks_ms(), t0)
 
             if feed_fn:
                 feed_fn()
@@ -117,6 +137,8 @@ class WebSocketClient:
             ).format(path, host_header, key)
             _write_all(stream, handshake.encode("utf-8"))
 
+            if feed_fn:
+                feed_fn()
             # Read HTTP upgrade status & headers line-by-line so we never over-read into frame 1
             status_line = stream.readline()
             if not status_line:
@@ -126,6 +148,8 @@ class WebSocketClient:
             location = None
             header_lines = 0
             while True:
+                if feed_fn:
+                    feed_fn()
                 line = stream.readline()
                 if not line or line == b"\r\n":
                     break
@@ -148,9 +172,12 @@ class WebSocketClient:
                 if not redirect_url:
                     raise RuntimeError("WebSocket upgrade failed: " + status_str)
             else:
+                t_ws = time.ticks_diff(time.ticks_ms(), t0)
+                print("Hub: handshake ok (DNS={}ms, TCP={}ms, TLS={}ms, total={}ms)".format(t_dns, t_tcp, t_tls, t_ws))
                 raw_sock.settimeout(0.08)
                 return cls(raw_sock, stream)
         except Exception:
+            _DNS_CACHE.pop(cache_key, None)
             try:
                 raw_sock.close()
             except Exception:
