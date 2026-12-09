@@ -1,28 +1,61 @@
 # MCUHive Minimal RFC6455 WebSocket Client for MicroPython (Pico W / Pico 2 W)
-# Zero external dependencies — uses only stdlib (socket, ubinascii, uos, struct, hashlib).
+# Zero external dependencies — uses only stdlib (socket, binascii, os, struct, ssl, select).
+# Uses MicroPython's stream interface (.write/.read/.readline) so both ws:// and wss:// (mbedTLS) work reliably.
 
+import gc
+import os
 import socket
 import struct
-import ubinascii
-import os
+
+try:
+    import binascii
+except ImportError:
+    import ubinascii as binascii
 
 try:
     import ssl
 except ImportError:
     ssl = None
 
+try:
+    import select
+except ImportError:
+    select = None
+
+_TIMEOUT_ERRNOS = (11, 110, 116)  # EAGAIN / ETIMEDOUT across MicroPython ports
+
 
 class WebSocketClosed(Exception):
     pass
 
 
+def _write_all(stream, data):
+    mv = memoryview(data)
+    total = len(mv)
+    sent = 0
+    while sent < total:
+        n = stream.write(mv[sent:])
+        if n is None or n == 0:
+            raise WebSocketClosed("Short write / connection closed")
+        sent += n
+
+
 class WebSocketClient:
-    def __init__(self, sock):
-        self.sock = sock
+    def __init__(self, raw_sock, stream):
+        self.raw_sock = raw_sock
+        self.stream = stream
         self.closed = False
+        self._poller = None
+        if select is not None:
+            try:
+                p = select.poll()
+                p.register(stream, select.POLLIN)
+                self._poller = p
+            except Exception:
+                self._poller = None
 
     @classmethod
-    def connect(cls, url, timeout=5.0):
+    def connect(cls, url, timeout=8.0, feed_fn=None):
         use_tls = False
         if url.startswith("wss://"):
             use_tls = True
@@ -48,48 +81,65 @@ class WebSocketClient:
             host = host_port
             port = default_port
 
+        if feed_fn:
+            feed_fn()
         addr_info = socket.getaddrinfo(host, port)[0]
-        sock = socket.socket(addr_info[0], addr_info[1])
-        sock.settimeout(timeout)
-        sock.connect(addr_info[-1])
+        raw_sock = socket.socket(addr_info[0], addr_info[1])
+        raw_sock.settimeout(timeout)
 
-        if use_tls:
-            if ssl is None:
-                sock.close()
-                raise RuntimeError("TLS/wss:// not supported in this MicroPython build")
-            sock = ssl.wrap_socket(sock, server_hostname=host)
+        try:
+            if feed_fn:
+                feed_fn()
+            raw_sock.connect(addr_info[-1])
 
-        key = ubinascii.b2a_base64(os.urandom(16)).strip().decode("utf-8")
-        host_header = host if port == default_port else "{}:{}".format(host, port)
-        handshake = (
-            "GET {} HTTP/1.1\r\n"
-            "Host: {}\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            "Sec-WebSocket-Key: {}\r\n"
-            "Sec-WebSocket-Version: 13\r\n\r\n"
-        ).format(path, host_header, key)
-        sock.send(handshake.encode("utf-8"))
+            if use_tls:
+                if ssl is None:
+                    raise RuntimeError("TLS/wss:// not supported in this MicroPython build")
+                if feed_fn:
+                    feed_fn()
+                gc.collect()
+                stream = ssl.wrap_socket(raw_sock, server_hostname=host)
+            else:
+                stream = raw_sock
 
-        # Read HTTP upgrade response headers
-        resp = b""
-        while b"\r\n\r\n" not in resp:
-            chunk = sock.recv(256)
-            if not chunk:
-                sock.close()
+            if feed_fn:
+                feed_fn()
+            key = binascii.b2a_base64(os.urandom(16)).strip().decode("utf-8")
+            host_header = host if port == default_port else "{}:{}".format(host, port)
+            handshake = (
+                "GET {} HTTP/1.1\r\n"
+                "Host: {}\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Key: {}\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            ).format(path, host_header, key)
+            _write_all(stream, handshake.encode("utf-8"))
+
+            # Read HTTP upgrade status & headers line-by-line so we never over-read into frame 1
+            status_line = stream.readline()
+            if not status_line:
                 raise WebSocketClosed("Connection closed during handshake")
-            resp += chunk
-            if len(resp) > 4096:
-                sock.close()
-                raise RuntimeError("Handshake header too large")
+            if b"101" not in status_line:
+                raise RuntimeError("WebSocket upgrade failed: " + status_line.decode("utf-8", "ignore").strip())
 
-        status_line = resp.split(b"\r\n", 1)[0]
-        if b"101" not in status_line:
-            sock.close()
-            raise RuntimeError("WebSocket upgrade failed: " + status_line.decode("utf-8", "ignore"))
+            header_lines = 0
+            while True:
+                line = stream.readline()
+                if not line or line == b"\r\n":
+                    break
+                header_lines += 1
+                if header_lines > 64:
+                    raise RuntimeError("Handshake headers too large")
 
-        sock.settimeout(0.15)
-        return cls(sock)
+            raw_sock.settimeout(0.15)
+            return cls(raw_sock, stream)
+        except Exception:
+            try:
+                raw_sock.close()
+            except Exception:
+                pass
+            raise
 
     def _send_frame(self, opcode, payload):
         if self.closed:
@@ -114,9 +164,16 @@ class WebSocketClient:
         for i in range(length):
             masked[i] = payload[i] ^ mask[i & 3]
 
-        self.sock.send(header)
-        if length:
-            self.sock.send(masked)
+        self.raw_sock.settimeout(5.0)
+        try:
+            _write_all(self.stream, header)
+            if length:
+                _write_all(self.stream, masked)
+        finally:
+            try:
+                self.raw_sock.settimeout(0.15)
+            except Exception:
+                pass
 
     def send_text(self, text):
         self._send_frame(0x1, text)
@@ -127,8 +184,10 @@ class WebSocketClient:
     def _recv_exact(self, n):
         buf = bytearray()
         while len(buf) < n:
-            chunk = self.sock.recv(n - len(buf))
-            if not chunk:
+            chunk = self.stream.read(n - len(buf))
+            if chunk is None:
+                continue
+            if len(chunk) == 0:
                 self.closed = True
                 raise WebSocketClosed("EOF")
             buf.extend(chunk)
@@ -138,27 +197,61 @@ class WebSocketClient:
         """Non-blocking-ish receive (returns None on timeout, str on text message)."""
         if self.closed:
             raise WebSocketClosed("Socket closed")
+
+        if self._poller is not None:
+            events = self._poller.poll(150)
+            if not events:
+                return None
+            # Data is already pending; give mbedTLS/TCP plenty of time to finish decrypting the record
+            self.raw_sock.settimeout(5.0)
+
         try:
-            hdr = self.sock.recv(2)
-        except OSError:
+            hdr = self.stream.read(2)
+        except OSError as e:
+            if self._poller is not None:
+                try:
+                    self.raw_sock.settimeout(0.15)
+                except Exception:
+                    pass
+            if e.args and e.args[0] in _TIMEOUT_ERRNOS:
+                return None
+            self.closed = True
+            raise WebSocketClosed("Read error: " + str(e))
+
+        if hdr is None:
+            if self._poller is not None:
+                try:
+                    self.raw_sock.settimeout(0.15)
+                except Exception:
+                    pass
             return None
-        if not hdr:
+        if len(hdr) == 0:
             self.closed = True
             raise WebSocketClosed("EOF")
-        if len(hdr) < 2:
-            hdr += self._recv_exact(2 - len(hdr))
 
-        b1, b2 = hdr[0], hdr[1]
-        opcode = b1 & 0x0F
-        masked = (b2 & 0x80) != 0
-        length = b2 & 0x7F
-        if length == 126:
-            length = struct.unpack("!H", self._recv_exact(2))[0]
-        elif length == 127:
-            length = struct.unpack("!Q", self._recv_exact(8))[0]
+        # Give the rest of an in-progress frame a generous 5s timeout (e.g., OTA or sync_config)
+        self.raw_sock.settimeout(5.0)
+        try:
+            if len(hdr) < 2:
+                hdr += self._recv_exact(2 - len(hdr))
 
-        mask = self._recv_exact(4) if masked else None
-        payload = self._recv_exact(length) if length else b""
+            b1, b2 = hdr[0], hdr[1]
+            opcode = b1 & 0x0F
+            masked = (b2 & 0x80) != 0
+            length = b2 & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", self._recv_exact(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", self._recv_exact(8))[0]
+
+            mask = self._recv_exact(4) if masked else None
+            payload = self._recv_exact(length) if length else b""
+        finally:
+            try:
+                self.raw_sock.settimeout(0.15)
+            except Exception:
+                pass
+
         if mask:
             unmasked = bytearray(length)
             for i in range(length):
@@ -180,6 +273,11 @@ class WebSocketClient:
     def close(self):
         self.closed = True
         try:
-            self.sock.close()
+            self.stream.close()
         except Exception:
             pass
+        if self.stream is not self.raw_sock:
+            try:
+                self.raw_sock.close()
+            except Exception:
+                pass

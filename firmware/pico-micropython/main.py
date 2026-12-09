@@ -502,6 +502,13 @@ def run():
         if cached.get("safety"):
             safety_cfg = cached["safety"]
 
+    # Brief USB/REPL startup grace window before arming the RP2040 hardware watchdog
+    # so re-flashing over WebSerial or interrupting via Ctrl-C can stop cleanly first.
+    for i in range(10):
+        hw.set_status_led((i % 2) == 0)
+        time.sleep(0.25)
+    hw.set_status_led(False)
+
     wdt = None
     if safety_cfg.get("watchdog_enabled", True):
         try:
@@ -527,7 +534,7 @@ def run():
                 rssi = -55
 
             print("Connecting to MCUHive hub:", server_url, "site:", site_id)
-            ws = WebSocketClient.connect(server_url)
+            ws = WebSocketClient.connect(server_url, feed_fn=lambda: feed_wdt(wdt))
             uptime_s = max(0, time.ticks_diff(time.ticks_ms(), boot_ms) // 1000)
             ws.send_text(json.dumps({
                 "type": "hello",

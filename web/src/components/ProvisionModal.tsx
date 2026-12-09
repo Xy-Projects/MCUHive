@@ -80,8 +80,12 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const [room, setRoom] = useState(replaceDevice?.room ?? 'Living Room');
   const [wifiSsid, setWifiSsid] = useState(initialSite?.default_wifi_ssid ?? '');
   const [wifiPassword, setWifiPassword] = useState('');
+  const defaultServerWsUrl =
+    window.location.protocol === 'https:'
+      ? `wss://${window.location.host}/ws/device`
+      : `ws://${window.location.hostname}:8080/ws/device`;
   const [serverWsUrl, setServerWsUrl] = useState(
-    initialSite?.server_ws_url || `ws://${window.location.hostname}:8080/ws/device`,
+    initialSite?.server_ws_url || defaultServerWsUrl,
   );
 
   // Optional imported DeviceBlueprint when replacing a faulty device from an exported JSON file
@@ -107,6 +111,10 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
 
   const appendLog = (line: string) => {
     setDeployLogs((prev) => [...prev, line]);
+  };
+
+  const replaceLastLog = (line: string) => {
+    setDeployLogs((prev) => (prev.length === 0 ? [line] : [...prev.slice(0, -1), line]));
   };
 
   const refreshLocalUsb = async () => {
@@ -285,8 +293,9 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
 
   /**
    * Connects directly to the Raspberry Pi Pico W / Pico 2 W over browser WebSerial,
-   * enters MicroPython Raw REPL (Ctrl-C, Ctrl-A), base64-writes `config.json`, `ws_client.py`,
-   * `drivers.py`, and `main.py` into internal flash, and soft-reboots the board!
+   * enters MicroPython Raw REPL (Ctrl-C, Ctrl-B, Ctrl-A) with full bidirectional flow
+   * control, streams `config.json`, `ws_client.py`, `drivers.py`, and `main.py` in
+   * small ~1.5 KB verified chunks, and soft-reboots the board.
    */
   const handleWebSerialDeploy = async () => {
     if (!prepared) return;
@@ -302,6 +311,80 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
     setDeployLogs(['Requesting USB Serial port (select Raspberry Pi Pico / MicroPython CDC)…']);
 
     let port: WebSerialPort | null = null;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
+    let readLoopDone: Promise<void> | null = null;
+    let rxBuf = '';
+    let readClosed = false;
+    const waiters: Array<() => void> = [];
+
+    const notifyWaiters = () => {
+      for (const fn of waiters.slice()) {
+        fn();
+      }
+    };
+
+    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+    const withTimeout = <T,>(promise: Promise<T>, ms: number, msg: string): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const timer = window.setTimeout(() => reject(new Error(msg)), ms);
+        promise.then(
+          (val) => {
+            window.clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            window.clearTimeout(timer);
+            reject(err);
+          },
+        );
+      });
+
+    const waitFor = (predicate: () => boolean, timeoutMs: number, label: string): Promise<void> => {
+      if (predicate()) return Promise.resolve();
+      return new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const onData = () => {
+          if (settled) return;
+          if (predicate()) {
+            settled = true;
+            window.clearTimeout(timer);
+            const idx = waiters.indexOf(onData);
+            if (idx >= 0) waiters.splice(idx, 1);
+            resolve();
+          } else if (readClosed) {
+            settled = true;
+            window.clearTimeout(timer);
+            const idx = waiters.indexOf(onData);
+            if (idx >= 0) waiters.splice(idx, 1);
+            reject(new Error(`Serial connection closed while waiting for ${label}`));
+          }
+        };
+        const timer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          const idx = waiters.indexOf(onData);
+          if (idx >= 0) waiters.splice(idx, 1);
+          const snippet = rxBuf.slice(-160).replace(/[\x00-\x1f]/g, ' ').trim();
+          reject(
+            new Error(
+              `Timed out waiting for ${label}${snippet ? ` (last Pico output: "${snippet}")` : ''}. Unplug & replug the Pico, make sure Thonny/PuTTY is closed, and retry.`,
+            ),
+          );
+        }, timeoutMs);
+        waiters.push(onData);
+      });
+    };
+
+    const bytesToBase64 = (bytes: Uint8Array): string => {
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) {
+        bin += String.fromCharCode(bytes[i]);
+      }
+      return btoa(bin);
+    };
+
     try {
       port = await nav.serial
         .requestPort({ filters: [{ usbVendorId: 0x2e8a }] })
@@ -310,63 +393,168 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       appendLog('Serial port opened @ 115200 baud.');
 
       const encoder = new TextEncoder();
-      const writer = port.writable!.getWriter();
+      writer = port.writable!.getWriter();
+      reader = port.readable!.getReader();
 
-      const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-      const writeRaw = async (bytes: Uint8Array) => {
-        await writer.write(bytes);
-      };
-      const writeStr = async (s: string) => {
-        const data = encoder.encode(s);
-        const chunkSize = 128;
-        for (let i = 0; i < data.length; i += chunkSize) {
-          await writer.write(data.slice(i, i + chunkSize));
-          await sleep(8);
+      // Continuously drain USB CDC IN so the Pico's TinyUSB TX buffer never stalls
+      readLoopDone = (async () => {
+        try {
+          while (true) {
+            const { value, done } = await reader!.read();
+            if (done) break;
+            if (value && value.length > 0) {
+              let s = '';
+              for (let i = 0; i < value.length; i++) {
+                s += String.fromCharCode(value[i]);
+              }
+              rxBuf += s;
+              if (rxBuf.length > 16384) {
+                rxBuf = rxBuf.slice(-8192);
+              }
+              notifyWaiters();
+            }
+          }
+        } catch {
+          // Expected when reader.cancel() is called during teardown
+        } finally {
+          readClosed = true;
+          notifyWaiters();
         }
+      })();
+
+      const writeRaw = async (bytes: Uint8Array) => {
+        await withTimeout(
+          writer!.write(bytes),
+          5000,
+          'USB serial write timed out — check the cable or replug your Pico.',
+        );
+      };
+
+      const writePaced = async (s: string) => {
+        const data = encoder.encode(s);
+        // 64 bytes matches the RP2040/RP2350 Full-Speed USB bulk packet size
+        const packetSize = 64;
+        for (let i = 0; i < data.length; i += packetSize) {
+          await writeRaw(data.subarray(i, Math.min(i + packetSize, data.length)));
+          if (i + packetSize < data.length) {
+            await sleep(3);
+          }
+        }
+      };
+
+      const execRaw = async (code: string, timeoutMs = 10000): Promise<string> => {
+        rxBuf = '';
+        await writePaced(code);
+        await writeRaw(new Uint8Array([0x04])); // Ctrl-D executes raw REPL snippet
+
+        let okIdx = -1;
+        let eof1 = -1;
+        let eof2 = -1;
+        let promptIdx = -1;
+        await waitFor(
+          () => {
+            okIdx = rxBuf.indexOf('OK');
+            if (okIdx < 0) return false;
+            eof1 = rxBuf.indexOf('\x04', okIdx + 2);
+            if (eof1 < 0) return false;
+            eof2 = rxBuf.indexOf('\x04', eof1 + 1);
+            if (eof2 < 0) return false;
+            promptIdx = rxBuf.indexOf('>', eof2 + 1);
+            return promptIdx >= 0;
+          },
+          timeoutMs,
+          'MicroPython Raw REPL response',
+        );
+
+        const stdout = rxBuf.slice(okIdx + 2, eof1);
+        const stderr = rxBuf.slice(eof1 + 1, eof2);
+        rxBuf = rxBuf.slice(promptIdx + 1);
+        if (stderr.trim().length > 0) {
+          throw new Error(`MicroPython error: ${stderr.trim()}`);
+        }
+        return stdout;
       };
 
       appendLog('Interrupting running code and entering MicroPython Raw REPL…');
+      // Recover cleanly whether Pico is running main.py, at normal REPL, or stuck in Raw REPL
       await writeRaw(new Uint8Array([0x03, 0x03]));
-      await sleep(250);
-      await writeRaw(new Uint8Array([0x01]));
-      await sleep(250);
+      await sleep(150);
+      await writeRaw(new Uint8Array([0x02])); // Exit Raw REPL if previously interrupted mid-flash
+      await sleep(150);
+      await writeRaw(new Uint8Array([0x03, 0x03]));
+      await sleep(150);
+
+      let enteredRaw = false;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        rxBuf = '';
+        await writeRaw(new Uint8Array([0x01])); // Ctrl-A: enter Raw REPL
+        try {
+          await waitFor(
+            () => rxBuf.includes('raw REPL') && rxBuf.includes('>'),
+            2500,
+            'Raw REPL banner',
+          );
+          enteredRaw = true;
+          break;
+        } catch {
+          await writeRaw(new Uint8Array([0x03, 0x03]));
+          await sleep(250);
+        }
+      }
+      if (!enteredRaw) {
+        throw new Error(
+          'Could not enter MicroPython Raw REPL. Confirm MicroPython UF2 is installed, close Thonny/PuTTY if open, replug the Pico, and try again.',
+        );
+      }
+      rxBuf = '';
+      appendLog('✓ MicroPython Raw REPL ready.');
+
+      // Prepare helpers once on the Pico
+      await execRaw(
+        'import gc, os\ntry:\n import binascii as _b\nexcept ImportError:\n import ubinascii as _b\n',
+      );
 
       const fileOrder = ['config.json', 'ws_client.py', 'drivers.py', 'main.py'];
+      // 1,536 raw bytes = 2,048 base64 chars per Raw REPL chunk (~2.1 KB RAM, zero CDC overrun)
+      const RAW_CHUNK_BYTES = 1536;
+
       for (const fname of fileOrder) {
         const content = prepared.files[fname];
         if (!content) continue;
-        appendLog(`Writing ${fname} (${content.length} bytes) to Pico flash…`);
         const utf8Bytes = encoder.encode(content);
-        let bin = '';
-        for (let i = 0; i < utf8Bytes.length; i++) {
-          bin += String.fromCharCode(utf8Bytes[i]);
-        }
-        const b64 = btoa(bin);
+        const total = utf8Bytes.length;
+        appendLog(`Writing ${fname} (0 / ${total} bytes)…`);
 
-        await writeStr(`import ubinascii\nf = open("${fname}", "wb")\n`);
-        const b64Chunk = 512;
-        for (let i = 0; i < b64.length; i += b64Chunk) {
-          const slice = b64.slice(i, i + b64Chunk);
-          await writeStr(`f.write(ubinascii.a2b_base64("${slice}"))\n`);
+        await execRaw(`_f = open(${JSON.stringify(fname)}, "wb")\n`);
+        for (let offset = 0; offset < total; offset += RAW_CHUNK_BYTES) {
+          const end = Math.min(offset + RAW_CHUNK_BYTES, total);
+          const b64 = bytesToBase64(utf8Bytes.subarray(offset, end));
+          await execRaw(`_f.write(_b.a2b_base64("${b64}"))\n`, 12000);
+          const pct = Math.round((end / total) * 100);
+          replaceLastLog(`Writing ${fname} (${end} / ${total} bytes · ${pct}%)…`);
         }
-        await writeStr(`f.close()\nprint("WROTE:${fname}")\n`);
-        await writeRaw(new Uint8Array([0x04]));
-        await sleep(350);
-        appendLog(`✓ Deployed ${fname}`);
+
+        const sizeOut = await execRaw(
+          `_f.close()\ndel _f\ngc.collect()\nprint(os.stat(${JSON.stringify(fname)})[6])\n`,
+        );
+        const writtenBytes = Number(sizeOut.trim());
+        if (Number.isFinite(writtenBytes) && writtenBytes !== total) {
+          throw new Error(
+            `Size mismatch writing ${fname}: expected ${total} bytes, Pico reported ${writtenBytes} bytes.`,
+          );
+        }
+        replaceLastLog(`✓ Deployed ${fname} (${total} bytes verified)`);
       }
 
-      appendLog('Rebooting Pico into MCUHive Agent v0.3.0…');
-      await writeRaw(new Uint8Array([0x02]));
-      await sleep(100);
-      await writeRaw(new Uint8Array([0x04]));
-      await sleep(200);
-
-      writer.releaseLock();
-      await port.close();
-      port = null;
+      appendLog('Rebooting Pico into MCUHive Agent v0.6.0…');
+      rxBuf = '';
+      await writeRaw(new Uint8Array([0x02])); // Ctrl-B: exit Raw REPL -> Friendly REPL
+      await waitFor(() => rxBuf.includes('>>>'), 800, 'REPL prompt').catch(() => {});
+      await writeRaw(new Uint8Array([0x04])); // Ctrl-D: soft reset -> boots main.py
+      await sleep(150);
 
       appendLog(
-        `Done! '${prepared.device.name}' is connecting to site '${prepared.site_name}' and will restore all ${prepared.restored_components} hardware module(s) automatically.`,
+        `Done! '${prepared.device.name}' is rebooting to connect to site '${prepared.site_name}' and will restore all ${prepared.restored_components} hardware module(s) automatically.`,
       );
       setDeployedOk(true);
       onDeviceFlashed?.(prepared.device.id);
@@ -376,6 +564,29 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         setError(msg);
         appendLog(`ERROR: ${msg}`);
       }
+    } finally {
+      if (reader) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        if (readLoopDone) {
+          await readLoopDone.catch(() => {});
+        }
+        try {
+          reader.releaseLock();
+        } catch {
+          // ignore
+        }
+      }
+      if (writer) {
+        try {
+          writer.releaseLock();
+        } catch {
+          // ignore
+        }
+      }
       if (port) {
         try {
           await port.close();
@@ -383,7 +594,6 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
           // ignore
         }
       }
-    } finally {
       setDeploying(false);
     }
   };
