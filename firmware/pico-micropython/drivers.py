@@ -1,6 +1,7 @@
 # MCUHive MicroPython Hardware Bus Driver Suite (Pico W / Pico 2 W)
 # Zero external dependencies — uses built-in machine, onewire, ds18x20, neopixel, struct, time.
 
+import math
 import struct
 import time
 import machine
@@ -111,6 +112,218 @@ def read_ina219(i2c, addr=0x40):
     # Standard 0.1 ohm shunt on Adafruit INA219 -> I(mA) = shunt_mv / 0.1
     current_ma = shunt_mv / 0.1
     return round(current_ma, 1), round(bus_v, 2)
+
+
+def read_l3g_gyro(i2c, state):
+    """STMicro L3G4200D (0x68/0x69) & L3GD20/L3GD20H (0x6A/0x6B) 3-axis gyroscope driver.
+    Returns (magnitude_dps, channels_list) with live X/Y/Z angular rates (°/s) and integrated 3-axis angles (°).
+    """
+    addr = state.get("addr")
+    if addr is None:
+        devs = i2c.scan()
+        for cand in (0x69, 0x68, 0x6B, 0x6A):
+            if cand in devs:
+                try:
+                    who = i2c.readfrom_mem(cand, 0x0F, 1)[0]
+                    if who in (0xD3, 0xD4, 0xD7):
+                        addr = cand
+                        break
+                except Exception:
+                    pass
+        if addr is None:
+            for cand in (0x69, 0x68, 0x6B, 0x6A):
+                if cand in devs:
+                    addr = cand
+                    break
+        if addr is None:
+            if not state.get("warned_missing"):
+                state["warned_missing"] = True
+                print("I2C L3G4200D/L3GD20 not found (scan={}); verify VCC->3V3, GND, CS->3V3, SDA/SCL".format([hex(a) for a in devs]))
+            return None, []
+        # CTRL_REG1 (0x20): Normal mode, X/Y/Z enabled, 100 Hz ODR
+        i2c.writeto_mem(addr, 0x20, b"\x0F")
+        # CTRL_REG4 (0x23): Block Data Update (BDU=1), ±250 dps (8.75 mdps/LSB)
+        i2c.writeto_mem(addr, 0x23, b"\x80")
+        time.sleep_ms(30)
+        # Quick stationary zero-rate bias calibration (8 samples)
+        bx = by = bz = 0
+        for _ in range(8):
+            raw = i2c.readfrom_mem(addr, 0xA8, 6)  # 0x28 | 0x80 auto-increment
+            rx, ry, rz = struct.unpack("<hhh", raw)
+            bx += rx
+            by += ry
+            bz += rz
+            time.sleep_ms(12)
+        state["addr"] = addr
+        state["bias"] = (bx / 8.0, by / 8.0, bz / 8.0)
+        state["angles"] = [0.0, 0.0, 0.0]
+        state["last_ms"] = time.ticks_ms()
+        state["warned_missing"] = False
+        print("I2C L3G gyro initialized at {}".format(hex(addr)))
+
+    # Read 6 bytes starting at OUT_X_L (0x28) with auto-increment bit (0x80 -> 0xA8)
+    raw = i2c.readfrom_mem(addr, 0xA8, 6)
+    rx, ry, rz = struct.unpack("<hhh", raw)
+    bx, by, bz = state.get("bias", (0.0, 0.0, 0.0))
+    scale = 0.00875  # ±250 dps sensitivity = 8.75 mdps/LSB
+    gx = round((rx - bx) * scale, 2)
+    gy = round((ry - by) * scale, 2)
+    gz = round((rz - bz) * scale, 2)
+
+    now_ms = time.ticks_ms()
+    dt = time.ticks_diff(now_ms, state.get("last_ms", now_ms)) / 1000.0
+    state["last_ms"] = now_ms
+    angles = state.get("angles", [0.0, 0.0, 0.0])
+    if 0.0 < dt <= 0.6:
+        for idx, rate in enumerate((gx, gy, gz)):
+            if abs(rate) >= 1.2:  # deadband suppresses stationary thermal drift
+                angles[idx] += rate * dt
+                if angles[idx] > 360.0:
+                    angles[idx] -= 360.0
+                elif angles[idx] < -360.0:
+                    angles[idx] += 360.0
+    state["angles"] = angles
+    state["last_rates"] = (gx, gy, gz)
+
+    mag = round(math.sqrt(gx * gx + gy * gy + gz * gz), 1)
+    channels = [
+        {"label": "X", "value": gx, "unit": "°/s"},
+        {"label": "Y", "value": gy, "unit": "°/s"},
+        {"label": "Z", "value": gz, "unit": "°/s"},
+        {"label": "Angle X", "value": round(angles[0], 1), "unit": "°"},
+        {"label": "Angle Y", "value": round(angles[1], 1), "unit": "°"},
+        {"label": "Angle Z", "value": round(angles[2], 1), "unit": "°"},
+    ]
+    return mag, channels
+
+
+def read_mpu6050(i2c, state):
+    """MPU-6050 / MPU-6500 / MPU-9250 6-DOF IMU driver (0x68/0x69)."""
+    addr = state.get("addr")
+    if addr is None:
+        devs = i2c.scan()
+        for cand in (0x68, 0x69):
+            if cand in devs:
+                addr = cand
+                break
+        if addr is None:
+            return None, []
+        i2c.writeto_mem(addr, 0x6B, b"\x00")  # wake from sleep
+        time.sleep_ms(20)
+        state["addr"] = addr
+
+    raw = i2c.readfrom_mem(addr, 0x3B, 14)
+    ax, ay, az, _t, gx, gy, gz = struct.unpack(">hhhhhhh", raw)
+    ax_g, ay_g, az_g = round(ax / 16384.0, 3), round(ay / 16384.0, 3), round(az / 16384.0, 3)
+    gx_d, gy_d, gz_d = round(gx / 131.0, 1), round(gy / 131.0, 1), round(gz / 131.0, 1)
+    roll = round(math.degrees(math.atan2(ay_g, az_g if az_g != 0 else 0.0001)), 1)
+    pitch = round(math.degrees(math.atan2(-ax_g, math.sqrt(ay_g * ay_g + az_g * az_g) or 0.0001)), 1)
+    mag = round(math.sqrt(ax_g * ax_g + ay_g * ay_g + az_g * az_g), 2)
+    return mag, [
+        {"label": "X", "value": ax_g, "unit": "g"},
+        {"label": "Y", "value": ay_g, "unit": "g"},
+        {"label": "Z", "value": az_g, "unit": "g"},
+        {"label": "Roll", "value": roll, "unit": "°"},
+        {"label": "Pitch", "value": pitch, "unit": "°"},
+        {"label": "Gyro Z", "value": gz_d, "unit": "°/s"},
+    ]
+
+
+def read_adxl345(i2c, state):
+    """ADXL345 3-axis accelerometer driver (0x53/0x1D)."""
+    addr = state.get("addr")
+    if addr is None:
+        devs = i2c.scan()
+        for cand in (0x53, 0x1D):
+            if cand in devs:
+                addr = cand
+                break
+        if addr is None:
+            return None, []
+        i2c.writeto_mem(addr, 0x31, b"\x08")  # FULL_RES ±2g (3.9 mg/LSB)
+        i2c.writeto_mem(addr, 0x2D, b"\x08")  # Measure mode
+        state["addr"] = addr
+
+    raw = i2c.readfrom_mem(addr, 0x32, 6)
+    x, y, z = struct.unpack("<hhh", raw)
+    xg, yg, zg = round(x * 0.0039, 3), round(y * 0.0039, 3), round(z * 0.0039, 3)
+    mag = round(math.sqrt(xg * xg + yg * yg + zg * zg), 2)
+    return mag, [
+        {"label": "X", "value": xg, "unit": "g"},
+        {"label": "Y", "value": yg, "unit": "g"},
+        {"label": "Z", "value": zg, "unit": "g"},
+    ]
+
+
+def read_lis3dh(i2c, state):
+    """LIS3DH 3-axis accelerometer driver (0x18/0x19)."""
+    addr = state.get("addr")
+    if addr is None:
+        devs = i2c.scan()
+        for cand in (0x18, 0x19):
+            if cand in devs:
+                addr = cand
+                break
+        if addr is None:
+            return None, []
+        i2c.writeto_mem(addr, 0x20, b"\x57")  # 100 Hz, XYZ enabled
+        i2c.writeto_mem(addr, 0x23, b"\x88")  # BDU + High-Res ±2g
+        state["addr"] = addr
+
+    raw = i2c.readfrom_mem(addr, 0xA8, 6)
+    x, y, z = struct.unpack("<hhh", raw)
+    xg, yg, zg = round(x / 16384.0, 3), round(y / 16384.0, 3), round(z / 16384.0, 3)
+    mag = round(math.sqrt(xg * xg + yg * yg + zg * zg), 2)
+    return mag, [
+        {"label": "X", "value": xg, "unit": "g"},
+        {"label": "Y", "value": yg, "unit": "g"},
+        {"label": "Z", "value": zg, "unit": "g"},
+    ]
+
+
+def read_bh1750(i2c):
+    devs = i2c.scan()
+    addr = 0x23 if 0x23 in devs else (0x5C if 0x5C in devs else None)
+    if addr is None:
+        return None
+    i2c.writeto(addr, b"\x10")
+    time.sleep_ms(125)
+    raw = i2c.readfrom(addr, 2)
+    return round(((raw[0] << 8) | raw[1]) / 1.2, 1)
+
+
+def read_sht3x(i2c):
+    devs = i2c.scan()
+    addr = 0x44 if 0x44 in devs else (0x45 if 0x45 in devs else None)
+    if addr is None:
+        return None, None
+    i2c.writeto(addr, b"\x2C\x06")
+    time.sleep_ms(15)
+    data = i2c.readfrom(addr, 6)
+    t_c = -45.0 + 175.0 * (((data[0] << 8) | data[1]) / 65535.0)
+    rh = 100.0 * (((data[3] << 8) | data[4]) / 65535.0)
+    return round(t_c, 2), round(rh, 1)
+
+
+def read_ads1115(i2c):
+    devs = i2c.scan()
+    addr = None
+    for cand in (0x48, 0x49, 0x4A, 0x4B):
+        if cand in devs:
+            addr = cand
+            break
+    if addr is None:
+        return None, []
+    channels = []
+    for ch in range(4):
+        mux = (0x04 + ch) << 12
+        cfg = 0x8000 | mux | 0x0200 | 0x0100 | 0x0080 | 0x0003  # single-shot, ±4.096V, 128 SPS
+        i2c.writeto_mem(addr, 0x01, struct.pack(">H", cfg))
+        time.sleep_ms(10)
+        val = struct.unpack(">h", i2c.readfrom_mem(addr, 0x00, 2))[0]
+        volts = round(val * (4.096 / 32768.0), 4)
+        channels.append({"label": "A{}".format(ch), "value": volts, "unit": "V"})
+    return channels[0]["value"], channels
 
 
 def read_ds18b20_c(gpio):

@@ -242,6 +242,14 @@ impl Default for ComponentConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChannelReading {
+    pub label: String,
+    pub value: f64,
+    #[serde(default)]
+    pub unit: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ComponentState {
     pub value: Option<f64>,
@@ -249,6 +257,8 @@ pub struct ComponentState {
     pub setpoint: Option<f64>,
     pub secondary_value: Option<f64>,
     pub secondary_unit: Option<String>,
+    #[serde(default)]
+    pub channels: Vec<ChannelReading>,
     pub updated_at: Option<String>,
 }
 

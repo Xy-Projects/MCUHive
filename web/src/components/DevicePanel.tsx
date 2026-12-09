@@ -533,36 +533,75 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                       </>
                     )}
 
-                    {/* Temperature / Analog Readback */}
+                    {/* Temperature / Analog / Multi-Axis IMU Readback */}
                     {isTemp && (
                       <>
-                        <div className="big-readout">
-                          <div className="mono" style={{ color: 'var(--amber-text)' }}>
-                            <span className="big-value">
-                              {comp.state.value != null ? comp.state.value.toFixed(1) : '—'}
-                            </span>
-                            <span className="big-unit">{comp.config.unit}</span>
-                          </div>
-                          {comp.state.secondary_value != null && (
-                            <span className="secondary-pill mono">
-                              {comp.state.secondary_value.toFixed(1)}{' '}
-                              {comp.state.secondary_unit ?? ''}
-                            </span>
-                          )}
-                        </div>
-                        <div className="formula-note mono">
-                          <span>
-                            {comp.state.raw_value != null
-                              ? `raw: ${comp.state.raw_value}`
-                              : 'awaiting sample'}
-                          </span>
-                          <span>
-                            ×{comp.config.scale}{' '}
-                            {comp.config.offset >= 0
-                              ? `+ ${comp.config.offset}`
-                              : `- ${Math.abs(comp.config.offset)}`}
-                          </span>
-                        </div>
+                        {comp.state.channels && comp.state.channels.length > 0 ? (
+                          <>
+                            <div className="channel-grid">
+                              {comp.state.channels.map((ch) => (
+                                <div className="channel-cell" key={ch.label}>
+                                  <span className="channel-label">{ch.label}</span>
+                                  <span className="channel-val mono">
+                                    {ch.value.toFixed(ch.unit === 'g' ? 2 : 1)}
+                                    <span className="channel-unit">{ch.unit}</span>
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                            <div className="formula-note mono">
+                              <span>
+                                {comp.state.value != null
+                                  ? `mag: ${comp.state.value.toFixed(1)} ${comp.config.unit}`
+                                  : 'live multi-axis'}
+                              </span>
+                              {canControl &&
+                                comp.state.channels.some((ch) =>
+                                  ch.label.toLowerCase().includes('angle'),
+                                ) && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    style={{ padding: '2px 8px', fontSize: 10.5 }}
+                                    onClick={() => onSendCommand(device.id, comp.id, 0)}
+                                    title="Reset integrated X/Y/Z gyro angles back to 0.0°"
+                                  >
+                                    Zero Angles
+                                  </button>
+                                )}
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="big-readout">
+                              <div className="mono" style={{ color: 'var(--amber-text)' }}>
+                                <span className="big-value">
+                                  {comp.state.value != null ? comp.state.value.toFixed(1) : '—'}
+                                </span>
+                                <span className="big-unit">{comp.config.unit}</span>
+                              </div>
+                              {comp.state.secondary_value != null && (
+                                <span className="secondary-pill mono">
+                                  {comp.state.secondary_value.toFixed(1)}{' '}
+                                  {comp.state.secondary_unit ?? ''}
+                                </span>
+                              )}
+                            </div>
+                            <div className="formula-note mono">
+                              <span>
+                                {comp.state.raw_value != null
+                                  ? `raw: ${comp.state.raw_value}`
+                                  : 'awaiting sample'}
+                              </span>
+                              <span>
+                                ×{comp.config.scale}{' '}
+                                {comp.config.offset >= 0
+                                  ? `+ ${comp.config.offset}`
+                                  : `- ${Math.abs(comp.config.offset)}`}
+                              </span>
+                            </div>
+                          </>
+                        )}
                       </>
                     )}
 

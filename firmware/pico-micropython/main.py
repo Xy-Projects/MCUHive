@@ -21,7 +21,7 @@ try:
 except ImportError:
     drivers = None
 
-FIRMWARE_VERSION = "0.6.3-mpy"
+FIRMWARE_VERSION = "0.6.4-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -152,6 +152,7 @@ class HardwareManager:
         self.components = {}
         self.handles = {}
         self.i2c_buses = {}  # component_id -> SoftI2C
+        self.driver_states = {}  # component_id -> per-driver state dict (e.g. gyro angles & bias)
         self.setpoints = {}
         self.pulse_counts = {}
         self.last_pulse_ms = {}
@@ -183,6 +184,7 @@ class HardwareManager:
                         pass
         self.handles.clear()
         self.i2c_buses.clear()
+        self.driver_states.clear()
         self.pulse_counts.clear()
         self.last_pulse_ms.clear()
 
@@ -267,6 +269,14 @@ class HardwareManager:
         if max_v > min_v:
             frac = max(0.0, min(1.0, (value - min_v) / (max_v - min_v)))
 
+        # Allow zeroing integrated gyroscope angles (value == 0 command on IMU/gyro sensor)
+        if comp.get("kind") == "analog_sensor" and component_id in self.driver_states:
+            st = self.driver_states[component_id]
+            if "angles" in st:
+                st["angles"] = [0.0, 0.0, 0.0]
+                st["last_ms"] = time.ticks_ms()
+                return True
+
         # Specialized I2C / NeoPixel actuators
         if cat_id == "emc2101_fan" and component_id in self.i2c_buses and drivers:
             try:
@@ -304,6 +314,22 @@ class HardwareManager:
                 handle.value(level)
         return True
 
+    def tick_fast(self):
+        """High-rate background integration for rate gyroscopes (L3G4200D/L3GD20) between telemetry frames."""
+        if drivers is None:
+            return
+        for cid, i2c in self.i2c_buses.items():
+            comp = self.components.get(cid)
+            if not comp:
+                continue
+            ident = "{} {}".format(comp.get("catalog_id") or "", comp.get("hardware_label") or "").lower()
+            if "l3g4200" in ident or "l3gd20" in ident:
+                st = self.driver_states.setdefault(cid, {})
+                try:
+                    drivers.read_l3g_gyro(i2c, st)
+                except Exception:
+                    pass
+
     def read_telemetry(self):
         pin_states = {}
         comp_readings = []
@@ -313,29 +339,46 @@ class HardwareManager:
             comp_handles = self.handles.get(cid, {})
             kind = comp.get("kind", "")
             cat_id = comp.get("catalog_id") or ""
+            ident = "{} {} {}".format(cat_id, comp.get("hardware_label") or "", comp.get("name") or "").lower()
             raw_val = None
             val = None
             sec_val = None
+            channels = []
 
-            # Specialized I2C / 1-Wire drivers
+            # Specialized I2C drivers matched across ALL catalog sources by chip family
             i2c = self.i2c_buses.get(cid)
             if i2c is not None and drivers is not None:
+                st = self.driver_states.setdefault(cid, {})
                 try:
-                    if cat_id == "mcp9808_temp":
+                    if "l3g4200" in ident or "l3gd20" in ident:
+                        raw_val, channels = drivers.read_l3g_gyro(i2c, st)
+                    elif "mpu6050" in ident or "mpu-6050" in ident or "mpu6500" in ident or "mpu9250" in ident:
+                        raw_val, channels = drivers.read_mpu6050(i2c, st)
+                    elif "adxl345" in ident:
+                        raw_val, channels = drivers.read_adxl345(i2c, st)
+                    elif "lis3dh" in ident:
+                        raw_val, channels = drivers.read_lis3dh(i2c, st)
+                    elif "mcp9808" in ident:
                         raw_val = drivers.read_mcp9808_c(i2c)
-                    elif cat_id == "sht40_climate":
+                    elif "sht40" in ident or "sht41" in ident or "sht45" in ident:
                         raw_val, sec_val = drivers.read_sht40(i2c)
-                    elif cat_id == "aht20_climate":
+                    elif "sht30" in ident or "sht31" in ident or "sht35" in ident:
+                        raw_val, sec_val = drivers.read_sht3x(i2c)
+                    elif "aht20" in ident or "aht10" in ident or "aht21" in ident:
                         raw_val, sec_val = drivers.read_aht20(i2c)
-                    elif cat_id == "bme280_climate":
+                    elif "bme280" in ident or "bmp280" in ident:
                         raw_val = drivers.read_bme280(i2c)
-                    elif cat_id == "emc2101_fan":
+                    elif "emc2101" in ident:
                         val = self.setpoints.get(cid, 0.0)
                         sec_val = drivers.read_emc2101_rpm(i2c)
-                    elif cat_id == "ina219_power":
+                    elif "ina219" in ident:
                         raw_val, sec_val = drivers.read_ina219(i2c)
+                    elif "bh1750" in ident:
+                        raw_val = drivers.read_bh1750(i2c)
+                    elif "ads1115" in ident or "ads1015" in ident:
+                        raw_val, channels = drivers.read_ads1115(i2c)
                 except Exception as e:
-                    print("I2C read error ({}): {}".format(cat_id, e))
+                    print("I2C read error ({}): {}".format(cat_id or comp.get("name"), e))
 
             for binding in comp.get("pins", []):
                 gpio = int(binding["gpio"])
@@ -463,6 +506,8 @@ class HardwareManager:
                 entry["value"] = val
             if sec_val is not None:
                 entry["secondary_value"] = sec_val
+            if channels:
+                entry["channels"] = channels
             comp_readings.append(entry)
 
         return pin_states, comp_readings
@@ -674,8 +719,13 @@ def run():
             failsafe_active = False
 
             last_tx = time.ticks_ms()
+            last_fast = last_tx
             while True:
                 feed_wdt(wdt)
+                now_loop = time.ticks_ms()
+                if time.ticks_diff(now_loop, last_fast) >= 80:
+                    last_fast = now_loop
+                    hw.tick_fast()
                 msg = ws.recv_text()
                 if msg:
                     last_server_comm_ms = time.ticks_ms()

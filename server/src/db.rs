@@ -1694,6 +1694,7 @@ impl Database {
                     secondary_value: Some(1320.0),
                     secondary_unit: Some("RPM".into()),
                     updated_at: Some(now_iso.clone()),
+                    channels: vec![],
                 },
                 inline_components: vec![],
             })?;
@@ -1727,6 +1728,7 @@ impl Database {
                     secondary_value: None,
                     secondary_unit: None,
                     updated_at: Some(now_iso.clone()),
+                    channels: vec![],
                 },
                 inline_components: vec![],
             })?;
@@ -1806,6 +1808,7 @@ impl Database {
                     secondary_value: Some(980.0),
                     secondary_unit: Some("RPM".into()),
                     updated_at: Some(now_iso.clone()),
+                    channels: vec![],
                 },
                 inline_components: vec![],
             })?;
@@ -1840,6 +1843,7 @@ impl Database {
                     secondary_value: Some(46.0),
                     secondary_unit: Some("%RH".into()),
                     updated_at: Some(now_iso.clone()),
+                    channels: vec![],
                 },
                 inline_components: vec![],
             })?;
@@ -1870,6 +1874,7 @@ impl Database {
                     secondary_value: None,
                     secondary_unit: None,
                     updated_at: Some(now_iso.clone()),
+                    channels: vec![],
                 },
                 inline_components: vec![],
             })?;
@@ -1945,6 +1950,7 @@ impl Database {
                     secondary_value: None,
                     secondary_unit: None,
                     updated_at: Some(now_iso.clone()),
+                    channels: vec![],
                 },
                 inline_components: vec![],
             })?;
@@ -1976,6 +1982,7 @@ impl Database {
                     secondary_value: None,
                     secondary_unit: None,
                     updated_at: Some(now_iso.clone()),
+                    channels: vec![],
                 },
                 inline_components: vec![],
             })?;
@@ -2009,6 +2016,7 @@ impl Database {
                     secondary_value: None,
                     secondary_unit: None,
                     updated_at: Some(now_iso.clone()),
+                    channels: vec![],
                 },
                 inline_components: vec![],
             })?;
@@ -2088,6 +2096,7 @@ impl Database {
                     secondary_value: Some(1650.0),
                     secondary_unit: Some("RPM".into()),
                     updated_at: Some(now_iso.clone()),
+                    channels: vec![],
                 },
                 inline_components: vec![],
             })?;
@@ -2121,6 +2130,7 @@ impl Database {
                     secondary_value: Some(41.5),
                     secondary_unit: Some("%RH".into()),
                     updated_at: Some(now_iso.clone()),
+                    channels: vec![],
                 },
                 inline_components: vec![],
             })?;
@@ -2155,6 +2165,7 @@ impl Database {
                     secondary_value: Some(71.0),
                     secondary_unit: Some("°F".into()),
                     updated_at: Some(now_iso.clone()),
+                    channels: vec![],
                 },
                 inline_components: vec![],
             })?;

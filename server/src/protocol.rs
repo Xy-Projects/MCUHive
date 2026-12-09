@@ -1,6 +1,6 @@
 use crate::models::{
-    AlertEvent, AuditLogEntry, ComponentState, Device, DeviceComponent, DeviceSafetyConfig,
-    PinLiveState, TelemetryPoint,
+    AlertEvent, AuditLogEntry, ChannelReading, ComponentState, Device, DeviceComponent,
+    DeviceSafetyConfig, PinLiveState, TelemetryPoint,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -66,6 +66,8 @@ pub struct ComponentTelemetryReading {
     pub raw_value: Option<f64>,
     pub value: Option<f64>,
     pub secondary_value: Option<f64>,
+    #[serde(default)]
+    pub channels: Vec<ChannelReading>,
 }
 
 /// Messages sent from the MCUHive server to a connected Pico/Pi over `/ws/device`.

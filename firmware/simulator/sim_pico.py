@@ -258,6 +258,25 @@ class VirtualPico:
                     entry["secondary_value"] = round(12.04 + random.uniform(-0.04, 0.04), 2)
                     for p in pins:
                         pin_states[str(p["gpio"])] = {"mode": p["mode"], "value": ma}
+                elif any(k in f"{cat_id or ''} {c.get('hardware_label', '')}".lower() for k in ("l3g4200", "l3gd20", "gyro")):
+                    gx = round(math.sin(self.tick * 0.25) * 18.5 + random.uniform(-0.4, 0.4), 2)
+                    gy = round(math.cos(self.tick * 0.18) * 12.2 + random.uniform(-0.4, 0.4), 2)
+                    gz = round(math.sin(self.tick * 0.11) * 9.8 + random.uniform(-0.4, 0.4), 2)
+                    ax = round(math.sin(self.tick * 0.08) * 45.0, 1)
+                    ay = round(math.cos(self.tick * 0.06) * 30.0, 1)
+                    az = round((self.tick * 3.5) % 360.0 - 180.0, 1)
+                    mag = round(math.sqrt(gx * gx + gy * gy + gz * gz), 1)
+                    entry["raw_value"] = mag
+                    entry["channels"] = [
+                        {"label": "X", "value": gx, "unit": "°/s"},
+                        {"label": "Y", "value": gy, "unit": "°/s"},
+                        {"label": "Z", "value": gz, "unit": "°/s"},
+                        {"label": "Angle X", "value": ax, "unit": "°"},
+                        {"label": "Angle Y", "value": ay, "unit": "°"},
+                        {"label": "Angle Z", "value": az, "unit": "°"},
+                    ]
+                    for p in pins:
+                        pin_states[str(p["gpio"])] = {"mode": p["mode"], "value": mag}
                 elif any(p["mode"] in ("ultrasonic_1pin", "ultrasonic_echo") for p in pins):
                     dist_cm = round(48.0 + math.sin(self.tick * 0.1) * 14.0 + random.uniform(-0.6, 0.6), 1)
                     entry["raw_value"] = dist_cm
@@ -299,7 +318,7 @@ class VirtualPico:
                     "device_id": self.device_id,
                     "token": self.token,
                     "board_type": self.board_type,
-                    "firmware_version": "0.6.3-sim",
+                    "firmware_version": "0.6.4-sim",
                     "ip_address": self.ip,
                     "rssi": -54,
                     "uptime_s": int(time.time() - boot_ts),

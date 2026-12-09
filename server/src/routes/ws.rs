@@ -491,6 +491,31 @@ fn process_telemetry(
             }
         }
 
+        if !reading.channels.is_empty() {
+            let cleaned: Vec<crate::models::ChannelReading> = reading
+                .channels
+                .iter()
+                .map(|ch| crate::models::ChannelReading {
+                    label: ch.label.clone(),
+                    value: (ch.value * 100.0).round() / 100.0,
+                    unit: ch.unit.clone(),
+                })
+                .collect();
+            for ch in &cleaned {
+                if let Ok(pt) = db.insert_telemetry(
+                    device_id,
+                    &comp.id,
+                    &ch.label,
+                    ch.value,
+                    &ch.unit,
+                    now_iso,
+                ) {
+                    recorded_points.push(pt);
+                }
+            }
+            next_state.channels = cleaned;
+        }
+
         if let Some(val) = primary_val {
             auto_values.insert(comp.id.clone(), val);
             alert_values.insert(comp.id.clone(), (val, comp.name.clone(), comp.config.unit.clone()));

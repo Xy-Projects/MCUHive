@@ -135,12 +135,19 @@ export interface ComponentConfig {
   calibration?: CalibrationCurve | null;
 }
 
+export interface ChannelReading {
+  label: string;
+  value: number;
+  unit: string;
+}
+
 export interface ComponentState {
   value?: number | null;
   raw_value?: number | null;
   setpoint?: number | null;
   secondary_value?: number | null;
   secondary_unit?: string | null;
+  channels?: ChannelReading[];
   updated_at?: string | null;
 }
 

@@ -151,6 +151,12 @@
 
 ## Fixes & Changelog
 
+### v0.6.4 — Multi-Axis IMU / L3G4200D Native I2C Drivers, Multi-Channel Telemetry & Side-Panel Scroll Fix (2026-12-09)
+- **Feature (Native MicroPython I2C Sensor Driver Suite `0.6.4-mpy`)**: Expanded `firmware/pico-micropython/drivers.py` and `main.py` to match I2C sensors across **all 9,270 catalog parts** by chip family and added native zero-dependency drivers for **L3G4200D / L3GD20 / L3GD20H** (3-axis angular rate in `°/s` with auto-increment `0xA8`, startup zero-bias calibration, continuous ~7 Hz 3-axis angle integration in `°`, and one-click **Zero Angles** reset), **MPU-6050/6500/9250**, **ADXL345**, **LIS3DH**, **BH1750**, **SHT30/31**, and **ADS1115/1015**.
+- **Feature (Multi-Axis / Multi-Channel Telemetry & UI Grid)**: Added `channels: Vec<ChannelReading>` to `ComponentState`, `ComponentTelemetryReading`, SQLite telemetry persistence (plotting individual axes on Trends), and a 3-column `.channel-grid` readout in `DevicePanel.tsx`.
+- **Fix (`BUG-007`)**: Fixed `scripts/pin_intelligence.py` `_pick_unit()` assigning `°F` (`scale: 1.8, offset: 32`) to gyroscopes/IMUs whose descriptions mentioned operating temperature (now category-first: `L3G4200D` defaults to `°/s`, `scale: 1.0, offset: 0.0`).
+- **Fix (`BUG-008`)**: Fixed right-hand Hardware Side Panel (`.side-panel` / `.panel-body` / `.drawer-box`) and `.modal-body` vertical overflow/clipping in `web/src/styles/app.css` by enforcing `min-height: 0`, `height: 100dvh`, and `flex-shrink: 0` on scrollable children.
+
 ### v0.6.3 — Bulletproof Low-RAM 2 KB Chunked OTA, Stage-1 0.6.0 Bridge & Live Firmware Version UI (2026-12-09)
 - **Fix (`BUG-006`)**: Fixed Pico W OTA updates silently failing on RP2040 due to ~56 KB monolithic JSON `ota_update` frames overflowing MicroPython RAM (`MemoryError`), replaced hardcoded `0.6.0-mpy` version text in `DevicePanel.tsx` / `ProvisionModal.tsx` with live `GET /api/firmware/info` (`0.6.3-mpy`), and added inline OTA status/error feedback directly inside the OTA card.
 - **Feature (2 KB Chunked OTA + Automatic Stage-1 Bridge)**: Added `ota_chunk` + `ota_commit` WebSocket streaming (`server/src/routes/hw_tools.rs`, `firmware/pico-micropython/main.py` `0.6.3-mpy`), pre-allocated zero-copy WebSocket frame decoding in `ws_client.py`, and a tiny 2.2 KB anti-brick `ota_stage1.py` bridge so existing `<= 0.6.2-mpy` Picos upgrade smoothly over Wi-Fi without needing USB re-flashing.

@@ -2369,10 +2369,12 @@ mod tests {
         assert!(rs_us.default_inline_components.len() >= 2);
         assert!(rs_us.pin_guide.len() >= 3);
 
-        // Verify L3G4200D Fritzing entry now resolves to I2C with complete pin-by-pin guide
+        // Verify L3G4200D Fritzing entry now resolves to I2C with °/s unit and complete pin-by-pin guide
         let l3g = find_catalog_item("fz_l3g4200d_breakout_v10", &[]).expect("L3G4200D present");
         assert!(l3g.pin_requirements.iter().any(|p| p.mode == "i2c_sda"));
         assert!(l3g.i2c_addresses.contains(&"0x68".to_string()));
+        assert_eq!(l3g.default_config.unit, "°/s");
+        assert_eq!(l3g.default_config.scale, 1.0);
         assert!(l3g.pin_guide.iter().any(|g| g.pin == "CS" && g.category == "tie"));
         assert!(l3g.pin_guide.iter().any(|g| g.pin == "SDO" && g.category == "tie"));
 

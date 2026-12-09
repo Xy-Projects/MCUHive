@@ -513,28 +513,48 @@ def analyze_raw_pinout(
 
 
 def _pick_unit(category: str, kind: str, blob: str) -> str:
-    if kind == "temperature_sensor" or any(k in blob for k in ("temp", "therm", "thermocouple")):
+    # Category-first unit selection so datasheet mentions of "operating temperature"
+    # never turn a gyroscope, accelerometer, light sensor, or pressure sensor into °F!
+    if category == "Motion & IMU":
+        if "gyro" in blob:
+            return "°/s"
+        if "magnet" in blob or "compass" in blob:
+            return "µT"
+        return "g"
+    if category == "Distance & Proximity":
+        return "cm"
+    if category == "Optical & Light":
+        return "lux"
+    if category == "Gas & Air Quality":
+        return "ppm"
+    if category == "Power & Current Sensing":
+        if "voltage" in blob and "current" not in blob:
+            return "V"
+        return "mA" if "ina2" in blob else "A"
+    if category == "Audio & Sound":
+        return "dB"
+    if category == "Temperature & Climate":
+        if ("pressure" in blob or "baromet" in blob or "altimeter" in blob) and "temp" not in blob and "bme" not in blob:
+            return "hPa"
+        if "humid" in blob and "temp" not in blob:
+            return "%RH"
         return "°F"
-    if "pressure" in blob or "baromet" in blob:
-        return "hPa"
-    if "humid" in blob:
-        return "%RH"
+    if kind == "temperature_sensor":
+        return "°F"
     if "gyro" in blob:
         return "°/s"
     if "accel" in blob or "imu" in blob:
         return "g"
     if "magnet" in blob or "compass" in blob:
         return "µT"
-    if "lux" in blob or "light" in blob or "illumin" in blob:
-        return "lux"
-    if "co2" in blob or "voc" in blob or "gas" in blob or "pm2.5" in blob:
-        return "ppm"
-    if "current" in blob or "ina2" in blob or "acs7" in blob:
-        return "mA"
     if "distance" in blob or "tof" in blob or "ultrasonic" in blob or "range" in blob:
         return "cm"
-    if category == "Power & Current Sensing":
-        return "A"
+    if "lux" in blob or "illumin" in blob:
+        return "lux"
+    if "co2" in blob or "voc" in blob or "pm2.5" in blob:
+        return "ppm"
+    if "pressure" in blob or "baromet" in blob:
+        return "hPa"
     return "V" if kind == "analog_sensor" else "value"
 
 
