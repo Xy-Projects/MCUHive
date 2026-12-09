@@ -20,10 +20,11 @@ if [[ -n "${DEPLOY_HOST:-}" ]]; then
   DEPLOY_USER="${DEPLOY_USER:-mcuhive}"
   DEPLOY_PORT="${DEPLOY_PORT:-22}"
   echo "==> Triggering remote MCUHive deploy on ${DEPLOY_USER}@${DEPLOY_HOST}..."
-  ssh -p "${DEPLOY_PORT}" "${DEPLOY_USER}@${DEPLOY_HOST}" "/opt/mcuhive/deploy/deploy.sh"
+  ssh -p "${DEPLOY_PORT}" "${DEPLOY_USER}@${DEPLOY_HOST}" "bash /opt/mcuhive/deploy/deploy.sh"
   exit 0
 fi
 
+[[ -f "$HOME/.cargo/env" ]] && source "$HOME/.cargo/env"
 export PATH="$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -56,9 +57,8 @@ echo "==> [4/4] Restarting mcuhive systemd service & verifying health..."
 sudo -n systemctl restart mcuhive
 
 for i in $(seq 1 15); do
-  if curl -fsS http://127.0.0.1:8080/api/health >/tmp/mcuhive-health.json 2>/dev/null; then
-    echo "==> Healthy! $(cat /tmp/mcuhive-health.json)"
-    rm -f /tmp/mcuhive-health.json
+  if HEALTH_JSON="$(curl -fsS http://127.0.0.1:8080/api/health 2>/dev/null)"; then
+    echo "==> Healthy! ${HEALTH_JSON}"
     exit 0
   fi
   sleep 1

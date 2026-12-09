@@ -41,20 +41,27 @@ jobs:
 
   deploy:
     needs: verify
-    if: github.event_name != 'pull_request' && secrets.DEPLOY_HOST != '' && secrets.DEPLOY_SSH_KEY != ''
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Deploy to Ubuntu Host via SSH
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER || 'mcuhive' }}
-          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
+          if [[ -z "${DEPLOY_HOST:-}" || -z "${DEPLOY_SSH_KEY:-}" ]]; then
+            echo "Skipping deploy: set DEPLOY_HOST and DEPLOY_SSH_KEY repository secrets to enable automatic SSH deploys."
+            exit 0
+          fi
+          DEPLOY_USER="${DEPLOY_USER:-mcuhive}"
+          DEPLOY_PORT="${DEPLOY_PORT:-22}"
+
           install -m 700 -d ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_deploy
+          printf '%s\n' "${DEPLOY_SSH_KEY//$'\r'/}" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
           ssh-keyscan -p "$DEPLOY_PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
 
           ssh -i ~/.ssh/id_deploy -p "$DEPLOY_PORT" -o StrictHostKeyChecking=yes \
-            "${DEPLOY_USER}@${DEPLOY_HOST}" "/opt/mcuhive/deploy/deploy.sh"
+            "${DEPLOY_USER}@${DEPLOY_HOST}" "bash /opt/mcuhive/deploy/deploy.sh"

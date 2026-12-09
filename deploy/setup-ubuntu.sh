@@ -42,27 +42,33 @@ fi
 echo "==> [3/7] Creating system user '${MCUHIVE_USER}' and directories..."
 if ! id -u "${MCUHIVE_USER}" >/dev/null 2>&1; then
   useradd --system --create-home --shell /bin/bash "${MCUHIVE_USER}"
+  # Disable password login while keeping SSH key auth permitted under all PAM configs
+  usermod -p '*' "${MCUHIVE_USER}"
 fi
 
-mkdir -p "${APP_DIR}/bin" "${DATA_DIR}" "${WEB_PUBLIC_DIR}" /etc/mcuhive
+mkdir -p "${DATA_DIR}" "${WEB_PUBLIC_DIR}" /etc/mcuhive
 mkdir -p "/home/${MCUHIVE_USER}/.ssh"
 chmod 700 "/home/${MCUHIVE_USER}/.ssh"
 touch "/home/${MCUHIVE_USER}/.ssh/authorized_keys"
 chmod 600 "/home/${MCUHIVE_USER}/.ssh/authorized_keys"
-chown -R "${MCUHIVE_USER}:${MCUHIVE_USER}" "${APP_DIR}" "${DATA_DIR}" "${WEB_PUBLIC_DIR}" "/home/${MCUHIVE_USER}/.ssh"
+chown -R "${MCUHIVE_USER}:${MCUHIVE_USER}" "${DATA_DIR}" "${WEB_PUBLIC_DIR}" "/home/${MCUHIVE_USER}/.ssh"
 
 echo "==> [4/7] Installing Rust toolchain for '${MCUHIVE_USER}'..."
-if ! sudo -u "${MCUHIVE_USER}" bash -lc 'command -v cargo >/dev/null 2>&1'; then
-  sudo -u "${MCUHIVE_USER}" bash -lc 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal'
+if ! sudo -Hu "${MCUHIVE_USER}" bash -lc 'command -v cargo >/dev/null 2>&1'; then
+  sudo -Hu "${MCUHIVE_USER}" bash -lc 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal'
 fi
 
 echo "==> [5/7] Cloning & building MCUHive..."
 if [[ ! -d "${APP_DIR}/.git" ]]; then
-  sudo -u "${MCUHIVE_USER}" git clone "${MCUHIVE_REPO}" "${APP_DIR}"
+  rm -rf "${APP_DIR}"
+  install -d -o "${MCUHIVE_USER}" -g "${MCUHIVE_USER}" "${APP_DIR}"
+  sudo -Hu "${MCUHIVE_USER}" git clone "${MCUHIVE_REPO}" "${APP_DIR}"
 else
-  sudo -u "${MCUHIVE_USER}" git -C "${APP_DIR}" fetch origin main
-  sudo -u "${MCUHIVE_USER}" git -C "${APP_DIR}" pull --ff-only origin main
+  sudo -Hu "${MCUHIVE_USER}" git -C "${APP_DIR}" fetch origin main
+  sudo -Hu "${MCUHIVE_USER}" git -C "${APP_DIR}" pull --ff-only origin main
 fi
+mkdir -p "${APP_DIR}/bin"
+chown -R "${MCUHIVE_USER}:${MCUHIVE_USER}" "${APP_DIR}/bin"
 
 if [[ ! -f "${ENV_FILE}" ]]; then
   SECRET_KEY="$(openssl rand -base64 32)"
@@ -80,9 +86,10 @@ fi
 
 # Grant narrow passwordless sudo for automated CI/CD restarts only
 cat > "/etc/sudoers.d/mcuhive-deploy" <<EOF
-${MCUHIVE_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl restart mcuhive, /usr/bin/systemctl status mcuhive, /usr/sbin/nginx -t, /usr/bin/systemctl reload nginx
+${MCUHIVE_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl restart mcuhive, /usr/bin/systemctl status mcuhive, /usr/bin/systemctl status mcuhive --no-pager, /usr/sbin/nginx -t, /usr/bin/systemctl reload nginx
 EOF
 chmod 440 "/etc/sudoers.d/mcuhive-deploy"
+visudo -cf "/etc/sudoers.d/mcuhive-deploy"
 
 # Install systemd service
 cp "${APP_DIR}/deploy/mcuhive.service" /etc/systemd/system/mcuhive.service
@@ -90,7 +97,7 @@ systemctl daemon-reload
 systemctl enable mcuhive
 
 # Run initial build & start
-sudo -u "${MCUHIVE_USER}" bash "${APP_DIR}/deploy/deploy.sh" --skip-pull
+sudo -Hu "${MCUHIVE_USER}" bash "${APP_DIR}/deploy/deploy.sh" --skip-pull
 
 echo "==> [6/7] Configuring Nginx virtual hosts for ${PUBLIC_DOMAIN} and ${HUB_DOMAIN}..."
 cp "${APP_DIR}/deploy/nginx-mcuhive.net.conf" "/etc/nginx/sites-available/${PUBLIC_DOMAIN}"
@@ -115,7 +122,7 @@ fi
 
 nginx -t
 systemctl enable nginx
-systemctl reload nginx
+systemctl reload-or-restart nginx
 
 echo "==> [7/7] Configuring UFW firewall (OpenSSH + Nginx Full)..."
 ufw allow OpenSSH
