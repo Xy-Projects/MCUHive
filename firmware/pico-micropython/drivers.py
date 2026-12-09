@@ -21,12 +21,29 @@ except ImportError:
 
 def make_i2c(sda_gpio, scl_gpio, freq=100000):
     """Create a SoftI2C (works on any GPIO pair reliably on RP2040 & RP2350)."""
+    try:
+        sda = machine.Pin(int(sda_gpio), machine.Pin.OPEN_DRAIN, machine.Pin.PULL_UP)
+        scl = machine.Pin(int(scl_gpio), machine.Pin.OPEN_DRAIN, machine.Pin.PULL_UP)
+    except Exception:
+        sda = machine.Pin(int(sda_gpio))
+        scl = machine.Pin(int(scl_gpio))
     return machine.SoftI2C(
-        sda=machine.Pin(int(sda_gpio)),
-        scl=machine.Pin(int(scl_gpio)),
+        sda=sda,
+        scl=scl,
         freq=freq,
-        timeout=50000,
+        timeout=5000,
     )
+
+
+def _probe_addrs(i2c, candidates):
+    """Fast, watchdog-safe probe of only specific candidate I2C addresses (<20 ms worst-case)."""
+    for addr in candidates:
+        try:
+            i2c.writeto(addr, b"")
+            return addr
+        except OSError:
+            pass
+    return None
 
 
 def scan_i2c_bus(sda_gpio, scl_gpio):
@@ -65,10 +82,11 @@ def read_aht20(i2c, addr=0x38):
 
 
 def read_bme280(i2c, addr=0x76):
-    # Probe 0x76 or 0x77
-    devs = i2c.scan()
-    if addr not in devs and 0x77 in devs:
-        addr = 0x77
+    # Fast probe 0x76 or 0x77 without full 112-address scan
+    found = _probe_addrs(i2c, (addr, 0x77 if addr == 0x76 else 0x76))
+    if found is None:
+        return None
+    addr = found
     # Read temperature calibration T1..T3
     cal = i2c.readfrom_mem(addr, 0x88, 6)
     dig_t1, dig_t2, dig_t3 = struct.unpack("<Hhh", cal)
@@ -120,25 +138,26 @@ def read_l3g_gyro(i2c, state):
     """
     addr = state.get("addr")
     if addr is None:
-        devs = i2c.scan()
+        now_ms = time.ticks_ms()
+        next_probe = state.get("next_probe_ms")
+        if next_probe is not None and time.ticks_diff(now_ms, next_probe) < 0:
+            return None, []
+        state["next_probe_ms"] = time.ticks_add(now_ms, 5000)
+
         for cand in (0x69, 0x68, 0x6B, 0x6A):
-            if cand in devs:
-                try:
-                    who = i2c.readfrom_mem(cand, 0x0F, 1)[0]
-                    if who in (0xD3, 0xD4, 0xD7):
-                        addr = cand
-                        break
-                except Exception:
-                    pass
-        if addr is None:
-            for cand in (0x69, 0x68, 0x6B, 0x6A):
-                if cand in devs:
+            try:
+                who = i2c.readfrom_mem(cand, 0x0F, 1)[0]
+                if who in (0xD3, 0xD4, 0xD7):
                     addr = cand
                     break
+            except OSError:
+                pass
+        if addr is None:
+            addr = _probe_addrs(i2c, (0x69, 0x68, 0x6B, 0x6A))
         if addr is None:
             if not state.get("warned_missing"):
                 state["warned_missing"] = True
-                print("I2C L3G4200D/L3GD20 not found (scan={}); verify VCC->3V3, GND, CS->3V3, SDA/SCL".format([hex(a) for a in devs]))
+                print("I2C L3G4200D/L3GD20 not detected at 0x68-0x6B; check VCC->3V3, GND, CS->3V3, SDO->GND/3V3, SDA/SCL")
             return None, []
         # CTRL_REG1 (0x20): Normal mode, X/Y/Z enabled, 100 Hz ODR
         i2c.writeto_mem(addr, 0x20, b"\x0F")
@@ -162,7 +181,12 @@ def read_l3g_gyro(i2c, state):
         print("I2C L3G gyro initialized at {}".format(hex(addr)))
 
     # Read 6 bytes starting at OUT_X_L (0x28) with auto-increment bit (0x80 -> 0xA8)
-    raw = i2c.readfrom_mem(addr, 0xA8, 6)
+    try:
+        raw = i2c.readfrom_mem(addr, 0xA8, 6)
+    except OSError:
+        state["addr"] = None
+        state["next_probe_ms"] = time.ticks_add(time.ticks_ms(), 5000)
+        return None, []
     rx, ry, rz = struct.unpack("<hhh", raw)
     bx, by, bz = state.get("bias", (0.0, 0.0, 0.0))
     scale = 0.00875  # ±250 dps sensitivity = 8.75 mdps/LSB
@@ -201,11 +225,11 @@ def read_mpu6050(i2c, state):
     """MPU-6050 / MPU-6500 / MPU-9250 6-DOF IMU driver (0x68/0x69)."""
     addr = state.get("addr")
     if addr is None:
-        devs = i2c.scan()
-        for cand in (0x68, 0x69):
-            if cand in devs:
-                addr = cand
-                break
+        now_ms = time.ticks_ms()
+        if state.get("next_probe_ms") is not None and time.ticks_diff(now_ms, state["next_probe_ms"]) < 0:
+            return None, []
+        state["next_probe_ms"] = time.ticks_add(now_ms, 5000)
+        addr = _probe_addrs(i2c, (0x68, 0x69))
         if addr is None:
             return None, []
         i2c.writeto_mem(addr, 0x6B, b"\x00")  # wake from sleep
@@ -233,11 +257,11 @@ def read_adxl345(i2c, state):
     """ADXL345 3-axis accelerometer driver (0x53/0x1D)."""
     addr = state.get("addr")
     if addr is None:
-        devs = i2c.scan()
-        for cand in (0x53, 0x1D):
-            if cand in devs:
-                addr = cand
-                break
+        now_ms = time.ticks_ms()
+        if state.get("next_probe_ms") is not None and time.ticks_diff(now_ms, state["next_probe_ms"]) < 0:
+            return None, []
+        state["next_probe_ms"] = time.ticks_add(now_ms, 5000)
+        addr = _probe_addrs(i2c, (0x53, 0x1D))
         if addr is None:
             return None, []
         i2c.writeto_mem(addr, 0x31, b"\x08")  # FULL_RES ±2g (3.9 mg/LSB)
@@ -259,11 +283,11 @@ def read_lis3dh(i2c, state):
     """LIS3DH 3-axis accelerometer driver (0x18/0x19)."""
     addr = state.get("addr")
     if addr is None:
-        devs = i2c.scan()
-        for cand in (0x18, 0x19):
-            if cand in devs:
-                addr = cand
-                break
+        now_ms = time.ticks_ms()
+        if state.get("next_probe_ms") is not None and time.ticks_diff(now_ms, state["next_probe_ms"]) < 0:
+            return None, []
+        state["next_probe_ms"] = time.ticks_add(now_ms, 5000)
+        addr = _probe_addrs(i2c, (0x18, 0x19))
         if addr is None:
             return None, []
         i2c.writeto_mem(addr, 0x20, b"\x57")  # 100 Hz, XYZ enabled
@@ -282,8 +306,7 @@ def read_lis3dh(i2c, state):
 
 
 def read_bh1750(i2c):
-    devs = i2c.scan()
-    addr = 0x23 if 0x23 in devs else (0x5C if 0x5C in devs else None)
+    addr = _probe_addrs(i2c, (0x23, 0x5C))
     if addr is None:
         return None
     i2c.writeto(addr, b"\x10")
@@ -293,8 +316,7 @@ def read_bh1750(i2c):
 
 
 def read_sht3x(i2c):
-    devs = i2c.scan()
-    addr = 0x44 if 0x44 in devs else (0x45 if 0x45 in devs else None)
+    addr = _probe_addrs(i2c, (0x44, 0x45))
     if addr is None:
         return None, None
     i2c.writeto(addr, b"\x2C\x06")
@@ -306,12 +328,7 @@ def read_sht3x(i2c):
 
 
 def read_ads1115(i2c):
-    devs = i2c.scan()
-    addr = None
-    for cand in (0x48, 0x49, 0x4A, 0x4B):
-        if cand in devs:
-            addr = cand
-            break
+    addr = _probe_addrs(i2c, (0x48, 0x49, 0x4A, 0x4B))
     if addr is None:
         return None, []
     channels = []

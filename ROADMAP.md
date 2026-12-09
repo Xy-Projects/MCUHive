@@ -151,6 +151,9 @@
 
 ## Fixes & Changelog
 
+### v0.6.5 — Watchdog-Safe Fast I2C Probing (2026-12-09)
+- **Fix (`BUG-009`)**: Fixed RP2040 hardware watchdog reboot loop when an attached I2C sensor (e.g. `L3G4200D`) isn't yet responding on the bus (`scan=[]`) by lowering `SoftI2C` timeout from `50 ms` to `5 ms`, probing only each chip's 2–4 candidate addresses (`_probe_addrs`, `< 20 ms` worst-case) instead of scanning all 112 addresses, throttling missing-sensor re-probes to 5 seconds, skipping `tick_fast()` until initialized, and feeding `wdt` after every sensor read.
+
 ### v0.6.4 — Multi-Axis IMU / L3G4200D Native I2C Drivers, Multi-Channel Telemetry & Side-Panel Scroll Fix (2026-12-09)
 - **Feature (Native MicroPython I2C Sensor Driver Suite `0.6.4-mpy`)**: Expanded `firmware/pico-micropython/drivers.py` and `main.py` to match I2C sensors across **all 9,270 catalog parts** by chip family and added native zero-dependency drivers for **L3G4200D / L3GD20 / L3GD20H** (3-axis angular rate in `°/s` with auto-increment `0xA8`, startup zero-bias calibration, continuous ~7 Hz 3-axis angle integration in `°`, and one-click **Zero Angles** reset), **MPU-6050/6500/9250**, **ADXL345**, **LIS3DH**, **BH1750**, **SHT30/31**, and **ADS1115/1015**.
 - **Feature (Multi-Axis / Multi-Channel Telemetry & UI Grid)**: Added `channels: Vec<ChannelReading>` to `ComponentState`, `ComponentTelemetryReading`, SQLite telemetry persistence (plotting individual axes on Trends), and a 3-column `.channel-grid` readout in `DevicePanel.tsx`.

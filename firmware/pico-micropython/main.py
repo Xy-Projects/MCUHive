@@ -21,7 +21,7 @@ try:
 except ImportError:
     drivers = None
 
-FIRMWARE_VERSION = "0.6.4-mpy"
+FIRMWARE_VERSION = "0.6.5-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -314,28 +314,32 @@ class HardwareManager:
                 handle.value(level)
         return True
 
-    def tick_fast(self):
-        """High-rate background integration for rate gyroscopes (L3G4200D/L3GD20) between telemetry frames."""
+    def tick_fast(self, wdt=None):
+        """High-rate background integration for already-detected rate gyroscopes (never blocks on missing I2C)."""
         if drivers is None:
             return
         for cid, i2c in self.i2c_buses.items():
+            st = self.driver_states.get(cid)
+            if not st or st.get("addr") is None:
+                continue
             comp = self.components.get(cid)
             if not comp:
                 continue
             ident = "{} {}".format(comp.get("catalog_id") or "", comp.get("hardware_label") or "").lower()
             if "l3g4200" in ident or "l3gd20" in ident:
-                st = self.driver_states.setdefault(cid, {})
+                feed_wdt(wdt)
                 try:
                     drivers.read_l3g_gyro(i2c, st)
                 except Exception:
                     pass
 
-    def read_telemetry(self):
+    def read_telemetry(self, wdt=None):
         pin_states = {}
         comp_readings = []
         now_ms = time.ticks_ms()
 
         for cid, comp in self.components.items():
+            feed_wdt(wdt)
             comp_handles = self.handles.get(cid, {})
             kind = comp.get("kind", "")
             cat_id = comp.get("catalog_id") or ""
@@ -725,7 +729,7 @@ def run():
                 now_loop = time.ticks_ms()
                 if time.ticks_diff(now_loop, last_fast) >= 80:
                     last_fast = now_loop
-                    hw.tick_fast()
+                    hw.tick_fast(wdt)
                 msg = ws.recv_text()
                 if msg:
                     last_server_comm_ms = time.ticks_ms()
@@ -849,7 +853,7 @@ def run():
                         rssi = wlan.status("rssi")
                     except Exception:
                         rssi = None
-                    pin_states, comp_readings = hw.read_telemetry()
+                    pin_states, comp_readings = hw.read_telemetry(wdt)
                     uptime_s = max(0, time.ticks_diff(now, boot_ms) // 1000)
                     ws.send_text(json.dumps({
                         "type": "telemetry",
