@@ -755,7 +755,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 <input
                   className="input"
                   style={{ paddingLeft: 30, width: '100%' }}
-                  placeholder="Search 9,200+ parts (L3G4200D, 02A14, SCT-013, HW-803, BME680, 4.7kΩ, 0x68)…"
+                  placeholder="Search 11,300+ parts (Coffee Maker, Sonoff, Tuya, L3G4200D, SCT-013, HW-803, BME680)…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   autoFocus
@@ -911,6 +911,11 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                         {item.form_factor === 'bare_ic' && (
                           <span className="tag" style={{ fontSize: 9.5, color: 'var(--amber-text)', borderColor: 'var(--amber)' }}>
                             Bare IC
+                          </span>
+                        )}
+                        {item.form_factor === 'appliance' && (
+                          <span className="tag" style={{ fontSize: 9.5, color: '#38bdf8', borderColor: '#38bdf8' }}>
+                            Appliance / PCB
                           </span>
                         )}
                         {defInline > 0 && (

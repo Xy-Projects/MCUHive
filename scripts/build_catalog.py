@@ -2420,70 +2420,836 @@ def build_shopify_vendor_catalog(
     return results
 
 
+# ============================================================================
+# 11. CURATED HOME APPLIANCE RETROFIT BLUEPRINTS (SAFE MAINS ISOLATION)
+# ============================================================================
+def build_appliance_blueprints_catalog() -> list[dict[str, Any]]:
+    """
+    12 safety-engineered, verified blueprints for interfacing everyday household
+    appliances (coffee pots, washers/dryers, digital buttons, garage doors, HVAC,
+    sprinklers, sump pumps, crock-pots, space heaters, kettles, humidifiers) to
+    a Raspberry Pi Pico using UL-listed relays, PC817 optocouplers, and non-invasive
+    SCT-013 current clamps.
+    """
+    items: list[dict[str, Any]] = []
+
+    def add_app(
+        cid: str,
+        name: str,
+        pn: str,
+        kind: str,
+        desc: str,
+        supply: str,
+        wiring: str,
+        formula: str,
+        hint: str,
+        pin_reqs: list[dict[str, Any]],
+        pin_guide: list[dict[str, Any]],
+        cfg: dict[str, Any],
+        inline: list[dict[str, Any]],
+        companions: list[dict[str, Any]] | None = None,
+        sec_unit: str | None = None,
+        buy_url: str | None = None,
+        vendor: str | None = None,
+    ) -> None:
+        items.append({
+            "id": cid,
+            "name": name,
+            "manufacturer": "MCUHive Blueprint",
+            "part_number": pn,
+            "category": "Home Appliances & Retrofits",
+            "kind": kind,
+            "description": desc,
+            "supply_voltage": supply,
+            "wiring_notes": wiring,
+            "formula_description": formula,
+            "driver_hint": hint,
+            "purchase_url": buy_url,
+            "vendor": vendor,
+            "datasheet_url": None,
+            "image_url": None,
+            "i2c_addresses": [],
+            "source": "Curated",
+            "verification": "verified",
+            "form_factor": "appliance",
+            "electrical_value": None,
+            "is_inline_part": False,
+            "pin_requirements": pin_reqs,
+            "pin_guide": pin_guide,
+            "companion_hardware": companions or [],
+            "default_inline_components": inline,
+            "default_config": cfg,
+            "secondary_unit": sec_unit,
+            "custom": False,
+        })
+
+    # 1. Drip Coffee Maker — Smart Timer + Brew-Complete Current Monitor
+    add_app(
+        "appliance_coffee_maker_timer_monitor",
+        "Drip Coffee Maker — Smart Timer + Brew-Complete Monitor (IoT Relay + SCT-013)",
+        "APP-COFFEE-TIMER",
+        "relay_switch",
+        "Safely automate any mechanical-switch drip coffee pot (Mr. Coffee, Bunn, Hamilton Beach): switch AC power via a UL-listed enclosed IoT Power Relay on a Daily Schedule Timer, and attach a companion SCT-013 AC clamp (adc_ac_rms) + Cycle-Complete Alert to get notified the moment brew current (~8A) drops to keep-warm (~0.5A) or off!",
+        "3.3V Logic Control + Enclosed 120VAC IoT Power Relay",
+        "⚡ MAINS SAFETY: Never tap bare 120VAC inside a coffee pot! Plug the coffee pot into the Normally-OFF outlet of a UL-listed Digital Loggers IoT Power Relay, leave the pot's mechanical switch ON, and wire IoT Relay (+)/(-) to Pico GP14 & GND. Add an SCT-013-030 clamp on ONE split cord leg (GP26 adc_ac_rms) to trigger a 'Cycle Complete' alert when brew finishes.",
+        "Daily Timer rule sets Relay=1 at 06:30 & 0 at 08:00; SCT-013 Cycle-Complete Alert fires when Amps drop from >5A to <2A.",
+        "digital_out",
+        [make_pin_req("relay", "IoT Power Relay Control (+)", "digital_out", 14, ALL_GPIOS)],
+        [
+            make_guide_row("Relay CTRL (+)", "Pico GP14 (Pin 19)", "gpio", "Drives the opto-isolated 3–48V control terminal of the enclosed IoT Power Relay directly from 3.3V Pico GPIO.", pin_role="relay"),
+            make_guide_row("Relay CTRL (-)", "Pico GND (Pin 38)", "ground", "Control return ground (100% isolated from 120VAC mains inside the IoT Relay)."),
+            make_guide_row("Normally-OFF Outlet", "Coffee Maker Power Plug (120VAC)", "external", "Plug the drip coffee pot into the 'Normally OFF' AC receptacle and leave its rocker switch ON."),
+            make_guide_row("Optional SCT-013", "Companion Component on GP26 (adc_ac_rms)", "optional", "Attach YHDC SCT-013-030 around ONE cord wire (using an AC line splitter) + Cycle-Complete Alert (Active > 5A → Idle < 2A) for 'Coffee Ready!' notifications."),
+        ],
+        make_config("state", min_value=0.0, max_value=1.0),
+        [],
+        companions=[
+            {
+                "name": "Digital Loggers IoT Power Relay (UL-Listed Enclosed 120VAC)",
+                "role": "Safe Enclosed AC Switching",
+                "required": True,
+                "connection": "Connect green terminal (+) to Pico GP14 and (-) to Pico GND; plug coffee pot into Normally-OFF outlet.",
+                "purchase_url": "https://www.adafruit.com/product/2935",
+                "vendor": "Adafruit",
+            },
+            {
+                "name": "YHDC SCT-013-030 (30A/1V) Non-Invasive AC Current Clamp + Line Splitter",
+                "role": "Brew-Complete Current Sensing",
+                "required": False,
+                "connection": "Clamp around ONE cord leg (via AC line splitter) and wire as a second component on GP26 (adc_ac_rms) with a Cycle-Complete Alert.",
+                "purchase_url": "https://www.amazon.com/s?k=SCT-013-030+AC+line+splitter",
+                "vendor": "Amazon",
+            },
+        ],
+        buy_url="https://www.adafruit.com/product/2935",
+        vendor="Adafruit",
+    )
+
+    # 2. Digital Front-Panel Pushbutton Tapper (PC817 Optocoupler Isolated)
+    add_app(
+        "appliance_optocoupler_button_tapper",
+        "Digital Appliance Pushbutton Tapper (PC817 Optocoupler — Hot-Chassis Safe)",
+        "APP-OPTO-BTN",
+        "relay_switch",
+        "Safely press tactile front-panel buttons on digital coffee makers, espresso machines, microwaves, air purifiers, or treadmills from a Pico GPIO using a PC817 optocoupler for 100% galvanic isolation from non-isolated ('hot-chassis') appliance PCBs.",
+        "3.3V Pico LED Drive (Galvanically Isolated Output)",
+        "⚡ HOT-CHASSIS SAFETY: Many cheap appliances float their 5V logic rail directly on AC mains! NEVER connect Pico GND to an appliance control board. Drive PC817 Pin 1 (Anode) via 220 Ω from Pico GP14 and Pin 2 (Cathode) to Pico GND; solder isolated Pins 4 (Collector) & 3 (Emitter) across the appliance's tactile button pads (check DC polarity with multimeter first).",
+        "Pulse GP14 HIGH for 200–500 ms to simulate a finger button press.",
+        "digital_out",
+        [make_pin_req("button", "Optocoupler LED Drive (via 220Ω)", "digital_out", 14, ALL_GPIOS)],
+        [
+            make_guide_row("PC817 Pin 1 (Anode)", "Pico GP14 (Pin 19) via 220 Ω", "gpio", "Drives internal IR LED (~9 mA @ 3.3V) safely within Pico GPIO limits.", pin_role="button"),
+            make_guide_row("PC817 Pin 2 (Cathode)", "Pico GND (Pin 38)", "ground", "Pico-side ground ONLY — do NOT bridge to appliance ground!"),
+            make_guide_row("PC817 Pin 4 (Collector)", "Appliance Tactile Switch (+) Pad", "external", "Isolated output — wire to the more positive pad of the appliance's pushbutton."),
+            make_guide_row("PC817 Pin 3 (Emitter)", "Appliance Tactile Switch (-) Pad", "external", "Isolated output — wire to the lower-voltage pad of the appliance's pushbutton (swap 3/4 if button doesn't trigger)."),
+        ],
+        make_config("state", min_value=0.0, max_value=1.0),
+        [
+            make_inline("inl_opto_ic", "PC817 / LTV-817 Optocoupler (4-Pin DIP, 5kV Isolation)", "other", "PC817", "inline_series", "Provides 5,000 Vrms galvanic isolation between Pico and appliance PCB.", catalog_id="passive_basic_pc817", pin_role="button"),
+            make_inline("inl_opto_r", "220 Ω 1/4W 1% Metal Film Resistor", "resistor", "220 Ω", "inline_series", "Current-limiting resistor in series between Pico GPIO and PC817 Pin 1.", catalog_id="passive_res_220_ohm", pin_role="button"),
+        ],
+    )
+
+    # 3. Washer / Dryer Cycle-Complete Monitor (SCT-013 Current + Vibration)
+    add_app(
+        "appliance_washer_dryer_monitor",
+        "Washing Machine / Dryer Cycle-Complete Monitor (SCT-013 AC Clamp)",
+        "APP-LAUNDRY-MON",
+        "analog_sensor",
+        "Non-invasively monitor any standard washing machine, dryer, or dishwasher power cord with an SCT-013-030 AC clamp (adc_ac_rms) and fire a Cycle-Complete Alert to Discord/ntfy/Email when the load finishes!",
+        "3.3V Bias Divider (Non-Invasive AC Clamp — Zero Mains Contact)",
+        "⚡ MAINS SAFETY: Clamp SCT-013 around ONE insulated conductor ONLY (via an AC line splitter — never clamp an unsplit cord). Wire the 10k/10k 1.65V virtual ground divider + 10 µF cap + 1 kΩ series resistor into Pico GP26 (adc_ac_rms). Add a Cycle-Complete Alert (Active > 2.5A for 60s → Idle < 0.5A).",
+        "Amps_RMS = V_rms × 30.0 (for SCT-013-030 30A/1V clamp).",
+        "adc_ac_rms",
+        [make_pin_req("adc", "AC Current RMS Input (ADC0)", "adc_ac_rms", 26, ADC_GPIOS)],
+        [
+            make_guide_row("3V3 Bias", "Pico 3V3 (Pin 36) via 10 kΩ", "power", "Upper leg of 1.65V virtual ground divider."),
+            make_guide_row("GND Bias", "Pico AGND (Pin 33) via 10 kΩ + 10 µF", "ground", "Lower leg + AC bypass cap for 1.65V mid-rail reference."),
+            make_guide_row("CT Sleeve", "1.65V Virtual Ground Midpoint", "tie", "References the AC sine wave safely around 1.65V."),
+            make_guide_row("CT Tip", "Pico GP26 (Pin 31) via 1 kΩ", "gpio", "AC-biased RMS waveform sampled at 240 pts / 60 Hz.", pin_role="adc"),
+            make_guide_row("Split Core", "ONE Appliance Hot/Neutral Conductor", "external", "Use a plug-in AC line splitter (1× loop) — never strip mains insulation!"),
+        ],
+        make_config("A", scale=30.0, offset=0.0, min_value=0.0, max_value=30.0, poll_interval_ms=2000),
+        [
+            make_inline("inl_laun_b", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "voltage_divider", "Two equal 10 kΩ resistors creating 1.65V mid-rail virtual ground.", catalog_id="passive_res_10k", pin_role="power", quantity=2),
+            make_inline("inl_laun_c", "10 µF 50V Electrolytic Capacitor", "capacitor", "10 µF", "decoupling", "Bypass cap from 1.65V virtual ground node to AGND.", catalog_id="passive_cap_10uf_elec", pin_role="power"),
+            make_inline("inl_laun_p", "1 kΩ 1/4W 1% Metal Film Resistor", "resistor", "1 kΩ", "inline_series", "Series protection resistor into Pico GP26.", catalog_id="passive_res_1k", pin_role="adc"),
+        ],
+    )
+
+    # 4. Non-Invasive Appliance "Ready / Done" Optical LED Sensor Tap
+    add_app(
+        "appliance_optical_led_sensor",
+        "Appliance 'Ready / Done' Indicator LED Optical Sensor (LDR / Photodiode)",
+        "APP-LED-TAP",
+        "analog_sensor",
+        "Tape a photoresistor (LDR) + black electrical tape directly over a coffee maker, dishwasher, oven, or dehydrator's status LED for 100% non-invasive, galvanically isolated 'Done' detection with zero warranty voiding.",
+        "3.3V Voltage Divider (Pico 3V3 Pin 36)",
+        "Wire LDR between Pico 3V3 (Pin 36) and GP26 (ADC0), and a 10 kΩ fixed resistor from GP26 to AGND (Pin 33). Tape the LDR face-down over the appliance's 'Ready' or 'Brew' LED with opaque tape to block ambient room light.",
+        "LED ON raises ADC voltage (e.g., >1.8V); LED OFF drops near 0.1V. Use Threshold or Cycle-Complete Alert.",
+        "adc_generic",
+        [make_pin_req("adc", "Optical LED Divider (ADC0)", "adc", 26, ADC_GPIOS)],
+        [
+            make_guide_row("LDR Lead 1", "Pico 3V3 (Pin 36)", "power", "3.3V divider top rail."),
+            make_guide_row("LDR Lead 2 + 10kΩ", "Pico GP26 (Pin 31)", "gpio", "Divider midpoint — voltage rises sharply when indicator LED illuminates.", pin_role="adc"),
+            make_guide_row("10 kΩ Bottom", "Pico AGND (Pin 33)", "ground", "Analog ground return."),
+            make_guide_row("LDR Face", "Taped Over Appliance Status LED", "external", "Cover with black tape so room lights do not cause false readings."),
+        ],
+        make_config("V", scale=1.0, offset=0.0, min_value=0.0, max_value=3.3, poll_interval_ms=1000),
+        [
+            make_inline("inl_ldr_r", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "voltage_divider", "Lower divider resistor from GP26 to AGND.", catalog_id="passive_res_10k", pin_role="adc"),
+            make_inline("inl_ldr_c", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", "Smooths PWM-dimmed appliance indicator LEDs for steady ADC readings.", catalog_id="passive_cap_100nf", pin_role="adc"),
+        ],
+    )
+
+    # 5. Garage Door Opener (Isolated Dry-Contact Relay + Magnetic Reed Sensor)
+    add_app(
+        "appliance_garage_door_controller",
+        "Garage Door Opener Controller (Dry-Contact Relay + Open/Closed Reed Switch)",
+        "APP-GARAGE-CTRL",
+        "relay_switch",
+        "Control any standard dry-contact garage door opener (non-Security+ 2.0 encrypted wall button) by pulsing an isolated relay across the wall-button terminals while reading door Open/Closed state from a magnetic reed switch.",
+        "5V Relay Supply (Pico VBUS Pin 40) + 3.3V Logic (BJT Isolated)",
+        "Drive a 5V relay module via 2N2222A + 1 kΩ on Pico GP14 and wire the isolated relay COM + NO terminals in parallel with the garage wall pushbutton. Wire a magnetic reed switch between Pico GP16 and GND (internal pull-up: 0 = Closed, 1 = Open).",
+        "Pulse Relay ON (500 ms) to toggle door; GP16 reads 0 (Closed) / 1 (Open).",
+        "digital_out",
+        [
+            make_pin_req("relay", "Wall-Button Relay Trigger", "digital_out", 14, ALL_GPIOS),
+            make_pin_req("door_reed", "Door Closed Reed Switch", "digital_in", 16, ALL_GPIOS, required=False),
+        ],
+        [
+            make_guide_row("Relay DC+", "Pico VBUS 5V (Pin 40)", "power", "5V relay coil supply (+ 100 µF decoupling cap)."),
+            make_guide_row("Relay GND", "Pico GND (Pin 38)", "ground", "Common Pico ground."),
+            make_guide_row("Relay IN", "Pico GP14 (Pin 19) via 2N2222A + 1 kΩ", "gpio", "Safe low-side trigger (zero 5V back-feed to Pico).", pin_role="relay"),
+            make_guide_row("Reed Switch", "Pico GP16 (Pin 21) & GND", "gpio", "Magnetic door contact (internal pull-up enabled).", pin_role="door_reed"),
+            make_guide_row("COM / NO", "Garage Opener Wall-Button Terminals (Red/White)", "external", "Dry-contact isolated closure in parallel with existing push-button (low-voltage 12–24V)."),
+        ],
+        make_config("state", min_value=0.0, max_value=1.0),
+        recipe_5v_relay_module("relay"),
+    )
+
+    # 6. 24VAC Furnace / Boiler / HVAC Thermostat Call Relay (R-W-Y-G)
+    add_app(
+        "appliance_hvac_24vac_thermostat_relay",
+        "24VAC Furnace / Boiler / HVAC Thermostat Relay Interface (R → W/Y/G)",
+        "APP-HVAC-24VAC",
+        "relay_switch",
+        "Safely interface a 24VAC residential furnace, boiler, or HVAC air handler call wire (R→W Heat, R→Y Cool, or R→G Fan) using an opto-isolated relay board controlled by a Pico + closed-loop temperature automation.",
+        "5V Relay Supply (Pico VBUS Pin 40) + Isolated 24VAC Contacts",
+        "⚡ 24VAC ISOLATION: Never connect HVAC 24VAC wires to Pico GPIO! Drive the relay board IN from Pico GP14 via 2N2222A + 1 kΩ. Connect thermostat 'R' (24VAC hot) to relay COM and 'W' (Heat) / 'Y' (Cool) / 'G' (Fan) to relay NO. Pair with a BME280/MCP9808 sensor + Threshold/Hysteresis Automation rule.",
+        "Relay=1 closes R→W/Y/G (24VAC call ON); failsafe holds OFF on disconnect.",
+        "digital_out",
+        [make_pin_req("call", "HVAC 24VAC Relay Trigger", "digital_out", 14, ALL_GPIOS)],
+        [
+            make_guide_row("Relay DC+", "Pico VBUS 5V (Pin 40)", "power", "5V relay coil supply."),
+            make_guide_row("Relay GND", "Pico GND (Pin 38)", "ground", "Pico ground ONLY (isolated from HVAC 24VAC transformer)."),
+            make_guide_row("Relay IN", "Pico GP14 (Pin 19) via 2N2222A + 1 kΩ", "gpio", "Safe 3.3V-to-5V relay driver stage.", pin_role="call"),
+            make_guide_row("COM", "HVAC Thermostat R (24VAC Hot)", "external", "Isolated relay common terminal."),
+            make_guide_row("NO", "HVAC Thermostat W (Heat) / Y (Cool) / G (Fan)", "external", "Closes when Relay=1 to call furnace/AC/fan."),
+        ],
+        make_config("state", min_value=0.0, max_value=1.0),
+        recipe_5v_relay_module("call"),
+    )
+
+    # 7. 24VAC Lawn Sprinkler / Irrigation Solenoid Zone Controller
+    add_app(
+        "appliance_sprinkler_24vac_valve",
+        "24VAC Lawn Sprinkler / Irrigation Solenoid Zone Controller",
+        "APP-SPRINKLER-24V",
+        "relay_switch",
+        "Control standard 24VAC irrigation solenoid valves (Rain Bird, Hunter, Orbit) with Scheduled Daily Timers and optional soil moisture automation.",
+        "5V Relay Supply (Pico VBUS Pin 40) + External 24VAC Irrigation Transformer",
+        "Wire external 24VAC transformer leg 1 to relay COM, relay NO to solenoid valve wire 1, and solenoid wire 2 back to 24VAC common. Trigger relay safely from Pico GP14 via 2N2222A + 1 kΩ and configure a Daily Schedule Timer (e.g. 06:00–06:20).",
+        "Relay=1 energizes 24VAC solenoid (Water ON); failsafe closes valve OFF if disconnected.",
+        "digital_out",
+        [make_pin_req("zone", "Irrigation Zone Relay Trigger", "digital_out", 14, ALL_GPIOS)],
+        [
+            make_guide_row("Relay DC+", "Pico VBUS 5V (Pin 40)", "power", "5V relay coil supply."),
+            make_guide_row("Relay GND", "Pico GND (Pin 38)", "ground", "Pico-side ground."),
+            make_guide_row("Relay IN", "Pico GP14 (Pin 19) via 2N2222A + 1 kΩ", "gpio", "Drives zone relay safely from Pico GPIO.", pin_role="zone"),
+            make_guide_row("COM / NO", "External 24VAC Solenoid Valve Loop", "external", "Switches 24VAC (0.2–0.5A) to Rain Bird / Hunter / Orbit zone valve."),
+        ],
+        make_config("state", min_value=0.0, max_value=1.0),
+        recipe_5v_relay_module("zone"),
+    )
+
+    # 8. Sump Pump Run-Time & High-Water Float Alarm
+    add_app(
+        "appliance_sump_pump_monitor",
+        "Sump Pump High-Water Float & Run-Time Monitor",
+        "APP-SUMP-MON",
+        "digital_input",
+        "Monitor a basement sump pit or condensate tank with a sealed magnetic float switch on Pico GP16 (plus an optional SCT-013 AC clamp on GP26) to fire instant Critical Alerts if water rises too high or the pump fails to kick on.",
+        "3.3V Logic (Pico Internal Pull-Up — Zero Mains Contact)",
+        "Connect the two sealed float-switch leads directly between Pico GP16 (Pin 21) and GND (Pin 38). Mount float switch 2–3 inches above normal pump-kick-on height. Add a Critical Alert rule when GP16 changes state!",
+        "0 = Float Closed (Alarm/Normal depending on float orientation); 1 = Float Open.",
+        "digital_in",
+        [make_pin_req("float", "High-Water Float Switch", "digital_in", 16, ALL_GPIOS)],
+        [
+            make_guide_row("Float Wire 1", "Pico GP16 (Pin 21)", "gpio", "Digital input with internal 3.3V pull-up enabled.", pin_role="float"),
+            make_guide_row("Float Wire 2", "Pico GND (Pin 38)", "ground", "Common ground return."),
+            make_guide_row("Optional SCT-013", "Companion Component on GP26 (adc_ac_rms)", "optional", "Add an SCT-013 clamp on ONE pump cord wire to log pump cycles and alert if pump runs nonstop."),
+        ],
+        make_config("state", min_value=0.0, max_value=1.0),
+        [make_inline("inl_flt_cap", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", "Optional hardware debounce capacitor across GP16 and GND for long wire runs.", catalog_id="passive_cap_100nf", pin_role="float")],
+    )
+
+    # 9. Slow Cooker / Crock-Pot Smart Timer & Vessel Temp Probe
+    add_app(
+        "appliance_crockpot_smart_timer",
+        "Slow Cooker / Crock-Pot Smart Timer & Auto-Shutoff (IoT Relay)",
+        "APP-CROCKPOT",
+        "relay_switch",
+        "Turn any classic analog-dial slow cooker (Low / High knob) into a scheduled smart cooker using a UL-listed IoT Power Relay on a Daily Timer, optionally paired with a waterproof DS18B20 probe for closed-loop sous-vide / keep-warm control.",
+        "3.3V Logic Control + Enclosed 120VAC IoT Power Relay",
+        "⚡ MAINS SAFETY: Plug slow cooker into the Normally-OFF outlet of a UL-listed IoT Power Relay and set dial to LOW/HIGH. Connect IoT Relay (+) to Pico GP14 and (-) to GND. Configure a Daily Schedule Timer (or DS18B20 Threshold rule) and edge watchdog failsafe = OFF.",
+        "Relay=1 energizes cooker; failsafe=0 prevents overcooking if hub disconnects.",
+        "digital_out",
+        [make_pin_req("relay", "IoT Power Relay Control (+)", "digital_out", 14, ALL_GPIOS)],
+        [
+            make_guide_row("Relay CTRL (+)", "Pico GP14 (Pin 19)", "gpio", "Direct 3.3V logic input to enclosed IoT Power Relay.", pin_role="relay"),
+            make_guide_row("Relay CTRL (-)", "Pico GND (Pin 38)", "ground", "Isolated control return."),
+            make_guide_row("Normally-OFF Outlet", "Slow Cooker 120VAC Plug", "external", "UL-listed 12A enclosed switching — zero exposed mains wiring."),
+        ],
+        make_config("state", min_value=0.0, max_value=1.0),
+        [],
+        companions=[
+            {
+                "name": "Digital Loggers IoT Power Relay (UL-Listed Enclosed 120VAC)",
+                "role": "Safe Enclosed AC Switching",
+                "required": True,
+                "connection": "Connect (+) to Pico GP14, (-) to GND; plug slow cooker into Normally-OFF outlet.",
+                "purchase_url": "https://www.adafruit.com/product/2935",
+                "vendor": "Adafruit",
+            }
+        ],
+        buy_url="https://www.adafruit.com/product/2935",
+        vendor="Adafruit",
+    )
+
+    # 10. Space Heater Safety Thermostat Controller
+    add_app(
+        "appliance_space_heater_thermostat",
+        "Space Heater / Greenhouse Heater Safety Thermostat (15A UL IoT Relay)",
+        "APP-HEATER-CTRL",
+        "relay_switch",
+        "Control a mechanical-switch space heater or greenhouse heater safely with room temperature hysteresis, hardware watchdog OFF failsafe, and overheat alerts. Always verify heater amperage stays under the relay's continuous UL rating (≤12A / 1440W continuous).",
+        "3.3V Logic Control + Enclosed 120VAC IoT Power Relay (≤12A Continuous)",
+        "⚡ HIGH-CURRENT SAFETY: NEVER use a cheap blue 10A bare relay board on a 1500W space heater! Use a UL-listed enclosed IoT Power Relay (≤12A continuous) or heavy-duty 25A heatsinked SSR, keep the heater's built-in tip-over & thermal fuse intact, and set MCUHive Edge Failsafe to Fixed Setpoint = 0 (OFF)!",
+        "Pair with BME280/MCP9808 + Threshold Automation (Heat ON < 66°F, Hysteresis 2°F).",
+        "digital_out",
+        [make_pin_req("relay", "Heater Relay Control (+)", "digital_out", 14, ALL_GPIOS)],
+        [
+            make_guide_row("Relay CTRL (+)", "Pico GP14 (Pin 19)", "gpio", "Drives enclosed UL-listed IoT Power Relay control input.", pin_role="relay"),
+            make_guide_row("Relay CTRL (-)", "Pico GND (Pin 38)", "ground", "Isolated control return."),
+            make_guide_row("Normally-OFF Outlet", "Mechanical-Switch Heater (≤12A / 1440W)", "external", "Verify heater wattage is within continuous relay rating and keep heater's internal thermostat/tip-over active."),
+        ],
+        make_config("state", min_value=0.0, max_value=1.0),
+        [],
+        buy_url="https://www.adafruit.com/product/2935",
+        vendor="Adafruit",
+    )
+
+    # 11. Electric Kettle Boil-Done Monitor & Morning Auto-Boil
+    add_app(
+        "appliance_kettle_boil_monitor",
+        "Electric Kettle Auto-Boil Timer & Boil-Done Monitor",
+        "APP-KETTLE-MON",
+        "relay_switch",
+        "Pre-boil a mechanical-latch electric kettle on a morning Daily Timer via a UL-listed IoT Power Relay, and pair with an SCT-013 current clamp + Cycle-Complete Alert to ping you the instant its internal bimetallic switch clicks off at 100°C!",
+        "3.3V Logic Control + Enclosed 120VAC IoT Power Relay",
+        "⚡ MAINS SAFETY: Plug kettle into the Normally-OFF outlet of a UL-listed IoT Power Relay (keep continuous draw ≤12A). Wire (+) to Pico GP14 and (-) to GND. Add an SCT-013 clamp on GP26 + Cycle-Complete Alert (Active > 6A → Idle < 1A) for instant 'Water Boiled!' notifications.",
+        "Daily Timer starts kettle; kettle's own boil-off thermostat cuts current -> Cycle-Complete Alert fires.",
+        "digital_out",
+        [make_pin_req("relay", "Kettle IoT Relay Control (+)", "digital_out", 14, ALL_GPIOS)],
+        [
+            make_guide_row("Relay CTRL (+)", "Pico GP14 (Pin 19)", "gpio", "Direct 3.3V logic trigger to enclosed IoT Power Relay.", pin_role="relay"),
+            make_guide_row("Relay CTRL (-)", "Pico GND (Pin 38)", "ground", "Isolated control return."),
+            make_guide_row("Normally-OFF Outlet", "Electric Kettle Base (≤12A)", "external", "Kettle's own internal boil-dry & steam shutoff stays 100% intact for safety."),
+        ],
+        make_config("state", min_value=0.0, max_value=1.0),
+        [],
+        buy_url="https://www.adafruit.com/product/2935",
+        vendor="Adafruit",
+    )
+
+    # 12. Humidifier / Dehumidifier Smart Humidistat
+    add_app(
+        "appliance_humidifier_humidistat",
+        "Humidifier / Dehumidifier Smart Humidistat (IoT Relay + SHT40/BME280)",
+        "APP-HUMIDISTAT",
+        "relay_switch",
+        "Automate any mechanical-switch humidifier, dehumidifier, or grow-tent fogger using an enclosed UL-listed IoT Power Relay driven by an SHT40/BME280/AHT20 humidity sensor with hysteresis anti-short-cycling.",
+        "3.3V Logic Control + Enclosed 120VAC IoT Power Relay",
+        "Plug the mechanical-switch humidifier/dehumidifier into the Normally-OFF outlet of a UL-listed IoT Power Relay. Wire (+) to Pico GP14 and (-) to GND. For compressor dehumidifiers, set Automation Cooldown ≥ 300s (5 min) to protect the compressor!",
+        "Threshold Automation on %RH with 3–5% hysteresis & 300s compressor cooldown.",
+        "digital_out",
+        [make_pin_req("relay", "Humidifier IoT Relay Control (+)", "digital_out", 14, ALL_GPIOS)],
+        [
+            make_guide_row("Relay CTRL (+)", "Pico GP14 (Pin 19)", "gpio", "Direct 3.3V logic trigger to enclosed IoT Power Relay.", pin_role="relay"),
+            make_guide_row("Relay CTRL (-)", "Pico GND (Pin 38)", "ground", "Isolated control return."),
+            make_guide_row("Normally-OFF Outlet", "Humidifier / Dehumidifier Plug (120VAC)", "external", "Use ≥300s cooldown on compressor dehumidifiers to avoid short-cycling."),
+        ],
+        make_config("state", min_value=0.0, max_value=1.0),
+        [],
+        buy_url="https://www.adafruit.com/product/2935",
+        vendor="Adafruit",
+    )
+
+    return items
+
+
+# ============================================================================
+# 12. BLAKADDER CONSUMER CONTROL-BOARD TEMPLATES (templates.blakadder.com)
+# ============================================================================
+def _load_blakadder_gpio_labels() -> dict[int, str]:
+    """Parses Blakadder's esp8266.yaml and esp32.yaml Tasmota GPIO component code tables."""
+    labels: dict[int, str] = {}
+    for fname in ("esp8266.yaml", "esp32.yaml"):
+        url = f"https://raw.githubusercontent.com/blakadder/templates/master/_data/{fname}"
+        try:
+            p = fetch_cached(f"blakadder_{fname}", url)
+            cur_id: int | None = None
+            for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                m_c = re.match(r"^\s*-\s*component:\s*(\d+)", line)
+                if m_c:
+                    cur_id = int(m_c.group(1))
+                    continue
+                m_l = re.match(r"^\s*label:\s*(.+?)\s*$", line)
+                if m_l and cur_id is not None:
+                    lbl = m_l.group(1).strip().strip("'\"")
+                    if cur_id not in labels or lbl != "None":
+                        labels[cur_id] = lbl
+                    cur_id = None
+        except Exception as exc:
+            print(f"      [warn] blakadder {fname}: {exc}")
+    return labels
+
+
+BLAKADDER_SKIP_CATEGORIES = {"bulb", "light", "unsupported"}
+BLAKADDER_SKIP_TYPES = {
+    "rgbcct", "rgbw", "rgb", "cct", "dimmable", "downlight", "ceiling light", "light",
+    "bulb", "led strip", "development board", "module", "display", "ir controller",
+}
+ESP8266_GPIO_SLOTS = [0, 1, 2, 3, 4, 5, 9, 10, 12, 13, 14, 15, 16, 17]
+
+
+def build_blakadder_appliance_catalog(
+    seen_global_titles: set[str],
+    existing_pns: set[str],
+) -> list[dict[str, Any]]:
+    """
+    Harvests consumer appliance & smart control-board PCB pinouts from Blakadder's
+    open templates.json database (filtering out lightbulbs & dev boards, decoding
+    real internal Relay / Button / LED / HLW8012 / BL0937 / TuyaMCU GPIO maps).
+    """
+    gpio_map = _load_blakadder_gpio_labels()
+    try:
+        path = fetch_cached("blakadder_templates.json", "https://templates.blakadder.com/templates.json")
+        raw = path.read_text(encoding="utf-8", errors="ignore")
+        fixed = re.sub(
+            r'("template"\s*:\s*)([^{\["\n][^\n]*?)(,\s*\n)',
+            lambda m: m.group(1) + json.dumps(m.group(2).strip()) + m.group(3),
+            raw,
+        )
+        fixed = re.sub(r",\s*([\]}])", r"\1", fixed)
+        tmpls = json.loads(fixed).get("templates") or []
+    except Exception as exc:
+        print(f"      [warn] blakadder templates.json skipped: {exc}")
+        return []
+
+    results: list[dict[str, Any]] = []
+    for entry in tmpls:
+        if not isinstance(entry, dict):
+            continue
+        cat_raw = str(entry.get("category") or "").strip().lower()
+        type_raw = str(entry.get("type") or "").strip()
+        type_l = type_raw.lower()
+        name = re.sub(r"\s+", " ", str(entry.get("name") or "").strip())
+        model = str(entry.get("model") or "").strip()
+        if not name or cat_raw in BLAKADDER_SKIP_CATEGORIES or type_l in BLAKADDER_SKIP_TYPES:
+            continue
+        tmpl_obj = entry.get("template")
+        if isinstance(tmpl_obj, str) and tmpl_obj.strip().startswith("{"):
+            try:
+                tmpl_obj = json.loads(tmpl_obj)
+            except Exception:
+                continue
+        if not isinstance(tmpl_obj, dict) or not isinstance(tmpl_obj.get("GPIO"), list):
+            continue
+
+        gpio_codes = tmpl_obj["GPIO"]
+        is_esp8266 = len(gpio_codes) <= 14
+        decoded_pins: list[tuple[str, str]] = []
+        for idx, code in enumerate(gpio_codes):
+            try:
+                c_int = int(code)
+            except Exception:
+                continue
+            if c_int in (0, 1, 255):
+                continue
+            lbl = gpio_map.get(c_int) or gpio_map.get(c_int & 0xFFE0) or f"Func_{c_int}"
+            if lbl in ("None", "User"):
+                continue
+            pin_lbl = f"Board GPIO{ESP8266_GPIO_SLOTS[idx]}" if (is_esp8266 and idx < len(ESP8266_GPIO_SLOTS)) else f"Board GPIO{idx}"
+            decoded_pins.append((pin_lbl, lbl))
+
+        if not decoded_pins:
+            continue
+
+        display_name = f"{name} ({type_raw})" if type_raw and type_raw.lower() not in name.lower() else name
+        norm_title = re.sub(r"[^a-z0-9]", "", display_name.lower())
+        if norm_title in seen_global_titles:
+            continue
+        seen_global_titles.add(norm_title)
+        pn = model if (model and model.lower() != "none") else slugify(name).upper()[:24]
+        norm_pn = re.sub(r"[^A-Z0-9]", "", pn.upper())
+        if len(norm_pn) >= 5:
+            existing_pns.add(norm_pn)
+
+        # Classify control-board functions from decoded GPIO table
+        fn_blob = " ".join(fn.lower() for _, fn in decoded_pins)
+        has_relay = "relay" in fn_blob
+        has_pwm = "pwm" in fn_blob
+        has_pwr_mon = any(k in fn_blob for k in ("hlw", "bl09", "cse77", "ade79", "cf1", "cf ", "sel"))
+        has_tuya_mcu = "tuya" in fn_blob
+        has_button = "button" in fn_blob or "switch" in fn_blob
+
+        pin_reqs: list[dict[str, Any]] = []
+        pin_guide: list[dict[str, Any]] = [
+            make_guide_row(
+                "⚡ AC Mains (L/N)",
+                "Isolated AC Input / Load ONLY",
+                "external",
+                "DANGER: Disconnect AC mains before opening! Many consumer smart PCBs have non-isolated 3.3V rails — NEVER connect a USB-powered Pico while plugged into mains without an optocoupler or isolated DC supply.",
+            ),
+            make_guide_row("PCB 3V3", "Pico 3V3 (Pin 36) [Bench/Isolated Only]", "power", "3.3V logic rail on the consumer control board (verify galvanic isolation before attaching)."),
+            make_guide_row("PCB GND", "Pico GND (Pin 38) [Bench/Isolated Only]", "ground", "Logic ground reference (only share GND when board is fully isolated from AC mains!)."),
+        ]
+
+        next_out_gpios = [14, 15, 12, 13]
+        out_i = 0
+        next_in_gpios = [16, 17, 18, 19]
+        in_i = 0
+
+        for b_pin, fn in decoded_pins[:10]:
+            fn_l = fn.lower()
+            if "relay" in fn_l and out_i < len(next_out_gpios):
+                g = next_out_gpios[out_i]
+                role = f"relay{out_i + 1}" if out_i > 0 else "relay"
+                out_i += 1
+                pin_reqs.append(make_pin_req(role, f"{fn} ({b_pin})", "digital_out", g, ALL_GPIOS))
+                pin_guide.append(make_guide_row(f"{b_pin} ({fn})", f"Pico GP{g} (or PC817 Opto)", "gpio", f"Control-board relay driver line '{fn}' on original {b_pin}.", pin_role=role))
+            elif "pwm" in fn_l and out_i < len(next_out_gpios):
+                g = next_out_gpios[out_i]
+                role = f"pwm{out_i + 1}" if out_i > 0 else "pwm"
+                out_i += 1
+                pin_reqs.append(make_pin_req(role, f"{fn} ({b_pin})", "pwm", g, ALL_GPIOS))
+                pin_guide.append(make_guide_row(f"{b_pin} ({fn})", f"Pico GP{g}", "gpio", f"Control-board PWM output '{fn}' on original {b_pin}.", pin_role=role))
+            elif ("button" in fn_l or "switch" in fn_l) and in_i < len(next_in_gpios):
+                g = next_in_gpios[in_i]
+                role = f"button{in_i + 1}" if in_i > 0 else "button"
+                in_i += 1
+                pin_reqs.append(make_pin_req(role, f"{fn} ({b_pin})", "digital_in", g, ALL_GPIOS, required=False))
+                pin_guide.append(make_guide_row(f"{b_pin} ({fn})", f"Pico GP{g} (or PC817 Tap)", "gpio", f"Control-board tactile button / sensor input '{fn}' on original {b_pin}.", pin_role=role))
+            elif any(k in fn_l for k in ("hlw", "bl09", "cse77", "cf")):
+                pin_guide.append(make_guide_row(f"{b_pin} ({fn})", "Onboard Power Meter IC", "optional", f"Onboard energy-monitoring signal '{fn}' (often referenced to AC live — keep isolated!)."))
+            elif "tuya" in fn_l:
+                pin_guide.append(make_guide_row(f"{b_pin} ({fn})", "Secondary Appliance MCU (UART)", "optional", f"TuyaMCU serial control bridge '{fn}' (9600 baud UART to appliance front-panel MCU)."))
+            else:
+                pin_guide.append(make_guide_row(f"{b_pin} ({fn})", "Optional Control-Board Pin", "optional", f"Original board signal '{fn}' on {b_pin}."))
+
+        if not pin_reqs:
+            pin_reqs = [make_pin_req("signal", "Isolated Control Signal", "digital_out", 14, ALL_GPIOS)]
+            pin_guide.append(make_guide_row("CTRL", "Pico GP14 (Pin 19) via PC817", "gpio", "Isolated control trigger for this appliance control board.", pin_role="signal"))
+
+        kind = "pwm_output" if (has_pwm and not has_relay) else ("relay_switch" if has_relay else "digital_input")
+        if any(k in display_name.lower() for k in ("fan", "ceiling", "pedestal", "tower")):
+            kind = "fan_controller" if has_pwm else "relay_switch"
+
+        standards = [str(s) for s in (entry.get("standard") or []) if s]
+        std_txt = f" [{', '.join(standards[:3])}]" if standards else ""
+        fn_summary = ", ".join(f"{bp}={fn}" for bp, fn in decoded_pins[:6])
+        link = str(entry.get("link") or "").strip()
+        doc_url = f"https://templates.blakadder.com{link}" if link.startswith("/") else None
+        img = str(entry.get("image") or "").strip()
+        img_url = f"https://templates.blakadder.com{img}" if img.startswith("/") else (img if img.startswith("http") else None)
+        prod_url = str(entry.get("product") or "").strip() or doc_url
+
+        features = []
+        if has_relay:
+            features.append("Relay")
+        if has_pwr_mon:
+            features.append("Power Monitoring")
+        if has_tuya_mcu:
+            features.append("TuyaMCU Serial")
+        if has_button:
+            features.append("Local Button")
+
+        desc = f"Consumer {type_raw or 'appliance'} control board{std_txt} ({', '.join(features) or 'GPIO Control'}). Decoded PCB map: {fn_summary}."
+        wiring = (
+            f"⚡ MAINS ISOLATION WARNING: Unplug AC before probing! Original PCB map: {fn_summary}. "
+            f"Use PC817 optocouplers or isolated 3.3V supply when bridging to Pico GPIOs."
+        )
+
+        results.append({
+            "id": f"blk_{slugify(link.strip('/').replace('.html', '') or name)}",
+            "name": display_name[:96],
+            "manufacturer": name.split()[0][:32] if name else "Consumer OEM",
+            "part_number": pn[:48],
+            "category": "Home Appliances & Retrofits",
+            "kind": kind,
+            "description": desc[:340],
+            "supply_voltage": "3.3V Internal Logic (⚡ AC Mains Powered PCB — Isolate!)",
+            "wiring_notes": wiring,
+            "formula_description": f"Decoded Consumer Control Board · {' + '.join(features) or 'Digital I/O'}",
+            "driver_hint": "tuyamcu_uart" if (has_tuya_mcu and not has_relay) else ("pwm_generic" if kind == "pwm_output" else "digital_out"),
+            "purchase_url": prod_url,
+            "vendor": "Blakadder",
+            "datasheet_url": doc_url,
+            "image_url": img_url,
+            "i2c_addresses": [],
+            "source": "Blakadder",
+            "verification": "schematic",
+            "form_factor": "appliance",
+            "electrical_value": None,
+            "is_inline_part": False,
+            "pin_requirements": pin_reqs,
+            "pin_guide": pin_guide,
+            "companion_hardware": [],
+            "default_inline_components": [],
+            "default_config": make_config("%" if kind in ("pwm_output", "fan_controller") else "state", min_value=0.0, max_value=100.0 if kind in ("pwm_output", "fan_controller") else 1.0),
+            "secondary_unit": None,
+            "custom": False,
+        })
+
+    return results
+
+
+# ============================================================================
+# 13. OPENBEKEN CONSUMER PCB & TEARDOWN DATABASE (OpenBekenIOT/webapp)
+# ============================================================================
+def build_openbeken_appliance_catalog(
+    seen_global_titles: set[str],
+    existing_pns: set[str],
+) -> list[dict[str, Any]]:
+    """
+    Harvests consumer appliance PCBs & Elektroda teardowns from OpenBekenIOT/webapp
+    devices.json (water heaters, smart valves, fan controllers, relay PCBs, garage
+    doors, heaters, pumps, feeders, plugs & switches — filtering out plain bulbs).
+    """
+    try:
+        path = fetch_cached(
+            "openbeken_devices.json",
+            "https://raw.githubusercontent.com/OpenBekenIOT/webapp/gh-pages/devices.json",
+        )
+        raw = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+        devs = raw.get("devices", raw) if isinstance(raw, dict) else raw
+    except Exception as exc:
+        print(f"      [warn] openbeken devices.json skipped: {exc}")
+        return []
+
+    results: list[dict[str, Any]] = []
+    for idx, d in enumerate(devs):
+        if not isinstance(d, dict):
+            continue
+        name = re.sub(r"\s+", " ", str(d.get("name") or "").strip())
+        if not name or len(name) < 4:
+            continue
+        kws = [str(k).lower() for k in (d.get("keywords") or [])]
+        low = f"{name} {' '.join(kws)}".lower()
+        # Skip plain light bulbs / LED strips to focus on appliances & control boards
+        if any(b in low for b in ("bulb", "e27", "e26", "gu10", "e14", "b22", "downlight", "rgbw", "rgbcw", "cct light", "led strip", "string light", "fairy light", "ceiling lamp", "desk lamp")):
+            if not any(keep in low for keep in ("fan", "relay", "switch", "plug", "valve", "heater", "garage", "boiler")):
+                continue
+
+        pins_obj = d.get("pins") or {}
+        if not isinstance(pins_obj, dict) or not pins_obj:
+            continue
+
+        norm_title = re.sub(r"[^a-z0-9]", "", name.lower())
+        if norm_title in seen_global_titles:
+            continue
+        seen_global_titles.add(norm_title)
+
+        vendor = str(d.get("vendor") or "OEM").strip() or "OEM"
+        model = str(d.get("model") or "").strip()
+        chip = str(d.get("chip") or "").strip()
+        board = str(d.get("board") or "").strip()
+        pn = model if model else (board or f"OBK-{idx}")
+        norm_pn = re.sub(r"[^A-Z0-9]", "", pn.upper())
+        if len(norm_pn) >= 5:
+            existing_pns.add(norm_pn)
+
+        pin_reqs: list[dict[str, Any]] = []
+        pin_guide: list[dict[str, Any]] = [
+            make_guide_row(
+                "⚡ AC Mains / Load",
+                "Isolated Mains Input / Appliance Load",
+                "external",
+                "DANGER: Unplug AC before servicing! Verify whether the PCB's 3.3V regulator is isolated before connecting a Pico; use PC817 optocouplers for non-isolated boards.",
+            ),
+            make_guide_row("PCB 3V3 / GND", "Pico 3V3 (Pin 36) / GND (Pin 38) [Isolated Only]", "power", f"Internal 3.3V logic rail ({board or chip or 'Control Module'})."),
+        ]
+
+        out_gpios = [14, 15, 12, 13]
+        out_i = 0
+        in_gpios = [16, 17, 18, 19]
+        in_i = 0
+        decoded_summary: list[str] = []
+        has_relay = False
+        has_pwm = False
+        has_pwr = False
+
+        for p_num, p_role_raw in list(pins_obj.items())[:10]:
+            p_role = str(p_role_raw).split(";")[0].strip()
+            pr_l = p_role.lower()
+            decoded_summary.append(f"P{p_num}={p_role}")
+            if pr_l.startswith("rel") and out_i < len(out_gpios):
+                has_relay = True
+                g = out_gpios[out_i]
+                role = f"relay{out_i + 1}" if out_i > 0 else "relay"
+                out_i += 1
+                pin_reqs.append(make_pin_req(role, f"{p_role} (P{p_num})", "digital_out", g, ALL_GPIOS))
+                pin_guide.append(make_guide_row(f"P{p_num} ({p_role})", f"Pico GP{g} (or PC817)", "gpio", f"Control-board relay output '{p_role}' on pad P{p_num}.", pin_role=role))
+            elif pr_l.startswith("pwm") and out_i < len(out_gpios):
+                has_pwm = True
+                g = out_gpios[out_i]
+                role = f"pwm{out_i + 1}" if out_i > 0 else "pwm"
+                out_i += 1
+                pin_reqs.append(make_pin_req(role, f"{p_role} (P{p_num})", "pwm", g, ALL_GPIOS))
+                pin_guide.append(make_guide_row(f"P{p_num} ({p_role})", f"Pico GP{g}", "gpio", f"Control-board PWM channel '{p_role}' on pad P{p_num}.", pin_role=role))
+            elif (pr_l.startswith("btn") or "input" in pr_l or "tgl" in pr_l) and in_i < len(in_gpios):
+                g = in_gpios[in_i]
+                role = f"input{in_i + 1}" if in_i > 0 else "button"
+                in_i += 1
+                pin_reqs.append(make_pin_req(role, f"{p_role} (P{p_num})", "digital_in", g, ALL_GPIOS, required=False))
+                pin_guide.append(make_guide_row(f"P{p_num} ({p_role})", f"Pico GP{g} (or PC817)", "gpio", f"Control-board button/sensor input '{p_role}' on pad P{p_num}.", pin_role=role))
+            elif any(k in pr_l for k in ("bl09", "hlw", "cse", "cf")):
+                has_pwr = True
+                pin_guide.append(make_guide_row(f"P{p_num} ({p_role})", "Onboard Energy Metering IC", "optional", f"Onboard AC power-monitor signal '{p_role}' (keep isolated!)."))
+            else:
+                pin_guide.append(make_guide_row(f"P{p_num} ({p_role})", "Optional Control-Board Pad", "optional", f"Board pad P{p_num} function '{p_role}'."))
+
+        if not pin_reqs:
+            pin_reqs = [make_pin_req("signal", "Isolated Control Signal", "digital_out", 14, ALL_GPIOS)]
+            pin_guide.append(make_guide_row("CTRL", "Pico GP14 (Pin 19) via PC817", "gpio", "Isolated control trigger for this PCB.", pin_role="signal"))
+
+        kind = "pwm_output" if (has_pwm and not has_relay) else ("relay_switch" if has_relay else "digital_input")
+        wiki_url = str(d.get("wiki") or "").strip() or None
+        img_url = str(d.get("image") or "").strip()
+        if img_url and not img_url.startswith("http"):
+            img_url = f"https://openbekeniot.github.io/webapp/{img_url.lstrip('/')}"
+        pin_txt = ", ".join(decoded_summary[:6])
+        hw_tag = " / ".join(x for x in (chip, board) if x)
+
+        results.append({
+            "id": f"obk_{idx}_{slugify(name)[:40]}",
+            "name": name[:96],
+            "manufacturer": vendor[:40],
+            "part_number": pn[:48],
+            "category": "Home Appliances & Retrofits",
+            "kind": kind,
+            "description": f"Consumer control board teardown ({vendor}{f' · {hw_tag}' if hw_tag else ''}{' · Power Monitor' if has_pwr else ''}). Decoded pads: {pin_txt}."[:340],
+            "supply_voltage": "3.3V Internal Logic (⚡ AC Mains Powered PCB — Isolate!)",
+            "wiring_notes": f"⚡ MAINS ISOLATION WARNING: Unplug AC before probing! Original PCB pads ({hw_tag or 'MCU'}): {pin_txt}. Use PC817 optocouplers or isolated supply when bridging to Pico.",
+            "formula_description": f"OpenBeken Teardown PCB ({hw_tag or 'Consumer MCU'})",
+            "driver_hint": "pwm_generic" if kind == "pwm_output" else "digital_out",
+            "purchase_url": wiki_url,
+            "vendor": "OpenBeken",
+            "datasheet_url": wiki_url,
+            "image_url": img_url or None,
+            "i2c_addresses": [],
+            "source": "OpenBeken",
+            "verification": "schematic",
+            "form_factor": "appliance",
+            "electrical_value": None,
+            "is_inline_part": False,
+            "pin_requirements": pin_reqs,
+            "pin_guide": pin_guide,
+            "companion_hardware": [],
+            "default_inline_components": [],
+            "default_config": make_config("%" if kind == "pwm_output" else "state", min_value=0.0, max_value=100.0 if kind == "pwm_output" else 1.0),
+            "secondary_unit": None,
+            "custom": False,
+        })
+
+    return results
+
+
 def main() -> None:
     print("==> Building MCUHive Multi-Source Hardware Catalog...")
     addr_map, pid_addr_map = load_i2c_address_map()
     print(f"    Loaded I2C address map for {len(addr_map)} chips and {len(pid_addr_map)} Adafruit PIDs.")
 
     basics = build_basic_passive_catalog()
-    print(f"    [1/11] Curated Basic & Passive Electronics: {len(basics)} parts")
+    print(f"    [1/14] Curated Basic & Passive Electronics: {len(basics)} parts")
 
     commodity = build_commodity_modules_catalog()
-    print(f"    [2/11] Curated Commodity Maker Modules:     {len(commodity)} parts")
+    print(f"    [2/14] Curated Commodity Maker Modules:     {len(commodity)} parts")
+
+    appliances = build_appliance_blueprints_catalog()
+    print(f"    [3/14] Curated Home Appliance Blueprints:   {len(appliances)} parts")
 
     adafruit = build_adafruit_catalog(addr_map, pid_addr_map)
-    print(f"    [3/11] Adafruit Public Product API:         {len(adafruit)} parts")
+    print(f"    [4/14] Adafruit Public Product API:         {len(adafruit)} parts")
 
     kicad = build_kicad_catalog(addr_map)
-    print(f"    [4/11] Official KiCad Symbol Libraries:     {len(kicad)} parts")
+    print(f"    [5/14] Official KiCad Symbol Libraries:     {len(kicad)} parts")
 
     existing_pns = {
         re.sub(r"[^A-Z0-9]", "", str(item["part_number"]).upper())
-        for item in (basics + commodity + adafruit + kicad)
+        for item in (basics + commodity + appliances + adafruit + kicad)
     }
     seen_titles = {
         re.sub(r"[^a-z0-9]", "", str(item["name"]).lower())
-        for item in (basics + commodity + adafruit + kicad)
+        for item in (basics + commodity + appliances + adafruit + kicad)
     }
 
     sparkfun = build_sparkfun_catalog(addr_map, existing_pns)
-    print(f"    [5/11] SparkFun KiCad Libraries:            {len(sparkfun)} parts")
+    print(f"    [6/14] SparkFun KiCad Libraries:            {len(sparkfun)} parts")
     existing_pns.update(re.sub(r"[^A-Z0-9]", "", str(item["part_number"]).upper()) for item in sparkfun)
 
     fritzing = build_fritzing_catalog(addr_map, existing_pns)
-    print(f"    [6/11] Fritzing + Vendor Libraries Total:   {len(fritzing)} parts")
+    print(f"    [7/14] Fritzing + Vendor Libraries Total:   {len(fritzing)} parts")
     seen_titles.update(re.sub(r"[^a-z0-9]", "", str(item["name"]).lower()) for item in fritzing)
 
     esphome = build_esphome_catalog(addr_map, existing_pns)
-    print(f"    [7/11] ESPHome Hardware Components:         {len(esphome)} parts")
+    print(f"    [8/14] ESPHome Hardware Components:         {len(esphome)} parts")
 
     radioshack = build_radioshack_catalog(addr_map, existing_pns)
-    print(f"    [8/11] RadioShackCorp Legacy GitHub Org:    {len(radioshack)} parts")
+    print(f"    [9/14] RadioShackCorp Legacy GitHub Org:    {len(radioshack)} parts")
 
     pimoroni = build_shopify_vendor_catalog(
         "Pimoroni", "https://shop.pimoroni.com", "pimoroni", "pim",
         addr_map, existing_pns, seen_titles, max_pages=10,
     )
-    print(f"    [9/11] Pimoroni Public JSON Catalog:        {len(pimoroni)} parts")
+    print(f"    [10/14] Pimoroni Public JSON Catalog:       {len(pimoroni)} parts")
 
     m5stack = build_shopify_vendor_catalog(
         "M5Stack", "https://shop.m5stack.com", "m5stack", "m5",
         addr_map, existing_pns, seen_titles, max_pages=5,
     )
-    print(f"    [10/11] M5Stack Public JSON Catalog:        {len(m5stack)} parts")
+    print(f"    [11/14] M5Stack Public JSON Catalog:        {len(m5stack)} parts")
 
     pihut = build_shopify_vendor_catalog(
         "The Pi Hut", "https://thepihut.com", "thepihut", "pihut",
         addr_map, existing_pns, seen_titles, max_pages=12,
     )
-    print(f"    [11/11] The Pi Hut Public JSON Catalog:     {len(pihut)} parts")
+    print(f"    [12/14] The Pi Hut Public JSON Catalog:     {len(pihut)} parts")
+
+    blakadder = build_blakadder_appliance_catalog(seen_titles, existing_pns)
+    print(f"    [13/14] Blakadder Consumer Control Boards:  {len(blakadder)} parts")
+
+    openbeken = build_openbeken_appliance_catalog(seen_titles, existing_pns)
+    print(f"    [14/14] OpenBeken Consumer PCB Teardowns:   {len(openbeken)} parts")
 
     # Merge, prune storefront noise, cross-enrich chips, classify trust tiers, and enforce unique IDs
     all_items: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     pin_guided_cnt = 0
     pruned_cnt = 0
-    for item in (basics + commodity + adafruit + kicad + sparkfun + fritzing + esphome + radioshack + pimoroni + m5stack + pihut):
+    for item in (basics + commodity + appliances + adafruit + kicad + sparkfun + fritzing + esphome + radioshack + pimoroni + m5stack + pihut + blakadder + openbeken):
         cid = item["id"]
         if cid in seen_ids:
             continue

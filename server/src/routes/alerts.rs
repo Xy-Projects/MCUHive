@@ -183,6 +183,8 @@ pub async fn create_alert_rule(
             device_id: req.device_id.filter(|s| !s.trim().is_empty()),
             component_id: req.component_id.filter(|s| !s.trim().is_empty()),
             threshold: req.threshold,
+            active_threshold: req.active_threshold,
+            min_active_s: req.min_active_s,
             severity: req.severity,
             cooldown_s: req.cooldown_s,
             last_fired_at: None,

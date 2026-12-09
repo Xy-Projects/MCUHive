@@ -53,10 +53,12 @@ export const AlertsAuditView: React.FC<AlertsAuditViewProps> = ({
 
   // New Alert Rule state
   const [ruleName, setRuleName] = useState('');
-  const [condType, setCondType] = useState<'sensor_high' | 'sensor_low' | 'device_offline' | 'watchdog_reboot'>('sensor_high');
+  const [condType, setCondType] = useState<'sensor_high' | 'sensor_low' | 'cycle_complete' | 'device_offline' | 'watchdog_reboot'>('sensor_high');
   const [ruleDevId, setRuleDevId] = useState('');
   const [ruleCompId, setRuleCompId] = useState('');
   const [ruleThreshold, setRuleThreshold] = useState('85');
+  const [activeThreshold, setActiveThreshold] = useState('5');
+  const [minActiveS, setMinActiveS] = useState(30);
   const [ruleSeverity, setRuleSeverity] = useState<'info' | 'warning' | 'critical'>('warning');
   const [ruleCooldown, setRuleCooldown] = useState(300);
 
@@ -102,17 +104,16 @@ export const AlertsAuditView: React.FC<AlertsAuditViewProps> = ({
       return;
     }
     try {
+      const needsSensor = condType === 'sensor_high' || condType === 'sensor_low' || condType === 'cycle_complete';
       await api.createAlertRule(siteId, {
         name: ruleName.trim(),
         enabled: true,
         condition_type: condType,
         device_id: ruleDevId || null,
-        component_id:
-          condType === 'sensor_high' || condType === 'sensor_low' ? ruleCompId || null : null,
-        threshold:
-          condType === 'sensor_high' || condType === 'sensor_low'
-            ? Number(ruleThreshold)
-            : null,
+        component_id: needsSensor ? ruleCompId || null : null,
+        threshold: needsSensor ? Number(ruleThreshold) : null,
+        active_threshold: condType === 'cycle_complete' ? Number(activeThreshold) : null,
+        min_active_s: condType === 'cycle_complete' ? minActiveS : 30,
         severity: ruleSeverity,
         cooldown_s: ruleCooldown,
       });
@@ -315,9 +316,10 @@ export const AlertsAuditView: React.FC<AlertsAuditViewProps> = ({
                       </span>
                     </div>
                     <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
-                      {r.condition_type}
-                      {r.threshold != null ? ` (${r.threshold})` : ''} •{' '}
-                      {r.device_id ?? 'All devices'} • cooldown {r.cooldown_s}s
+                      {r.condition_type === 'cycle_complete'
+                        ? `cycle_complete (active ≥ ${r.active_threshold ?? '?'} → done ≤ ${r.threshold ?? '?'}, ≥${r.min_active_s ?? 30}s)`
+                        : `${r.condition_type}${r.threshold != null ? ` (${r.threshold})` : ''}`}{' '}
+                      • {r.device_id ?? 'All devices'} • cooldown {r.cooldown_s}s
                     </div>
                   </div>
                   {canConfigure && (
@@ -348,9 +350,22 @@ export const AlertsAuditView: React.FC<AlertsAuditViewProps> = ({
                 <div className="form-grid-2">
                   <div className="field">
                     <label>Condition</label>
-                    <select value={condType} onChange={(e) => setCondType(e.target.value as typeof condType)}>
+                    <select
+                      value={condType}
+                      onChange={(e) => {
+                        const next = e.target.value as typeof condType;
+                        setCondType(next);
+                        if (next === 'cycle_complete') {
+                          setRuleThreshold('2');
+                          setActiveThreshold('5');
+                          setMinActiveS(30);
+                          setRuleSeverity('info');
+                        }
+                      }}
+                    >
                       <option value="sensor_high">Sensor Above Threshold</option>
                       <option value="sensor_low">Sensor Below Threshold</option>
+                      <option value="cycle_complete">Appliance Cycle Finished (Active → Idle)</option>
                       <option value="device_offline">Device Offline</option>
                       <option value="watchdog_reboot">Watchdog Reboot</option>
                     </select>
@@ -374,7 +389,7 @@ export const AlertsAuditView: React.FC<AlertsAuditViewProps> = ({
                       ))}
                     </select>
                   </div>
-                  {(condType === 'sensor_high' || condType === 'sensor_low') && (
+                  {(condType === 'sensor_high' || condType === 'sensor_low' || condType === 'cycle_complete') && (
                     <div className="field">
                       <label>Sensor Component</label>
                       <select value={ruleCompId} onChange={(e) => setRuleCompId(e.target.value)}>
@@ -386,7 +401,45 @@ export const AlertsAuditView: React.FC<AlertsAuditViewProps> = ({
                     </div>
                   )}
                 </div>
+                {condType === 'cycle_complete' && (
+                  <div className="callout" style={{ fontSize: 11.5, padding: '7px 10px' }}>
+                    <strong>Coffee / Laundry Cycle Detection:</strong> Fires once after the sensor stays above{' '}
+                    <strong>Active Threshold</strong> for at least <strong>Min Active</strong> seconds and then drops
+                    back to or below <strong>Done Threshold</strong> (e.g., Coffee Maker 5 A brew → 2 A keep-warm).
+                  </div>
+                )}
                 <div className="form-grid-2">
+                  {condType === 'cycle_complete' && (
+                    <>
+                      <div className="field">
+                        <label>Active Running Above (e.g. 5 A)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={activeThreshold}
+                          onChange={(e) => setActiveThreshold(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Idle / Done Below (e.g. 2 A)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={ruleThreshold}
+                          onChange={(e) => setRuleThreshold(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label>Min Active Duration (sec)</label>
+                        <input
+                          type="number"
+                          min={5}
+                          value={minActiveS}
+                          onChange={(e) => setMinActiveS(Number(e.target.value))}
+                        />
+                      </div>
+                    </>
+                  )}
                   {(condType === 'sensor_high' || condType === 'sensor_low') && (
                     <div className="field">
                       <label>Threshold</label>

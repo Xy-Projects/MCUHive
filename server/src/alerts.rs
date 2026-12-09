@@ -113,7 +113,10 @@ pub async fn evaluate_telemetry_alerts(
             if !rule.enabled {
                 continue;
             }
-            if rule.condition_type != "sensor_high" && rule.condition_type != "sensor_low" {
+            if rule.condition_type != "sensor_high"
+                && rule.condition_type != "sensor_low"
+                && rule.condition_type != "cycle_complete"
+            {
                 continue;
             }
             if let Some(ref target_dev) = rule.device_id {
@@ -133,6 +136,39 @@ pub async fn evaluate_telemetry_alerts(
                     if target_comp != cid {
                         continue;
                     }
+                }
+                if rule.condition_type == "cycle_complete" {
+                    let active_thresh = rule
+                        .active_threshold
+                        .unwrap_or_else(|| (threshold * 2.0).max(threshold + 1.0));
+                    let key = format!("{}:{}:{}", rule.id, device_id, cid);
+                    if let Ok(mut tracker) = state.cycle_tracker.lock() {
+                        if *val >= active_thresh {
+                            tracker.entry(key).or_insert(now);
+                        } else if *val <= threshold {
+                            if let Some(started_at) = tracker.remove(&key) {
+                                let elapsed_s = (now - started_at).num_seconds().max(0);
+                                if elapsed_s >= rule.min_active_s as i64 {
+                                    let dur_txt = if elapsed_s >= 60 {
+                                        format!("{}m {}s", elapsed_s / 60, elapsed_s % 60)
+                                    } else {
+                                        format!("{}s", elapsed_s)
+                                    };
+                                    hits.push((
+                                        rule.id.clone(),
+                                        rule.severity.clone(),
+                                        rule.name.clone(),
+                                        format!(
+                                            "{} — {} cycle finished after {} (dropped from ≥{:.1}{} to {:.1}{})",
+                                            device_name, cname, dur_txt, active_thresh, unit, val, unit
+                                        ),
+                                    ));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    continue;
                 }
                 let matched = if rule.condition_type == "sensor_high" {
                     *val > threshold

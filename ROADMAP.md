@@ -137,6 +137,10 @@
 - [x] **Expanded Native MicroPython Driver Suite (`0.7.0-mpy`) & Live I2C Wiring Probe**
   - [x] Add compact, watchdog-safe native drivers in `drivers.py` / `main.py` for `TMP102/TMP117/LM75`, `HTU21D/Si7021`, `MLX90614`, `VEML7700`, `TSL2591`, `TCS34725`, `INA260/INA3221`, `HMC5883L/QMC5883L`, `DS3231`, `MCP4725`, `PCA9685`, `DHT11/DHT22`, `HX711`, and `MAX6675`
   - [x] Add a generic watchdog-safe I2C address ACK probe for `wiring_only` I2C parts so users can still verify live wiring even before writing a custom driver
+- [x] **Consumer Appliance Control Boards, Simple Appliance Retrofits & Timers / Cycle-Complete Alerts**
+  - [x] Scrape & decode consumer appliance control boards from **Blakadder Device Templates** (`templates.blakadder.com/templates.json` + `_data/esp8266.yaml` / `esp32.yaml` — 1,704 boards) and **OpenBeken Consumer PCB & Teardown DB** (`OpenBekenIOT/webapp/devices.json` — 537 PCBs), surfacing internal relay/button/LED/power-monitor pinouts, Elektroda/Blakadder teardown links, and explicit **⚡ Mains Isolation** safety warnings
+  - [x] Add 12 curated **Home Appliances & Retrofits** blueprints (Drip Coffee Maker Timer + Brew-Complete Current Monitor, Isolated `PC817` Optocoupler Pushbutton Tapper, Washer/Dryer Cycle-Done Monitor, Optical "Ready LED" Tap, Garage Door Relay + Reed Switch, 24VAC Furnace/Thermostat, Sprinkler Valve, Sump Pump, Crock-Pot, Space Heater, Kettle, Humidifier) plus 3 new appliance interfacing recipes
+  - [x] Add **Scheduled Daily Timers** (`rule_type: "schedule"` with start/end time, weekday pills & site-timezone background runner) in Automation Rules and **Cycle-Complete Edge Alerts** (`condition_type: "cycle_complete"` — fires once when active brew/wash current drops back to idle) in Alert Rules
 
 ### Phase 8 — Multi-Platform Fleet, Transport Security & Deployment
 - [ ] **Full Linux Raspberry Pi Agent** (Pi Zero 2 W, Pi 3 / 4 / 5) supporting GPIO (`gpiod`), I2C/SPI, CPU temp/load/disk metrics, and systemd service control
@@ -166,6 +170,11 @@
 ---
 
 ## Fixes & Changelog
+
+### v0.7.1 — Phase 7 Part 2: Consumer Appliance Control Boards, Safe Retrofits, Daily Timers & Cycle-Complete Alerts (2026-12-09)
+- **Feature (11,346-Part 14-Source Catalog — 2,253 Home Appliances & Control Boards)**: Added harvesters for **Blakadder Device Templates** (`1,704` decoded consumer switches, relays, plugs, fans, kettles, heaters, thermostats, air purifiers, valves, garage doors, and curtain modules) and **OpenBeken Consumer PCB Teardowns** (`537` PCBs with Elektroda teardown links), plus **12 curated verified Home Appliances & Retrofits blueprints** (Drip Coffee Maker Timer + Brew-Complete Monitor, `PC817` Optocoupler Button Tapper, Washer/Dryer Monitor, Optical Ready-LED Tap, Garage Door, 24VAC HVAC Thermostat, Sprinkler Valve, Sump Pump, Crock-Pot, Space Heater, Kettle, Humidifier) and **3 new appliance interfacing recipes** — all passing `validate_catalog.py` with **0 errors / 0 warnings** and explicit **⚡ Mains Isolation** guidance.
+- **Feature (Scheduled Daily Timers)**: Added `rule_type: "schedule"` (`schedule_start`, `schedule_end`, `schedule_days`, SQLite migrations, site-timezone-aware 15 s background runner `spawn_schedule_runner`, and **Daily Timer** UI in `AutomationView.tsx`).
+- **Feature (Cycle-Complete Edge Alerts)**: Added `condition_type: "cycle_complete"` (`active_threshold`, `min_active_s`, in-memory cycle tracker in `AppState`, and **Appliance Cycle Finished (Active → Idle)** UI in `AlertsAuditView.tsx`) so appliances fire one crisp alert when a real brew/wash cycle finishes without spamming while idle.
 
 ### v0.7.0 — Phase 7: Catalog Quality, Trust Tiers, Automated Validation & Expanded Native Drivers (2026-12-09)
 - **Feature (Catalog Audit, Noise Pruning & KiCad Subscript Fix)**: Pruned 153 non-attachable storefront items (RFID cards/sleeves/rings, USB hubs, watches, standalone dev kits), added a 60+ chip **Canonical Chip Knowledge Table** in `scripts/pin_intelligence.py`, fixed KiCad v8/v9 `V_{OUT}`/`+V_{S}` LaTeX subscript parsing (resolving 1,286 broken KiCad pin guides down to **0 warnings / 0 errors** across all 9,093 parts), fixed remaining non-temp `°F` edge cases, and enforced 5V→3.3V safety guidance.

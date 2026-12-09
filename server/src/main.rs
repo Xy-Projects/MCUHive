@@ -41,6 +41,7 @@ async fn main() {
     let database = db::Database::open(&db_path).expect("Failed to open SQLite database");
     let app_state = state::AppState::new(database);
     alerts::spawn_offline_monitor(app_state.clone());
+    automation::spawn_schedule_runner(app_state.clone());
 
     let cors = CorsLayer::new()
         .allow_origin(Any)

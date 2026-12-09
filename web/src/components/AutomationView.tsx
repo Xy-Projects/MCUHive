@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Activity,
   ArrowRight,
+  Clock,
   GitBranch,
   Plus,
   Power,
@@ -36,6 +37,27 @@ function evalCurveLocal(x: number, points: [number, number][]): number {
     }
   }
   return last[1];
+}
+
+const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
+const WEEKDAY_LABELS: Record<string, string> = {
+  mon: 'Mon',
+  tue: 'Tue',
+  wed: 'Wed',
+  thu: 'Thu',
+  fri: 'Fri',
+  sat: 'Sat',
+  sun: 'Sun',
+};
+
+function formatScheduleDays(days?: string[]): string {
+  if (!days || days.length === 0 || days.length === 7) return 'Every day';
+  const norm = days.map((d) => d.toLowerCase());
+  const wk = ['mon', 'tue', 'wed', 'thu', 'fri'];
+  const we = ['sat', 'sun'];
+  if (norm.length === 5 && wk.every((d) => norm.includes(d))) return 'Weekdays';
+  if (norm.length === 2 && we.every((d) => norm.includes(d))) return 'Weekends';
+  return norm.map((d) => WEEKDAY_LABELS[d] ?? d).join(', ');
 }
 
 export const AutomationView: React.FC<AutomationViewProps> = ({
@@ -80,9 +102,18 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
   const [showBuilder, setShowBuilder] = useState(false);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [ruleType, setRuleType] = useState<'curve' | 'threshold'>('curve');
+  const [ruleType, setRuleType] = useState<'curve' | 'threshold' | 'schedule'>('curve');
   const [sourceKey, setSourceKey] = useState<string>('');
   const [targetKey, setTargetKey] = useState<string>('');
+  const [scheduleStart, setScheduleStart] = useState('06:30');
+  const [scheduleEnd, setScheduleEnd] = useState('08:00');
+  const [scheduleDays, setScheduleDays] = useState<string[]>([
+    'mon',
+    'tue',
+    'wed',
+    'thu',
+    'fri',
+  ]);
   const [curvePoints, setCurvePoints] = useState<[number, number][]>([
     [70, 20],
     [78, 60],
@@ -137,11 +168,25 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
       setErr('Rule name is required.');
       return;
     }
-    if (!effectiveSource || !effectiveTarget) {
+    if (ruleType === 'schedule') {
+      if (!effectiveTarget) {
+        setErr('Select a target actuator (e.g., coffee pot relay or outlet).');
+        return;
+      }
+      if (!scheduleStart.trim()) {
+        setErr('Start time is required for a daily timer.');
+        return;
+      }
+      if (scheduleDays.length === 0) {
+        setErr('Select at least one day of the week.');
+        return;
+      }
+    } else if (!effectiveSource || !effectiveTarget) {
       setErr('Select both a source sensor and target actuator.');
       return;
     }
-    const [srcDevId, srcCompId] = effectiveSource.split('::');
+    const [srcDevId, srcCompId] =
+      ruleType === 'schedule' ? ['', ''] : effectiveSource.split('::');
     const [tgtDevId, tgtCompId] = effectiveTarget.split('::');
     setSaving(true);
     try {
@@ -162,6 +207,9 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
         reset_value: resetValue.trim() === '' ? null : Number(resetValue),
         min_delta: minDelta,
         cooldown_s: cooldownS,
+        schedule_start: ruleType === 'schedule' ? scheduleStart.trim() : '',
+        schedule_end: ruleType === 'schedule' ? scheduleEnd.trim() : '',
+        schedule_days: ruleType === 'schedule' ? scheduleDays : [],
       });
       setName('');
       setDescription('');
@@ -193,6 +241,9 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
         reset_value: rule.reset_value ?? null,
         min_delta: rule.min_delta,
         cooldown_s: rule.cooldown_s,
+        schedule_start: rule.schedule_start ?? '',
+        schedule_end: rule.schedule_end ?? '',
+        schedule_days: rule.schedule_days ?? [],
       });
       onRefresh();
     } catch {
@@ -266,8 +317,8 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
             Closed-Loop Automation & Rules — {siteName}
           </h2>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
-            Map sensor readbacks to PWM fan curves or threshold triggers — even across different
-            Raspberry Pi nodes at this site.
+            Map sensor readbacks to PWM fan curves, threshold triggers, or scheduled daily timers
+            (e.g., morning coffee pot relay + auto-off) across your Raspberry Pi nodes.
           </p>
         </div>
         {canConfigure && (
@@ -303,6 +354,25 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
               >
                 <Zap size={13} /> Threshold Trigger
               </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${ruleType === 'schedule' ? 'btn-primary' : ''}`}
+                onClick={() => {
+                  setRuleType('schedule');
+                  if (
+                    tgtMeta &&
+                    (tgtMeta.comp.kind === 'relay_switch' || tgtMeta.comp.kind === 'status_led')
+                  ) {
+                    setActionValue(1);
+                    setResetValue('0');
+                  } else if (actionValue === 100 && resetValue === '20') {
+                    setActionValue(1);
+                    setResetValue('0');
+                  }
+                }}
+              >
+                <Clock size={13} /> Daily Timer
+              </button>
             </div>
           </div>
 
@@ -314,7 +384,11 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Garage Temp -> Office Rack Exhaust"
+                placeholder={
+                  ruleType === 'schedule'
+                    ? 'e.g. Weekday Morning Coffee Brew Timer'
+                    : 'e.g. Garage Temp -> Office Rack Exhaust'
+                }
               />
             </div>
             <div className="field">
@@ -328,19 +402,41 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
           </div>
 
           <div className="form-grid-2" style={{ marginBottom: 14 }}>
-            <div className="field">
-              <label>Source Sensor (Trigger Input)</label>
-              <select
-                value={effectiveSource}
-                onChange={(e) => setSourceKey(e.target.value)}
-              >
-                {sensorChoices.map(({ device, comp }) => (
-                  <option key={`${device.id}::${comp.id}`} value={`${device.id}::${comp.id}`}>
-                    {device.name} — {comp.name} ({comp.config.unit})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {ruleType === 'schedule' ? (
+              <div className="field">
+                <label>Trigger Source</label>
+                <div
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 7,
+                    background: 'var(--bg-elevated)',
+                    border: '1px solid var(--border)',
+                    fontSize: 12.5,
+                    color: 'var(--text-secondary)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 7,
+                  }}
+                >
+                  <Clock size={14} style={{ color: 'var(--accent-text)', flexShrink: 0 }} />
+                  Site local clock (configure timezone in Site Settings)
+                </div>
+              </div>
+            ) : (
+              <div className="field">
+                <label>Source Sensor (Trigger Input)</label>
+                <select
+                  value={effectiveSource}
+                  onChange={(e) => setSourceKey(e.target.value)}
+                >
+                  {sensorChoices.map(({ device, comp }) => (
+                    <option key={`${device.id}::${comp.id}`} value={`${device.id}::${comp.id}`}>
+                      {device.name} — {comp.name} ({comp.config.unit})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="field">
               <label>Target Actuator (Same or Different Pi)</label>
               <select
@@ -492,6 +588,120 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
                 </div>
               </div>
             </div>
+          ) : ruleType === 'schedule' ? (
+            <div
+              style={{
+                background: 'var(--bg-elevated)',
+                padding: 14,
+                borderRadius: 10,
+                border: '1px solid var(--border)',
+                marginBottom: 14,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+              }}
+            >
+              <div className="form-grid-2">
+                <div className="field">
+                  <label>Turn-ON Time (Site Local)</label>
+                  <input
+                    type="time"
+                    value={scheduleStart}
+                    onChange={(e) => setScheduleStart(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label>Auto-Off Time (optional — blank stays ON)</label>
+                  <input
+                    type="time"
+                    value={scheduleEnd}
+                    onChange={(e) => setScheduleEnd(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>
+                    Output When ON ({tgtMeta?.comp.kind === 'relay_switch' ? '1 = Relay ON' : tgtMeta?.comp.config.unit || 'value'})
+                  </label>
+                  <input
+                    type="number"
+                    step="1"
+                    value={actionValue}
+                    onChange={(e) => setActionValue(Number(e.target.value))}
+                  />
+                </div>
+                <div className="field">
+                  <label>Output At Auto-Off (0 = Relay OFF, blank = keep)</label>
+                  <input
+                    value={resetValue}
+                    onChange={(e) => setResetValue(e.target.value)}
+                    placeholder="0"
+                  />
+                </div>
+              </div>
+              <div>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    marginBottom: 6,
+                  }}
+                >
+                  <span style={{ fontSize: 12, fontWeight: 600 }}>Active Days of Week</span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setScheduleDays(['mon', 'tue', 'wed', 'thu', 'fri'])}
+                    >
+                      Weekdays
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setScheduleDays(['sat', 'sun'])}
+                    >
+                      Weekends
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setScheduleDays([...WEEKDAYS])}
+                    >
+                      Every Day
+                    </button>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {WEEKDAYS.map((day) => {
+                    const active = scheduleDays.includes(day);
+                    return (
+                      <button
+                        key={day}
+                        type="button"
+                        className={`btn btn-sm ${active ? 'btn-primary' : ''}`}
+                        style={{ minWidth: 48 }}
+                        onClick={() =>
+                          setScheduleDays((prev) =>
+                            prev.includes(day)
+                              ? prev.filter((d) => d !== day)
+                              : [...prev, day],
+                          )
+                        }
+                      >
+                        {WEEKDAY_LABELS[day]}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 8 }}>
+                  Evaluated every 15 s on the hub using the site timezone (overnight windows like 22:00 → 06:00 are supported). Fires only on ON/OFF transitions so manual overrides stay respected until the next scheduled edge.
+                </div>
+              </div>
+            </div>
           ) : (
             <div
               className="form-grid-2"
@@ -554,9 +764,10 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: 14 }}>
           {rules.map((r) => {
+            const isSchedule = r.rule_type === 'schedule';
             const src = deviceLabel(r.source_device_id, r.source_component_id);
             const tgt = deviceLabel(r.target_device_id, r.target_component_id);
-            const isCrossDevice = r.source_device_id !== r.target_device_id;
+            const isCrossDevice = !isSchedule && r.source_device_id !== r.target_device_id;
             return (
               <div
                 key={r.id}
@@ -564,15 +775,26 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
                 style={{
                   padding: 15,
                   opacity: r.enabled ? 1 : 0.65,
-                  borderLeft: `3px solid ${r.enabled ? 'var(--accent)' : 'var(--border)'}`,
+                  borderLeft: `3px solid ${r.enabled ? (isSchedule ? 'var(--emerald)' : 'var(--accent)') : 'var(--border)'}`,
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                   <div>
-                    <div style={{ fontWeight: 700, fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <div style={{ fontWeight: 700, fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       {r.name}
-                      <span className="tag" style={{ fontSize: 10.5 }}>
-                        {r.rule_type === 'curve' ? 'CURVE' : 'THRESHOLD'}
+                      <span
+                        className="tag"
+                        style={{
+                          fontSize: 10.5,
+                          color: isSchedule ? 'var(--emerald)' : undefined,
+                          borderColor: isSchedule ? 'var(--emerald)' : undefined,
+                        }}
+                      >
+                        {r.rule_type === 'curve'
+                          ? 'CURVE'
+                          : isSchedule
+                            ? 'DAILY TIMER'
+                            : 'THRESHOLD'}
                       </span>
                       {isCrossDevice && (
                         <span className="tag" style={{ fontSize: 10.5, color: 'var(--accent-text)' }}>
@@ -619,9 +841,22 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
                     flexWrap: 'wrap',
                   }}
                 >
-                  <span>
-                    <strong>{src.devName}</strong> · {src.compName}
-                  </span>
+                  {isSchedule ? (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <Clock size={13} style={{ color: 'var(--emerald)' }} />
+                      <strong className="mono">
+                        {r.schedule_start || '06:30'}
+                        {r.schedule_end ? ` → ${r.schedule_end}` : ''}
+                      </strong>
+                      <span style={{ color: 'var(--text-muted)', fontSize: 11.5 }}>
+                        ({formatScheduleDays(r.schedule_days)})
+                      </span>
+                    </span>
+                  ) : (
+                    <span>
+                      <strong>{src.devName}</strong> · {src.compName}
+                    </span>
+                  )}
                   <ArrowRight size={13} style={{ color: 'var(--accent-text)' }} />
                   <span>
                     <strong>{tgt.devName}</strong> · {tgt.compName}
@@ -635,6 +870,16 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
                       {r.curve_points
                         .map(([x, y]) => `${x}${src.unit}→${y}${tgt.unit}`)
                         .join('  •  ')}
+                    </span>
+                  ) : isSchedule ? (
+                    <span>
+                      Turn ON → {r.action_value}
+                      {tgt.unit}
+                      {r.schedule_end && r.reset_value != null
+                        ? `  •  Auto-Off (${r.schedule_end}) → ${r.reset_value}${tgt.unit}`
+                        : r.schedule_end
+                          ? `  •  Window ends ${r.schedule_end}`
+                          : '  •  One-shot turn-on'}
                     </span>
                   ) : (
                     <span>

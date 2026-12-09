@@ -230,10 +230,11 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             Hardware & Electronics Catalog ({totalCatalog.toLocaleString()} Parts)
           </h2>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
-            Sensors, controllers, relays, motor drivers, displays, and{' '}
+            Sensors, controllers, relays, motor drivers,{' '}
+            <strong>consumer appliance control boards &amp; safe retrofits</strong>, and{' '}
             <strong>{inlineCount.toLocaleString()} basic/inline passives</strong> with Pin-by-Pin Pico wiring
-            guides indexed from Curated, KiCad, Adafruit, Pimoroni, The Pi Hut, Fritzing, M5Stack, SparkFun,
-            ESPHome, DFRobot, RadioShack &amp; Seeed Studio.
+            guides indexed from 14 sources including Curated, Blakadder, OpenBeken, KiCad, Adafruit,
+            Pimoroni, The Pi Hut, Fritzing, M5Stack, SparkFun, ESPHome &amp; RadioShack.
           </p>
         </div>
 
@@ -618,6 +619,15 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   </span>
                 )}
 
+                {item.form_factor === 'appliance' && (
+                  <span
+                    className="tag"
+                    style={{ fontSize: 10, color: 'var(--accent)', borderColor: 'var(--accent)' }}
+                    title="Consumer appliance retrofit blueprint or decoded control-board PCB — check mains isolation guidance"
+                  >
+                    Appliance / PCB
+                  </span>
+                )}
                 {item.form_factor === 'bare_ic' && (
                   <span
                     className="tag"

@@ -32,7 +32,7 @@ from pin_intelligence import ALL_GPIOS, ADC_GPIOS, is_non_attachable_item
 VALID_GPIO_SET = set(ALL_GPIOS)
 VALID_ADC_SET = set(ADC_GPIOS)
 VALID_VERIFICATION = {"verified", "schematic", "inferred"}
-VALID_FORM_FACTOR = {"breakout", "module", "bare_ic", "passive"}
+VALID_FORM_FACTOR = {"breakout", "module", "bare_ic", "passive", "appliance"}
 VALID_DRIVER_SUPPORT = {"native", "generic_io", "wiring_only"}
 VALID_MODES = {
     "pwm", "digital_out", "digital_in", "adc", "adc_ac_rms",

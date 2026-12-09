@@ -260,7 +260,7 @@ export interface CatalogFacet {
 }
 
 export type CatalogVerification = 'verified' | 'schematic' | 'inferred' | string;
-export type CatalogFormFactor = 'breakout' | 'module' | 'bare_ic' | 'passive' | string;
+export type CatalogFormFactor = 'breakout' | 'module' | 'bare_ic' | 'passive' | 'appliance' | string;
 export type CatalogDriverSupport = 'native' | 'generic_io' | 'wiring_only' | string;
 
 export interface CatalogValidationIssue {
@@ -418,7 +418,7 @@ export interface AutomationRule {
   name: string;
   description: string;
   enabled: boolean;
-  rule_type: 'curve' | 'threshold' | string;
+  rule_type: 'curve' | 'threshold' | 'schedule' | string;
   source_device_id: string;
   source_component_id: string;
   target_device_id: string;
@@ -431,6 +431,9 @@ export interface AutomationRule {
   reset_value?: number | null;
   min_delta: number;
   cooldown_s: number;
+  schedule_start?: string | null;
+  schedule_end?: string | null;
+  schedule_days?: string[];
   last_triggered_at?: string | null;
   last_output_value?: number | null;
   trigger_count: number;
@@ -455,10 +458,12 @@ export interface AlertRule {
   site_id: string;
   name: string;
   enabled: boolean;
-  condition_type: 'sensor_high' | 'sensor_low' | 'device_offline' | 'watchdog_reboot' | string;
+  condition_type: 'sensor_high' | 'sensor_low' | 'cycle_complete' | 'device_offline' | 'watchdog_reboot' | string;
   device_id?: string | null;
   component_id?: string | null;
   threshold?: number | null;
+  active_threshold?: number | null;
+  min_active_s?: number;
   severity: 'info' | 'warning' | 'critical' | string;
   cooldown_s: number;
   last_fired_at?: string | null;

@@ -42,6 +42,8 @@ pub struct AppState {
     pub disconnected_since: Mutex<HashMap<String, DateTime<Utc>>>,
     /// Tracks device IDs that already fired an offline alert for their current outage.
     pub offline_alerted: Mutex<HashSet<String>>,
+    /// Tracks active appliance cycles (`rule_id:device_id:comp_id -> started_at`) for `cycle_complete` alerts.
+    pub cycle_tracker: Mutex<HashMap<String, DateTime<Utc>>>,
     pub http_client: reqwest::Client,
 }
 
@@ -62,6 +64,7 @@ impl AppState {
             ack_waiters: Mutex::new(HashMap::new()),
             disconnected_since: Mutex::new(HashMap::new()),
             offline_alerted: Mutex::new(HashSet::new()),
+            cycle_tracker: Mutex::new(HashMap::new()),
             http_client,
         })
     }

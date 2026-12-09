@@ -512,6 +512,8 @@ export const api = {
       device_id?: string | null;
       component_id?: string | null;
       threshold?: number | null;
+      active_threshold?: number | null;
+      min_active_s?: number;
       severity: string;
       cooldown_s: number;
     },

@@ -830,9 +830,11 @@ pub struct AutomationRule {
     pub name: String,
     pub description: String,
     pub enabled: bool,
-    /// "curve" | "threshold"
+    /// "curve" | "threshold" | "schedule"
     pub rule_type: String,
+    #[serde(default)]
     pub source_device_id: String,
+    #[serde(default)]
     pub source_component_id: String,
     pub target_device_id: String,
     pub target_component_id: String,
@@ -853,6 +855,15 @@ pub struct AutomationRule {
     pub min_delta: f64,
     #[serde(default = "default_cooldown_s")]
     pub cooldown_s: u32,
+    /// Optional daily timer start ("HH:MM", 24h) when rule_type == "schedule"
+    #[serde(default)]
+    pub schedule_start: Option<String>,
+    /// Optional daily timer stop ("HH:MM", 24h) when rule_type == "schedule"
+    #[serde(default)]
+    pub schedule_end: Option<String>,
+    /// Optional weekdays ("mon".."sun"); empty means every day
+    #[serde(default)]
+    pub schedule_days: Vec<String>,
     pub last_triggered_at: Option<String>,
     pub last_output_value: Option<f64>,
     #[serde(default)]
@@ -884,7 +895,9 @@ pub struct UpsertAutomationRuleRequest {
     #[serde(default = "default_true")]
     pub enabled: bool,
     pub rule_type: String,
+    #[serde(default)]
     pub source_device_id: String,
+    #[serde(default)]
     pub source_component_id: String,
     pub target_device_id: String,
     pub target_component_id: String,
@@ -904,6 +917,12 @@ pub struct UpsertAutomationRuleRequest {
     pub min_delta: f64,
     #[serde(default = "default_cooldown_s")]
     pub cooldown_s: u32,
+    #[serde(default)]
+    pub schedule_start: Option<String>,
+    #[serde(default)]
+    pub schedule_end: Option<String>,
+    #[serde(default)]
+    pub schedule_days: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -947,11 +966,17 @@ pub struct AlertRule {
     pub site_id: String,
     pub name: String,
     pub enabled: bool,
-    /// "sensor_high" | "sensor_low" | "device_offline" | "watchdog_reboot"
+    /// "sensor_high" | "sensor_low" | "cycle_complete" | "device_offline" | "watchdog_reboot"
     pub condition_type: String,
     pub device_id: Option<String>,
     pub component_id: Option<String>,
     pub threshold: Option<f64>,
+    /// For "cycle_complete": value above which the appliance is considered actively running (e.g., 5.0 A)
+    #[serde(default)]
+    pub active_threshold: Option<f64>,
+    /// For "cycle_complete": minimum active duration in seconds before dropping below `threshold` fires the alert
+    #[serde(default = "default_min_active_s")]
+    pub min_active_s: u32,
     /// "info" | "warning" | "critical"
     pub severity: String,
     pub cooldown_s: u32,
@@ -968,10 +993,18 @@ pub struct CreateAlertRuleRequest {
     pub device_id: Option<String>,
     pub component_id: Option<String>,
     pub threshold: Option<f64>,
+    #[serde(default)]
+    pub active_threshold: Option<f64>,
+    #[serde(default = "default_min_active_s")]
+    pub min_active_s: u32,
     #[serde(default = "default_severity")]
     pub severity: String,
     #[serde(default = "default_alert_cooldown")]
     pub cooldown_s: u32,
+}
+
+fn default_min_active_s() -> u32 {
+    30
 }
 
 fn default_severity() -> String {

@@ -67,10 +67,10 @@ pub async fn create_site_rule(
             name,
             description: req.description.trim().to_string(),
             enabled: req.enabled,
-            rule_type: if req.rule_type == "threshold" {
-                "threshold".to_string()
-            } else {
-                "curve".to_string()
+            rule_type: match req.rule_type.as_str() {
+                "threshold" => "threshold".to_string(),
+                "schedule" => "schedule".to_string(),
+                _ => "curve".to_string(),
             },
             source_device_id: req.source_device_id,
             source_component_id: req.source_component_id,
@@ -84,6 +84,9 @@ pub async fn create_site_rule(
             reset_value: req.reset_value,
             min_delta: req.min_delta,
             cooldown_s: req.cooldown_s,
+            schedule_start: req.schedule_start.filter(|s| !s.trim().is_empty()),
+            schedule_end: req.schedule_end.filter(|s| !s.trim().is_empty()),
+            schedule_days: req.schedule_days,
             last_triggered_at: None,
             last_output_value: None,
             trigger_count: 0,
@@ -141,10 +144,10 @@ pub async fn update_rule(
         existing.name = req.name.trim().to_string();
         existing.description = req.description.trim().to_string();
         existing.enabled = req.enabled;
-        existing.rule_type = if req.rule_type == "threshold" {
-            "threshold".to_string()
-        } else {
-            "curve".to_string()
+        existing.rule_type = match req.rule_type.as_str() {
+            "threshold" => "threshold".to_string(),
+            "schedule" => "schedule".to_string(),
+            _ => "curve".to_string(),
         };
         existing.source_device_id = req.source_device_id;
         existing.source_component_id = req.source_component_id;
@@ -158,6 +161,9 @@ pub async fn update_rule(
         existing.reset_value = req.reset_value;
         existing.min_delta = req.min_delta;
         existing.cooldown_s = req.cooldown_s;
+        existing.schedule_start = req.schedule_start.filter(|s| !s.trim().is_empty());
+        existing.schedule_end = req.schedule_end.filter(|s| !s.trim().is_empty());
+        existing.schedule_days = req.schedule_days;
 
         db.upsert_automation_rule(&existing)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;

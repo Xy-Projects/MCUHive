@@ -1058,7 +1058,7 @@ _ATTACHABLE_ALLOW_RE = re.compile(
 def is_non_attachable_item(item: dict[str, Any]) -> bool:
     """Returns True if a scraped vendor storefront item is merchandise/SBC/card noise, not an attachable part."""
     src = str(item.get("source") or "")
-    if src in ("Curated", "KiCad", "Fritzing", "SparkFun", "ESPHome", "RadioShack", "DFRobot", "Seeed Studio"):
+    if src in ("Curated", "KiCad", "Fritzing", "SparkFun", "ESPHome", "RadioShack", "DFRobot", "Seeed Studio", "Blakadder", "OpenBeken"):
         return False
     if item.get("is_inline_part"):
         return False
@@ -1493,11 +1493,15 @@ def enrich_and_classify_item(item: dict[str, Any], had_raw_pin_guide: bool) -> d
                     make_inline("inl_5v_bot", "3.3 kΩ 1/4W 1% Metal Film Resistor", "resistor", "3.3 kΩ", "voltage_divider", "Lower divider resistor to GND (clamps 5V output safely to 3.0V).", catalog_id="passive_res_3_3k", pin_role=pr0["role"]),
                 ]
 
-    # 5. Assign form_factor: "passive" | "bare_ic" | "module" | "breakout"
-    if item.get("is_inline_part") or item.get("kind") == "passive_component":
+    # 5. Assign form_factor: "passive" | "bare_ic" | "appliance" | "module" | "breakout"
+    if item.get("form_factor") in ("appliance", "passive", "bare_ic", "module", "breakout"):
+        form_factor = str(item["form_factor"])
+    elif item.get("is_inline_part") or item.get("kind") == "passive_component":
         form_factor = "passive"
     elif src == "KiCad":
         form_factor = "bare_ic"
+    elif src in ("Blakadder", "OpenBeken") or item.get("category") == "Home Appliances & Retrofits":
+        form_factor = "appliance"
     elif item.get("category") in ("Switching & Relays", "Cooling & Fans", "Motors, Servos & Actuators", "Power Supplies & Regulators") or any(
         k in name.lower() for k in ("relay", "fan", "motor", "servo", "pump", "solenoid", "transformer", "sct-013", "ultrasonic")
     ):
@@ -1511,7 +1515,7 @@ def enrich_and_classify_item(item: dict[str, Any], had_raw_pin_guide: bool) -> d
         verification = "verified"
     elif had_raw_pin_guide and matched_chip and matched_chip.get("native") and form_factor != "bare_ic":
         verification = "verified"
-    elif had_raw_pin_guide or src in ("KiCad", "Fritzing", "SparkFun", "ESPHome", "RadioShack", "DFRobot", "Seeed Studio") or chip_upgraded:
+    elif had_raw_pin_guide or src in ("KiCad", "Fritzing", "SparkFun", "ESPHome", "RadioShack", "DFRobot", "Seeed Studio", "Blakadder", "OpenBeken") or chip_upgraded:
         verification = "schematic"
     else:
         verification = "inferred"

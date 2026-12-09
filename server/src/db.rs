@@ -328,6 +328,44 @@ impl Database {
             ",
         )?;
 
+        // Phase 7 migrations: Scheduled Daily Timers & Cycle-Complete Alerts
+        let auto_cols: Vec<String> = {
+            let mut stmt = conn.prepare("PRAGMA table_info(automation_rules)")?;
+            stmt.query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect()
+        };
+        for (col, def) in [
+            ("schedule_start", "TEXT"),
+            ("schedule_end", "TEXT"),
+            ("schedule_days_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ] {
+            if !auto_cols.iter().any(|c| c == col) {
+                conn.execute(
+                    &format!("ALTER TABLE automation_rules ADD COLUMN {} {}", col, def),
+                    [],
+                )?;
+            }
+        }
+
+        let alert_cols: Vec<String> = {
+            let mut stmt = conn.prepare("PRAGMA table_info(alert_rules)")?;
+            stmt.query_map([], |row| row.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect()
+        };
+        for (col, def) in [
+            ("active_threshold", "REAL"),
+            ("min_active_s", "INTEGER NOT NULL DEFAULT 30"),
+        ] {
+            if !alert_cols.iter().any(|c| c == col) {
+                conn.execute(
+                    &format!("ALTER TABLE alert_rules ADD COLUMN {} {}", col, def),
+                    [],
+                )?;
+            }
+        }
+
         // Load or create 32-byte encryption key for site Wi-Fi passwords at rest
         let secret_key = if let Ok(env_k) = std::env::var("MCUHIVE_SECRET_KEY") {
             decode_key_b64(&env_k).unwrap_or_else(generate_secret_key)
@@ -2234,6 +2272,9 @@ impl Database {
                 reset_value: Some(25.0),
                 min_delta: 2.0,
                 cooldown_s: 5,
+                schedule_start: None,
+                schedule_end: None,
+                schedule_days: Vec::new(),
                 last_triggered_at: None,
                 last_output_value: None,
                 trigger_count: 0,
@@ -2251,6 +2292,8 @@ impl Database {
                 device_id: Some("rpi2-office".to_string()),
                 component_id: Some("rpi2-temp".to_string()),
                 threshold: Some(85.0),
+                active_threshold: None,
+                min_active_s: 30,
                 severity: "warning".to_string(),
                 cooldown_s: 300,
                 last_fired_at: None,
@@ -2265,6 +2308,8 @@ impl Database {
                 device_id: None,
                 component_id: None,
                 threshold: None,
+                active_threshold: None,
+                min_active_s: 30,
                 severity: "critical".to_string(),
                 cooldown_s: 300,
                 last_fired_at: None,
@@ -2279,6 +2324,8 @@ impl Database {
                 device_id: None,
                 component_id: None,
                 threshold: None,
+                active_threshold: None,
+                min_active_s: 30,
                 severity: "critical".to_string(),
                 cooldown_s: 60,
                 last_fired_at: None,
@@ -2294,6 +2341,11 @@ impl Database {
     fn map_rule_row(row: &rusqlite::Row<'_>) -> Result<AutomationRule, rusqlite::Error> {
         let curve_s: String = row.get(10)?;
         let curve_points: Vec<[f64; 2]> = serde_json::from_str(&curve_s).unwrap_or_default();
+        let days_s: Option<String> = row.get(24)?;
+        let schedule_days: Vec<String> = days_s
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
         Ok(AutomationRule {
             id: row.get(0)?,
             site_id: row.get(1)?,
@@ -2317,6 +2369,9 @@ impl Database {
             last_output_value: row.get(19)?,
             trigger_count: row.get::<_, i64>(20)?.max(0) as u64,
             created_at: row.get(21)?,
+            schedule_start: row.get(22)?,
+            schedule_end: row.get(23)?,
+            schedule_days,
         })
     }
 
@@ -2325,10 +2380,26 @@ impl Database {
             "SELECT id, site_id, name, description, enabled, rule_type, source_device_id, source_component_id,
                     target_device_id, target_component_id, curve_points_json, operator, threshold, hysteresis,
                     action_value, reset_value, min_delta, cooldown_s, last_triggered_at, last_output_value,
-                    trigger_count, created_at
+                    trigger_count, created_at, schedule_start, schedule_end, schedule_days_json
              FROM automation_rules WHERE site_id = ?1 ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map(params![site_id], Self::map_rule_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_enabled_schedule_rules(&self) -> Result<Vec<AutomationRule>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, site_id, name, description, enabled, rule_type, source_device_id, source_component_id,
+                    target_device_id, target_component_id, curve_points_json, operator, threshold, hysteresis,
+                    action_value, reset_value, min_delta, cooldown_s, last_triggered_at, last_output_value,
+                    trigger_count, created_at, schedule_start, schedule_end, schedule_days_json
+             FROM automation_rules WHERE enabled = 1 AND rule_type = 'schedule' ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], Self::map_rule_row)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
@@ -2341,7 +2412,7 @@ impl Database {
             "SELECT id, site_id, name, description, enabled, rule_type, source_device_id, source_component_id,
                     target_device_id, target_component_id, curve_points_json, operator, threshold, hysteresis,
                     action_value, reset_value, min_delta, cooldown_s, last_triggered_at, last_output_value,
-                    trigger_count, created_at
+                    trigger_count, created_at, schedule_start, schedule_end, schedule_days_json
              FROM automation_rules WHERE id = ?1",
         )?;
         stmt.query_row(params![id], Self::map_rule_row).optional()
@@ -2349,13 +2420,14 @@ impl Database {
 
     pub fn upsert_automation_rule(&self, rule: &AutomationRule) -> Result<(), rusqlite::Error> {
         let curve_s = serde_json::to_string(&rule.curve_points).unwrap_or_else(|_| "[]".to_string());
+        let days_s = serde_json::to_string(&rule.schedule_days).unwrap_or_else(|_| "[]".to_string());
         self.conn.execute(
             "INSERT INTO automation_rules (
                 id, site_id, name, description, enabled, rule_type, source_device_id, source_component_id,
                 target_device_id, target_component_id, curve_points_json, operator, threshold, hysteresis,
                 action_value, reset_value, min_delta, cooldown_s, last_triggered_at, last_output_value,
-                trigger_count, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+                trigger_count, created_at, schedule_start, schedule_end, schedule_days_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 description = excluded.description,
@@ -2372,7 +2444,10 @@ impl Database {
                 action_value = excluded.action_value,
                 reset_value = excluded.reset_value,
                 min_delta = excluded.min_delta,
-                cooldown_s = excluded.cooldown_s",
+                cooldown_s = excluded.cooldown_s,
+                schedule_start = excluded.schedule_start,
+                schedule_end = excluded.schedule_end,
+                schedule_days_json = excluded.schedule_days_json",
             params![
                 rule.id,
                 rule.site_id,
@@ -2396,6 +2471,9 @@ impl Database {
                 rule.last_output_value,
                 rule.trigger_count as i64,
                 rule.created_at,
+                rule.schedule_start,
+                rule.schedule_end,
+                days_s,
             ],
         )?;
         Ok(())
@@ -2522,13 +2600,15 @@ impl Database {
             cooldown_s: row.get::<_, i64>(9)?.max(0) as u32,
             last_fired_at: row.get(10)?,
             created_at: row.get(11)?,
+            active_threshold: row.get(12)?,
+            min_active_s: row.get::<_, Option<i64>>(13)?.unwrap_or(30).max(0) as u32,
         })
     }
 
     pub fn list_alert_rules(&self, site_id: &str) -> Result<Vec<AlertRule>, rusqlite::Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, site_id, name, enabled, condition_type, device_id, component_id, threshold,
-                    severity, cooldown_s, last_fired_at, created_at
+                    severity, cooldown_s, last_fired_at, created_at, active_threshold, min_active_s
              FROM alert_rules WHERE site_id = ?1 ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map(params![site_id], Self::map_alert_rule_row)?;
@@ -2542,7 +2622,7 @@ impl Database {
     pub fn get_alert_rule(&self, id: &str) -> Result<Option<AlertRule>, rusqlite::Error> {
         let mut stmt = self.conn.prepare(
             "SELECT id, site_id, name, enabled, condition_type, device_id, component_id, threshold,
-                    severity, cooldown_s, last_fired_at, created_at
+                    severity, cooldown_s, last_fired_at, created_at, active_threshold, min_active_s
              FROM alert_rules WHERE id = ?1",
         )?;
         stmt.query_row(params![id], Self::map_alert_rule_row).optional()
@@ -2552,8 +2632,8 @@ impl Database {
         self.conn.execute(
             "INSERT INTO alert_rules (
                 id, site_id, name, enabled, condition_type, device_id, component_id, threshold,
-                severity, cooldown_s, last_fired_at, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                severity, cooldown_s, last_fired_at, created_at, active_threshold, min_active_s
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 enabled = excluded.enabled,
@@ -2562,7 +2642,9 @@ impl Database {
                 component_id = excluded.component_id,
                 threshold = excluded.threshold,
                 severity = excluded.severity,
-                cooldown_s = excluded.cooldown_s",
+                cooldown_s = excluded.cooldown_s,
+                active_threshold = excluded.active_threshold,
+                min_active_s = excluded.min_active_s",
             params![
                 rule.id,
                 rule.site_id,
@@ -2576,6 +2658,8 @@ impl Database {
                 rule.cooldown_s as i64,
                 rule.last_fired_at,
                 rule.created_at,
+                rule.active_threshold,
+                rule.min_active_s as i64,
             ],
         )?;
         Ok(())
