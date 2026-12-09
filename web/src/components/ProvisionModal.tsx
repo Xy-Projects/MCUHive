@@ -724,9 +724,9 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       rxBuf = '';
       appendLog('✓ MicroPython Raw REPL ready.');
 
-      // Prepare helpers once on the Pico
+      // Prepare helpers once on the Pico (and acquire/feed RP2040/RP2350 hardware WDT if armed!)
       await execRaw(
-        'import gc, os\ntry:\n import binascii as _b\nexcept ImportError:\n import ubinascii as _b\n',
+        'import gc, os, machine\ntry:\n import binascii as _b\nexcept ImportError:\n import ubinascii as _b\n_w = None\ntry:\n _w = machine.WDT(timeout=8300)\nexcept Exception:\n pass\nif _w: _w.feed()\n',
       );
 
       const fileOrder = ['config.json', 'ws_client.py', 'drivers.py', 'main.py'];
@@ -740,17 +740,17 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         const total = utf8Bytes.length;
         appendLog(`Writing ${fname} (0 / ${total} bytes)…`);
 
-        await execRaw(`_f = open(${JSON.stringify(fname)}, "wb")\n`);
+        await execRaw(`if _w: _w.feed()\n_f = open(${JSON.stringify(fname)}, "wb")\n`);
         for (let offset = 0; offset < total; offset += RAW_CHUNK_BYTES) {
           const end = Math.min(offset + RAW_CHUNK_BYTES, total);
           const b64 = bytesToBase64(utf8Bytes.subarray(offset, end));
-          await execRaw(`_f.write(_b.a2b_base64("${b64}"))\n`, 12000);
+          await execRaw(`if _w: _w.feed()\n_f.write(_b.a2b_base64("${b64}"))\n`, 12000);
           const pct = Math.round((end / total) * 100);
           replaceLastLog(`Writing ${fname} (${end} / ${total} bytes · ${pct}%)…`);
         }
 
         const sizeOut = await execRaw(
-          `_f.close()\ndel _f\ngc.collect()\nprint(os.stat(${JSON.stringify(fname)})[6])\n`,
+          `if _w: _w.feed()\n_f.close()\ndel _f\ngc.collect()\nprint(os.stat(${JSON.stringify(fname)})[6])\n`,
         );
         const writtenBytes = Number(sizeOut.trim());
         if (Number.isFinite(writtenBytes) && writtenBytes !== total) {
@@ -760,6 +760,9 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         }
         replaceLastLog(`✓ Deployed ${fname} (${total} bytes verified)`);
       }
+
+      // Feed WDT one last time so main.py gets a full 8.3 s window during soft-reset boot
+      await execRaw('if _w: _w.feed()\n').catch(() => {});
 
       appendLog('Rebooting Pico into MCUHive Agent & streaming live boot logs…');
       rxBuf = '';

@@ -152,6 +152,7 @@
 ## Fixes & Changelog
 
 ### v0.6.5 — Watchdog-Safe Fast I2C Probing (2026-12-09)
+- **Fix (`BUG-010`)**: Fixed WebSerial re-flashing (`ProvisionModal.tsx`) dropping the USB serial connection at ~82% of `main.py` (~8 s) when re-flashing a Pico whose RP2040 hardware watchdog was already armed by acquiring `_w = machine.WDT(timeout=8300)` in Raw REPL and calling `_w.feed()` on every chunk and right before soft-reboot.
 - **Fix (`BUG-009`)**: Fixed RP2040 hardware watchdog reboot loop when an attached I2C sensor (e.g. `L3G4200D`) isn't yet responding on the bus (`scan=[]`) by lowering `SoftI2C` timeout from `50 ms` to `5 ms`, probing only each chip's 2–4 candidate addresses (`_probe_addrs`, `< 20 ms` worst-case) instead of scanning all 112 addresses, throttling missing-sensor re-probes to 5 seconds, skipping `tick_fast()` until initialized, and feeding `wdt` after every sensor read.
 
 ### v0.6.4 — Multi-Axis IMU / L3G4200D Native I2C Drivers, Multi-Channel Telemetry & Side-Panel Scroll Fix (2026-12-09)
