@@ -217,6 +217,8 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [pickCategory, setPickCategory] = useState('All');
   const [pickInlineOnly, setPickInlineOnly] = useState(false);
+  const [pickReadyOnly, setPickReadyOnly] = useState(false);
+  const [pickHideBareIc, setPickHideBareIc] = useState(true);
 
   // Server-backed search results for Step 1 (all 9,200+ catalog parts)
   const [pickItems, setPickItems] = useState<CatalogHardware[]>(catalog);
@@ -306,6 +308,8 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
           q: debouncedSearch || undefined,
           category: pickCategory,
           inline_only: pickInlineOnly,
+          ready_only: pickReadyOnly,
+          hide_bare_ic: pickHideBareIc,
           limit: 36,
           offset,
         });
@@ -320,7 +324,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
         if (id === pickReqRef.current) setPickLoading(false);
       }
     },
-    [debouncedSearch, pickCategory, pickInlineOnly],
+    [debouncedSearch, pickCategory, pickInlineOnly, pickReadyOnly, pickHideBareIc],
   );
 
   useEffect(() => {
@@ -779,6 +783,51 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                   cursor: 'pointer',
                   padding: '6px 9px',
                   borderRadius: 6,
+                  border: `1px solid ${pickReadyOnly ? 'var(--emerald)' : 'var(--border)'}`,
+                  background: pickReadyOnly ? 'rgba(16, 185, 129, 0.14)' : 'var(--bg-subtle)',
+                  color: pickReadyOnly ? 'var(--emerald)' : undefined,
+                }}
+                title="Only show parts ready to run natively or via direct Pico GPIO/ADC/PWM"
+              >
+                <input
+                  type="checkbox"
+                  checked={pickReadyOnly}
+                  onChange={(e) => setPickReadyOnly(e.target.checked)}
+                  style={{ margin: 0 }}
+                />
+                Ready for Pico
+              </label>
+              <label
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 12,
+                  cursor: 'pointer',
+                  padding: '6px 9px',
+                  borderRadius: 6,
+                  border: `1px solid ${pickHideBareIc ? 'var(--accent)' : 'var(--border)'}`,
+                  background: pickHideBareIc ? 'rgba(56, 189, 248, 0.12)' : 'var(--bg-subtle)',
+                }}
+                title="Hide raw SMD/DIP KiCad ICs (uncheck to browse bare semiconductor chips)"
+              >
+                <input
+                  type="checkbox"
+                  checked={pickHideBareIc}
+                  onChange={(e) => setPickHideBareIc(e.target.checked)}
+                  style={{ margin: 0 }}
+                />
+                Hide Bare ICs
+              </label>
+              <label
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 12,
+                  cursor: 'pointer',
+                  padding: '6px 9px',
+                  borderRadius: 6,
                   border: `1px solid ${pickInlineOnly ? 'var(--accent)' : 'var(--border)'}`,
                   background: pickInlineOnly ? 'rgba(56, 189, 248, 0.12)' : 'var(--bg-subtle)',
                 }}
@@ -838,7 +887,32 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                           ? `Pins: ${item.pin_requirements.map((r) => `GP${r.recommended_gpio} (${r.role})`).join(', ')}`
                           : 'Inline / Power-Rail Part'}
                       </span>
-                      <div style={{ display: 'flex', gap: 4 }}>
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                        {item.verification === 'verified' && (
+                          <span className="tag" style={{ fontSize: 9.5, color: 'var(--emerald)', borderColor: 'var(--emerald)' }}>
+                            ✓ Verified
+                          </span>
+                        )}
+                        {item.verification === 'inferred' && (
+                          <span className="tag" style={{ fontSize: 9.5, color: 'var(--amber-text)', borderColor: 'var(--amber)' }}>
+                            Verify Silkscreen
+                          </span>
+                        )}
+                        {item.driver_support === 'native' && (
+                          <span className="tag" style={{ fontSize: 9.5, color: 'var(--emerald)', borderColor: 'var(--emerald)' }}>
+                            Native Driver
+                          </span>
+                        )}
+                        {item.driver_support === 'wiring_only' && (
+                          <span className="tag" style={{ fontSize: 9.5, color: 'var(--text-muted)' }}>
+                            Wiring Only
+                          </span>
+                        )}
+                        {item.form_factor === 'bare_ic' && (
+                          <span className="tag" style={{ fontSize: 9.5, color: 'var(--amber-text)', borderColor: 'var(--amber)' }}>
+                            Bare IC
+                          </span>
+                        )}
                         {defInline > 0 && (
                           <span className="badge-optional">+{defInline} inline</span>
                         )}
@@ -916,6 +990,32 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {(selectedCatalog.verification === 'inferred' ||
+                    selectedCatalog.form_factor === 'bare_ic' ||
+                    selectedCatalog.driver_support === 'wiring_only') && (
+                    <div className="callout warning" style={{ fontSize: 11.5, padding: '8px 10px' }}>
+                      {selectedCatalog.verification === 'inferred' && (
+                        <div>
+                          <strong>Silkscreen Check Recommended:</strong> This entry was indexed from a vendor listing
+                          without a machine-readable schematic pinout — confirm pin labels against your physical board
+                          or datasheet before powering on.
+                        </div>
+                      )}
+                      {selectedCatalog.form_factor === 'bare_ic' && (
+                        <div>
+                          <strong>Bare Semiconductor IC:</strong> This KiCad entry is a raw IC package rather than a
+                          wired breakout board — verify you have a breakout PCB, pull-ups, and 100 nF decoupling.
+                        </div>
+                      )}
+                      {selectedCatalog.driver_support === 'wiring_only' && (
+                        <div>
+                          <strong>Wiring Guide Mode:</strong> A dedicated MicroPython driver isn't bundled for this bus
+                          chip yet — MCUHive will still probe I2C ACK live on your Pico so you can verify your wiring!
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {selectedCatalog.pin_guide && selectedCatalog.pin_guide.length > 0 && (
                     <PinWiringGuide

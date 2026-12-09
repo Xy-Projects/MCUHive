@@ -1,6 +1,7 @@
 use crate::models::{
-    adc_pico_w_gpios, valid_pico_w_gpios, CalibrationCurve, CatalogHardware, CompanionHardware,
-    ComponentConfig, ComponentKind, InlineComponent, ModulePinGuide, PinBinding, PinRequirement,
+    adc_pico_w_gpios, valid_pico_w_gpios, CalibrationCurve, CatalogHardware,
+    CatalogValidationIssue, CompanionHardware, ComponentConfig, ComponentKind, InlineComponent,
+    ModulePinGuide, PinBinding, PinRequirement,
 };
 use flate2::read::GzDecoder;
 use serde::Serialize;
@@ -34,7 +35,12 @@ pub struct CatalogSearchParams {
     pub category: Option<String>,
     pub source: Option<String>,
     pub kind: Option<String>,
+    pub verification: Option<String>,
+    pub form_factor: Option<String>,
+    pub driver_support: Option<String>,
     pub inline_only: bool,
+    pub ready_only: bool,
+    pub hide_bare_ic: bool,
     pub limit: usize,
     pub offset: usize,
 }
@@ -260,74 +266,348 @@ fn enrich_flagship_item(item: &mut CatalogHardware) {
         _ => {}
     }
 
+    // All hand-curated Rust flagship entries are Verified + Native/Generic Pico-ready
+    item.verification = "verified".to_string();
+    item.form_factor = if item.is_inline_part || item.kind == ComponentKind::PassiveComponent {
+        "passive".to_string()
+    } else if matches!(
+        item.kind,
+        ComponentKind::FanController | ComponentKind::RelaySwitch
+    ) || item.category == "Motors, Servos & Actuators"
+    {
+        "module".to_string()
+    } else {
+        "breakout".to_string()
+    };
+    item.driver_support = match item.id.as_str() {
+        "emc2101_fan"
+        | "bme280_climate"
+        | "mcp9808_temp"
+        | "sht40_climate"
+        | "aht20_climate"
+        | "ina219_power"
+        | "sparkfun_qwiic_relay"
+        | "neopixel_ws2812b"
+        | "ds18b20_temp" => "native".to_string(),
+        "scd40_co2" | "stemma_soil_moisture" => "wiring_only".to_string(),
+        _ => "generic_io".to_string(),
+    };
+
     // Auto-populate structured pin_guide for flagship catalog items so every card has a Pin-by-Pin Wiring Guide
     if item.pin_guide.is_empty() {
-        let phys_pin = |g: u8| -> Option<u8> {
-            match g {
-                0 => Some(1), 1 => Some(2), 2 => Some(4), 3 => Some(5), 4 => Some(6),
-                5 => Some(7), 6 => Some(9), 7 => Some(10), 8 => Some(11), 9 => Some(12),
-                10 => Some(14), 11 => Some(15), 12 => Some(16), 13 => Some(17),
-                14 => Some(19), 15 => Some(20), 16 => Some(21), 17 => Some(22),
-                18 => Some(24), 19 => Some(25), 20 => Some(26), 21 => Some(27),
-                22 => Some(29), 26 => Some(31), 27 => Some(32), 28 => Some(34),
-                _ => None,
-            }
-        };
-        let low_sv = item.supply_voltage.to_lowercase();
-        let is_5v = (low_sv.contains("5v") || low_sv.contains("vbus")) && !low_sv.contains("3.3v");
-        let is_ext = low_sv.contains("12v") || low_sv.contains("24v") || low_sv.contains("external");
-        let is_adc = !item.pin_requirements.is_empty()
-            && item.pin_requirements.iter().all(|p| p.mode == "adc" || p.mode == "adc_ac_rms");
+        ensure_pin_guide(item);
+    }
+}
 
-        if is_ext {
-            item.pin_guide.push(ModulePinGuide {
-                pin: "V+ / VMOT".into(),
-                target: "External Power Supply (+)".into(),
-                category: "external".into(),
-                pin_role: None,
-                notes: format!("External power rail ({}) — do not feed directly from Pico 3V3.", item.supply_voltage),
-            });
+pub fn ensure_pin_guide(item: &mut CatalogHardware) {
+    if !item.pin_guide.is_empty() || item.pin_requirements.is_empty() {
+        return;
+    }
+    let phys_pin = |g: u8| -> Option<u8> {
+        match g {
+            0 => Some(1), 1 => Some(2), 2 => Some(4), 3 => Some(5), 4 => Some(6),
+            5 => Some(7), 6 => Some(9), 7 => Some(10), 8 => Some(11), 9 => Some(12),
+            10 => Some(14), 11 => Some(15), 12 => Some(16), 13 => Some(17),
+            14 => Some(19), 15 => Some(20), 16 => Some(21), 17 => Some(22),
+            18 => Some(24), 19 => Some(25), 20 => Some(26), 21 => Some(27),
+            22 => Some(29), 26 => Some(31), 27 => Some(32), 28 => Some(34),
+            _ => None,
         }
+    };
+    let low_sv = item.supply_voltage.to_lowercase();
+    let is_5v = (low_sv.contains("5v") || low_sv.contains("vbus")) && !low_sv.contains("3.3v");
+    let is_ext = low_sv.contains("12v") || low_sv.contains("24v") || low_sv.contains("external");
+    let is_adc = item
+        .pin_requirements
+        .iter()
+        .all(|p| p.mode == "adc" || p.mode == "adc_ac_rms");
+
+    if is_ext {
         item.pin_guide.push(ModulePinGuide {
-            pin: if is_5v { "VCC / 5V".into() } else { "VCC / 3V3".into() },
-            target: if is_5v { "Pico VBUS 5V (Pin 40) or Ext 5V".into() } else { "Pico 3V3 (Pin 36)".into() },
-            category: "power".into(),
+            pin: "V+ / VMOT".into(),
+            target: "External Power Supply (+)".into(),
+            category: "external".into(),
             pin_role: None,
-            notes: format!("Logic/board supply ({}).", item.supply_voltage),
+            notes: format!(
+                "External power rail ({}) — do not feed directly from Pico 3V3.",
+                item.supply_voltage
+            ),
         });
+    }
+    item.pin_guide.push(ModulePinGuide {
+        pin: if is_5v { "VCC / 5V".into() } else { "VCC / 3V3".into() },
+        target: if is_5v {
+            "Pico VBUS 5V (Pin 40) or Ext 5V".into()
+        } else {
+            "Pico 3V3 (Pin 36)".into()
+        },
+        category: "power".into(),
+        pin_role: None,
+        notes: format!("Logic/board supply ({}).", item.supply_voltage),
+    });
+    item.pin_guide.push(ModulePinGuide {
+        pin: "GND".into(),
+        target: if is_adc {
+            "Pico AGND (Pin 33)".into()
+        } else {
+            "Pico GND (Pin 38)".into()
+        },
+        category: "ground".into(),
+        pin_role: None,
+        notes: if is_adc {
+            "Analog ground reference for cleaner ADC readings.".into()
+        } else {
+            "Common ground shared with Pico and any external PSU.".into()
+        },
+    });
+    for pr in &item.pin_requirements {
+        let p_str = phys_pin(pr.recommended_gpio)
+            .map(|p| format!("Pico GP{} (Pin {})", pr.recommended_gpio, p))
+            .unwrap_or_else(|| format!("Pico GP{}", pr.recommended_gpio));
         item.pin_guide.push(ModulePinGuide {
-            pin: "GND".into(),
-            target: if is_adc { "Pico AGND (Pin 33)".into() } else { "Pico GND (Pin 38)".into() },
-            category: "ground".into(),
-            pin_role: None,
-            notes: if is_adc {
-                "Analog ground reference for cleaner ADC readings.".into()
-            } else {
-                "Common ground shared with Pico and any external PSU.".into()
-            },
+            pin: pr.role.to_uppercase(),
+            target: p_str,
+            category: "gpio".into(),
+            pin_role: Some(pr.role.clone()),
+            notes: format!("{} ({}).", pr.label, pr.mode),
         });
-        for pr in &item.pin_requirements {
-            let p_str = phys_pin(pr.recommended_gpio)
-                .map(|p| format!("Pico GP{} (Pin {})", pr.recommended_gpio, p))
-                .unwrap_or_else(|| format!("Pico GP{}", pr.recommended_gpio));
-            item.pin_guide.push(ModulePinGuide {
-                pin: pr.role.to_uppercase(),
-                target: p_str,
-                category: "gpio".into(),
-                pin_role: Some(pr.role.clone()),
-                notes: format!("{} ({}).", pr.label, pr.mode),
-            });
+    }
+    if item.kind == ComponentKind::RelaySwitch {
+        item.pin_guide.push(ModulePinGuide {
+            pin: "COM / NO / NC".into(),
+            target: "External Switched Load".into(),
+            category: "external".into(),
+            pin_role: None,
+            notes: "Isolated relay output contacts — connect your external AC/DC load here, NOT to Pico.".into(),
+        });
+    }
+}
+
+/// Validates a catalog hardware definition against Pico W / Pico 2 W electrical & schema invariants.
+pub fn validate_catalog_item(item: &CatalogHardware, item_index: usize) -> Vec<CatalogValidationIssue> {
+    let mut issues = Vec::new();
+    let valid_gpios = valid_pico_w_gpios();
+    let adc_gpios = adc_pico_w_gpios();
+    let valid_modes = [
+        "pwm",
+        "digital_out",
+        "digital_in",
+        "adc",
+        "adc_ac_rms",
+        "pulse_in",
+        "i2c_sda",
+        "i2c_scl",
+        "onewire",
+        "ultrasonic_1pin",
+        "ultrasonic_echo",
+    ];
+    let push = |issues: &mut Vec<CatalogValidationIssue>, severity: &str, field: &str, msg: String| {
+        issues.push(CatalogValidationIssue {
+            item_index,
+            item_id: item.id.clone(),
+            item_name: item.name.clone(),
+            severity: severity.to_string(),
+            field: field.to_string(),
+            message: msg,
+        });
+    };
+
+    if item.name.trim().is_empty() {
+        push(&mut issues, "error", "name", "Part name cannot be empty.".into());
+    }
+    if item.category.trim().is_empty() {
+        push(&mut issues, "warning", "category", "Missing category; recommended to classify part.".into());
+    }
+
+    let mut seen_rec: HashSet<u8> = HashSet::new();
+    for pr in &item.pin_requirements {
+        if pr.role.trim().is_empty() {
+            push(&mut issues, "error", "pin_requirements", "Pin requirement is missing a role name.".into());
         }
-        if item.kind == ComponentKind::RelaySwitch {
-            item.pin_guide.push(ModulePinGuide {
-                pin: "COM / NO / NC".into(),
-                target: "External Switched Load".into(),
-                category: "external".into(),
-                pin_role: None,
-                notes: "Isolated relay output contacts — connect your external AC/DC load here, NOT to Pico.".into(),
-            });
+        if !valid_modes.contains(&pr.mode.as_str()) {
+            push(
+                &mut issues,
+                "error",
+                "pin_requirements",
+                format!("Unsupported pin mode '{}' on role '{}'.", pr.mode, pr.role),
+            );
+        }
+        if !valid_gpios.contains(&pr.recommended_gpio) {
+            push(
+                &mut issues,
+                "error",
+                "pin_requirements",
+                format!("Invalid Raspberry Pi Pico GPIO GP{} on role '{}'.", pr.recommended_gpio, pr.role),
+            );
+        } else if !seen_rec.insert(pr.recommended_gpio) {
+            push(
+                &mut issues,
+                "error",
+                "pin_requirements",
+                format!("Duplicate recommended_gpio GP{} within the same part.", pr.recommended_gpio),
+            );
+        }
+        if pr.mode == "adc" || pr.mode == "adc_ac_rms" {
+            if !adc_gpios.contains(&pr.recommended_gpio) {
+                push(
+                    &mut issues,
+                    "error",
+                    "pin_requirements",
+                    format!(
+                        "ADC mode '{}' on role '{}' requires GP26, GP27, or GP28 (got GP{}).",
+                        pr.mode, pr.role, pr.recommended_gpio
+                    ),
+                );
+            }
+            if pr.allowed_gpios.iter().any(|g| !adc_gpios.contains(g)) {
+                push(
+                    &mut issues,
+                    "error",
+                    "pin_requirements",
+                    format!("ADC role '{}' lists non-ADC pins in allowed_gpios (only GP26–GP28 support ADC).", pr.role),
+                );
+            }
+        } else if pr.allowed_gpios.iter().any(|g| !valid_gpios.contains(g)) {
+            push(
+                &mut issues,
+                "error",
+                "pin_requirements",
+                format!("Role '{}' contains invalid Pico GPIOs in allowed_gpios.", pr.role),
+            );
         }
     }
+
+    // Unit sanity check
+    let blob_l = format!("{} {} {}", item.name, item.description, item.part_number).to_lowercase();
+    if item.default_config.unit == "°F"
+        && item.kind != ComponentKind::TemperatureSensor
+        && !["temp", "therm", "bme", "bmp", "sht", "dht", "aht", "ds18", "mcp98", "tmp", "ntc", "mlx906", "max6675", "ds3231"]
+            .iter()
+            .any(|k| blob_l.contains(k))
+    {
+        push(
+            &mut issues,
+            "warning",
+            "default_config.unit",
+            "Non-temperature part uses unit '°F' — verify unit/scale/offset.".into(),
+        );
+    }
+
+    // 5V-only safety check
+    let sv_l = item.supply_voltage.to_lowercase();
+    let is_5v_only = (sv_l.contains("5v") || sv_l.contains("5.0v"))
+        && !["3.3", "3v3", "1.8v", "2.5v", "passive", "diode", "regulator", "buck", "→", "↔"]
+            .iter()
+            .any(|k| sv_l.contains(k));
+    if is_5v_only && !item.is_inline_part && !item.pin_requirements.is_empty() {
+        let wn_l = item.wiring_notes.to_lowercase();
+        let has_prot = !item.default_inline_components.is_empty()
+            || !item.companion_hardware.is_empty()
+            || ["3.3v", "level", "divider", "2n2222", "bss138", "74ahct"]
+                .iter()
+                .any(|k| wn_l.contains(k));
+        if !has_prot {
+            push(
+                &mut issues,
+                "warning",
+                "wiring_notes",
+                "5V-only module has no 3.3V Pico GPIO protection note or inline level-shifter/divider recipe.".into(),
+            );
+        }
+    }
+
+    if !item.pin_requirements.is_empty() && item.pin_guide.is_empty() {
+        push(
+            &mut issues,
+            "warning",
+            "pin_guide",
+            "No pin_guide provided — MCUHive will auto-synthesize basic pin-by-pin wiring rows on import.".into(),
+        );
+    }
+
+    issues
+}
+
+/// Gold-standard documented catalog pack template for users authoring or importing custom hardware packs.
+pub fn catalog_pack_template() -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1,
+        "pack_kind": "mcuhive_catalog_pack",
+        "notes": "MCUHive Gold-Standard Custom Hardware Pack Template. Edit or replace these 3 annotated examples and import via Catalog -> Import Pack. Built-in IDs can also be overridden locally by reusing their id.",
+        "items": [
+            {
+                "id": "custom_example_i2c_bme280",
+                "name": "Example: BME280 I2C Temp/Humidity/Pressure Breakout",
+                "manufacturer": "Bosch / Generic",
+                "part_number": "GY-BME280-3.3",
+                "category": "Temperature & Climate",
+                "kind": "temperature_sensor",
+                "description": "3.3V I2C environmental sensor breakout with native MCUHive MicroPython driver support.",
+                "supply_voltage": "3.3V DC (Pico 3V3 Pin 36)",
+                "wiring_notes": "VCC -> Pico 3V3 (Pin 36), GND -> Pin 38, SDA -> GP4 (Pin 6), SCL -> GP5 (Pin 7), CSB -> 3V3 (I2C mode), SDO -> GND (0x76) or 3V3 (0x77).",
+                "formula_description": "Raw °C × 1.8 + 32 -> °F",
+                "driver_hint": "bme280_i2c",
+                "purchase_url": "https://www.adafruit.com/product/2652",
+                "vendor": "Adafruit",
+                "datasheet_url": "https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bme280-ds002.pdf",
+                "i2c_addresses": ["0x76", "0x77"],
+                "source": "Custom",
+                "verification": "verified",
+                "form_factor": "breakout",
+                "driver_support": "native",
+                "is_inline_part": false,
+                "pin_requirements": [
+                    { "role": "sda", "label": "I2C SDA", "mode": "i2c_sda", "recommended_gpio": 4, "allowed_gpios": [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 26], "required": true },
+                    { "role": "scl", "label": "I2C SCL", "mode": "i2c_scl", "recommended_gpio": 5, "allowed_gpios": [1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 27], "required": true }
+                ],
+                "pin_guide": [
+                    { "pin": "VCC", "target": "Pico 3V3 (Pin 36)", "category": "power", "notes": "3.3V regulated supply." },
+                    { "pin": "GND", "target": "Pico GND (Pin 38)", "category": "ground", "notes": "Common ground." },
+                    { "pin": "SDA", "target": "Pico GP4 (Pin 6)", "category": "gpio", "pin_role": "sda", "notes": "I2C data line." },
+                    { "pin": "SCL", "target": "Pico GP5 (Pin 7)", "category": "gpio", "pin_role": "scl", "notes": "I2C clock line." },
+                    { "pin": "CSB", "target": "Tie to Pico 3V3 (Pin 36)", "category": "tie", "notes": "Pull HIGH to enable I2C mode." },
+                    { "pin": "SDO", "target": "Tie to GND (0x76) or 3V3 (0x77)", "category": "tie", "notes": "Selects I2C address." }
+                ],
+                "companion_hardware": [],
+                "default_inline_components": [],
+                "default_config": { "unit": "°F", "scale": 1.8, "offset": 32.0, "min_value": -40.0, "max_value": 185.0, "poll_interval_ms": 2000, "invert": false },
+                "secondary_unit": "%RH"
+            },
+            {
+                "id": "custom_example_5v_sensor_divider",
+                "name": "Example: 5V Ultrasonic / Analog Module with 3.3V Divider",
+                "manufacturer": "Generic",
+                "part_number": "MY-5V-SENSOR",
+                "category": "Distance & Proximity",
+                "kind": "analog_sensor",
+                "description": "Template showing how to declare a 5V-powered sensor with mandatory 3.3V Pico protection passives.",
+                "supply_voltage": "5V DC (Pico VBUS Pin 40) — protect 5V output with divider",
+                "wiring_notes": "Power VCC from Pico VBUS 5V (Pin 40) and GND to Pin 38. Scale 5V OUT down to 3.0V via 2.2 kΩ + 3.3 kΩ resistor divider before Pico GP26 (ADC0).",
+                "formula_description": "V_adc × (5.5 / 3.3) = original 0–5V sensor voltage",
+                "driver_hint": "adc_generic",
+                "i2c_addresses": [],
+                "source": "Custom",
+                "verification": "verified",
+                "form_factor": "module",
+                "driver_support": "generic_io",
+                "is_inline_part": false,
+                "pin_requirements": [
+                    { "role": "adc", "label": "Scaled Analog Out (ADC0)", "mode": "adc", "recommended_gpio": 26, "allowed_gpios": [26, 27, 28], "required": true }
+                ],
+                "pin_guide": [
+                    { "pin": "VCC", "target": "Pico VBUS 5V (Pin 40)", "category": "power", "notes": "5V module supply." },
+                    { "pin": "GND", "target": "Pico AGND (Pin 33)", "category": "ground", "notes": "Analog ground reference." },
+                    { "pin": "OUT", "target": "Pico GP26 (Pin 31) via 2.2k/3.3k divider", "category": "gpio", "pin_role": "adc", "notes": "Never feed raw 5V directly into a Pico GPIO!" }
+                ],
+                "companion_hardware": [],
+                "default_inline_components": [
+                    { "id": "ex_r_top", "catalog_id": "passive_res_2_2k", "name": "2.2 kΩ 1/4W 1% Metal Film Resistor", "part_type": "resistor", "value": "2.2 kΩ", "placement": "voltage_divider", "pin_role": "adc", "quantity": 1, "notes": "Series from 5V sensor OUT to GP26." },
+                    { "id": "ex_r_bot", "catalog_id": "passive_res_3_3k", "name": "3.3 kΩ 1/4W 1% Metal Film Resistor", "part_type": "resistor", "value": "3.3 kΩ", "placement": "voltage_divider", "pin_role": "adc", "quantity": 1, "notes": "From GP26 to AGND (scales 5V -> 3.0V)." }
+                ],
+                "default_config": { "unit": "V", "scale": 1.6667, "offset": 0.0, "min_value": 0.0, "max_value": 5.0, "poll_interval_ms": 1000, "invert": false }
+            }
+        ]
+    })
 }
 
 pub fn catalog_index() -> &'static CatalogIndex {
@@ -506,6 +786,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -583,6 +866,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -651,6 +937,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -714,6 +1003,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -775,6 +1067,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -834,6 +1129,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -893,6 +1191,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -952,6 +1253,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1011,6 +1315,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1061,6 +1368,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1127,6 +1437,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1178,6 +1491,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1230,6 +1546,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1282,6 +1601,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1341,6 +1663,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1398,6 +1723,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1456,6 +1784,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1518,6 +1849,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1579,6 +1913,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1638,6 +1975,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1687,6 +2027,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1736,6 +2079,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1792,6 +2138,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1850,6 +2199,9 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             image_url: None,
             i2c_addresses: vec![],
             source: "Curated".to_string(),
+            verification: "verified".to_string(),
+            form_factor: "breakout".to_string(),
+            driver_support: "generic_io".to_string(),
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
@@ -1956,12 +2308,29 @@ pub fn search_catalog(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+    let ver_filter = params
+        .verification
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+    let ff_filter = params
+        .form_factor
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+    let drv_filter = params
+        .driver_support
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+
+    let custom_ids: HashSet<&str> = custom_items.iter().map(|c| c.id.as_str()).collect();
 
     let mut cat_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut src_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut inline_part_count = 0usize;
 
-    // Collect facet totals across all parts (custom + embedded)
+    // Collect facet totals across all parts (custom overrides deduplicate against built-in IDs)
     for item in custom_items {
         *cat_counts.entry(item.category.clone()).or_insert(0) += 1;
         *src_counts.entry("Custom".to_string()).or_insert(0) += 1;
@@ -1969,7 +2338,12 @@ pub fn search_catalog(
             inline_part_count += 1;
         }
     }
+    let mut builtin_non_overridden = 0usize;
     for item in &idx.items {
+        if custom_ids.contains(item.id.as_str()) {
+            continue;
+        }
+        builtin_non_overridden += 1;
         *cat_counts.entry(item.category.clone()).or_insert(0) += 1;
         *src_counts.entry(item.source.clone()).or_insert(0) += 1;
         if item.is_inline_part || item.kind == ComponentKind::PassiveComponent {
@@ -1979,6 +2353,15 @@ pub fn search_catalog(
 
     let score_item = |item: &CatalogHardware, haystack: &str| -> Option<i32> {
         if params.inline_only && !item.is_inline_part && item.kind != ComponentKind::PassiveComponent
+        {
+            return None;
+        }
+        if params.hide_bare_ic && item.form_factor.eq_ignore_ascii_case("bare_ic") {
+            return None;
+        }
+        if params.ready_only
+            && (item.driver_support.eq_ignore_ascii_case("wiring_only")
+                || item.form_factor.eq_ignore_ascii_case("bare_ic"))
         {
             return None;
         }
@@ -1998,13 +2381,45 @@ pub fn search_catalog(
                 return None;
             }
         }
+        if let Some(vf) = ver_filter {
+            if !item.verification.eq_ignore_ascii_case(vf) {
+                return None;
+            }
+        }
+        if let Some(fff) = ff_filter {
+            if !item.form_factor.eq_ignore_ascii_case(fff) {
+                return None;
+            }
+        }
+        if let Some(df) = drv_filter {
+            if !item.driver_support.eq_ignore_ascii_case(df) {
+                return None;
+            }
+        }
 
+        // Phase 7: Trust-first ranking (Verified + Native Breakout ranks ahead of inferred listings & bare ICs)
         let mut score: i32 = match (item.custom, item.source.as_str()) {
-            (true, _) => 90,
+            (true, _) => 95,
             (_, "Curated") => 80,
-            (_, "Adafruit") => 40,
-            (_, "SparkFun") => 35,
-            _ => 20,
+            (_, "Adafruit") => 42,
+            (_, "SparkFun") => 38,
+            (_, "Fritzing") => 36,
+            _ => 22,
+        };
+        score += match item.verification.as_str() {
+            "verified" => 48,
+            "schematic" => 20,
+            _ => 0,
+        };
+        score += match item.driver_support.as_str() {
+            "native" => 28,
+            "generic_io" => 10,
+            _ => 0,
+        };
+        score += match item.form_factor.as_str() {
+            "breakout" | "module" => 14,
+            "bare_ic" => -14,
+            _ => 0,
         };
 
         if !tokens.is_empty() {
@@ -2032,7 +2447,7 @@ pub fn search_catalog(
         Some(score)
     };
 
-    // Match custom items + embedded items
+    // Match custom items + non-overridden embedded items
     enum RefItem<'a> {
         Custom(&'a CatalogHardware),
         BuiltIn(usize),
@@ -2049,6 +2464,9 @@ pub fn search_catalog(
         }
     }
     for (i, item) in idx.items.iter().enumerate() {
+        if custom_ids.contains(item.id.as_str()) {
+            continue;
+        }
         if let Some(sc) = score_item(item, &idx.haystacks[i]) {
             matched.push((sc, seq, RefItem::BuiltIn(i)));
             seq += 1;
@@ -2083,7 +2501,7 @@ pub fn search_catalog(
     CatalogSearchResult {
         items,
         total,
-        total_catalog_count: idx.items.len() + custom_items.len(),
+        total_catalog_count: builtin_non_overridden + custom_items.len(),
         inline_part_count,
         categories,
         sources,
@@ -2369,14 +2787,32 @@ mod tests {
         assert!(rs_us.default_inline_components.len() >= 2);
         assert!(rs_us.pin_guide.len() >= 3);
 
-        // Verify L3G4200D Fritzing entry now resolves to I2C with °/s unit and complete pin-by-pin guide
+        // Verify L3G4200D Fritzing entry now resolves to Verified + Native I2C with °/s unit and complete pin-by-pin guide
         let l3g = find_catalog_item("fz_l3g4200d_breakout_v10", &[]).expect("L3G4200D present");
         assert!(l3g.pin_requirements.iter().any(|p| p.mode == "i2c_sda"));
         assert!(l3g.i2c_addresses.contains(&"0x68".to_string()));
         assert_eq!(l3g.default_config.unit, "°/s");
         assert_eq!(l3g.default_config.scale, 1.0);
+        assert_eq!(l3g.verification, "verified");
+        assert_eq!(l3g.driver_support, "native");
         assert!(l3g.pin_guide.iter().any(|g| g.pin == "CS" && g.category == "tie"));
         assert!(l3g.pin_guide.iter().any(|g| g.pin == "SDO" && g.category == "tie"));
+
+        // Verify Phase 7 trust metadata & zero validation errors on flagship + key parts
+        for id in ["bme280_climate", "yhdc_sct013_000", "hw803_jqc3f_relay", "fz_l3g4200d_breakout_v10"] {
+            let item = find_catalog_item(id, &[]).expect("key part present");
+            let errs: Vec<_> = validate_catalog_item(&item, 0)
+                .into_iter()
+                .filter(|i| i.severity == "error")
+                .collect();
+            assert!(errs.is_empty(), "Unexpected validation errors for {}: {:?}", id, errs);
+        }
+
+        // Verify KiCad LaTeX subscript fix (LM35 V_{OUT} -> VOUT mapped to Pico GP26)
+        if let Some(lm35) = find_catalog_item("kc_sensor_temperature_lm35_d", &[]) {
+            assert_eq!(lm35.form_factor, "bare_ic");
+            assert!(lm35.pin_guide.iter().any(|g| g.category == "gpio" && g.pin == "VOUT"));
+        }
 
         // Verify recipes resolve real catalog items
         let recipes = interfacing_recipes();

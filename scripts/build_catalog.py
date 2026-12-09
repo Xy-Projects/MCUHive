@@ -40,7 +40,9 @@ if str(SCRIPT_DIR) not in sys.path:
 from pin_intelligence import (
     KNOWN_I2C_ADDRESSES,
     analyze_raw_pinout,
+    enrich_and_classify_item,
     format_wiring_summary,
+    is_non_attachable_item,
     make_guide_row,
     synthesize_pin_guide_from_item,
 )
@@ -2476,18 +2478,22 @@ def main() -> None:
     )
     print(f"    [11/11] The Pi Hut Public JSON Catalog:     {len(pihut)} parts")
 
-    # Merge, enforce unique IDs, and ensure 100% of items have a Pin-by-Pin Wiring Guide
+    # Merge, prune storefront noise, cross-enrich chips, classify trust tiers, and enforce unique IDs
     all_items: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     pin_guided_cnt = 0
+    pruned_cnt = 0
     for item in (basics + commodity + adafruit + kicad + sparkfun + fritzing + esphome + radioshack + pimoroni + m5stack + pihut):
         cid = item["id"]
         if cid in seen_ids:
             continue
+        if is_non_attachable_item(item):
+            pruned_cnt += 1
+            continue
         seen_ids.add(cid)
-        guide = synthesize_pin_guide_from_item(item)
-        item["pin_guide"] = guide
-        if guide:
+        had_raw_guide = bool(item.get("pin_guide"))
+        enrich_and_classify_item(item, had_raw_guide)
+        if item.get("pin_guide"):
             pin_guided_cnt += 1
         all_items.append(item)
 
@@ -2499,19 +2505,28 @@ def main() -> None:
     # Print breakdown
     by_cat: dict[str, int] = {}
     by_src: dict[str, int] = {}
+    by_ver: dict[str, int] = {}
+    by_ff: dict[str, int] = {}
+    by_drv: dict[str, int] = {}
     inline_cnt = 0
     i2c_cnt = 0
     for it in all_items:
         by_cat[it["category"]] = by_cat.get(it["category"], 0) + 1
         by_src[it["source"]] = by_src.get(it["source"], 0) + 1
+        by_ver[it["verification"]] = by_ver.get(it["verification"], 0) + 1
+        by_ff[it["form_factor"]] = by_ff.get(it["form_factor"], 0) + 1
+        by_drv[it["driver_support"]] = by_drv.get(it["driver_support"], 0) + 1
         if it["is_inline_part"]:
             inline_cnt += 1
         if it["i2c_addresses"]:
             i2c_cnt += 1
 
-    print(f"\n==> Wrote {len(all_items):,} catalog parts to {OUT_GZ.relative_to(ROOT_DIR)}")
+    print(f"\n==> Wrote {len(all_items):,} catalog parts to {OUT_GZ.relative_to(ROOT_DIR)} (pruned {pruned_cnt:,} non-attachable store items)")
     print(f"    Raw JSON: {len(raw_json)/1024:.1f} KB | Gzipped: {OUT_GZ.stat().st_size/1024:.1f} KB")
     print(f"    Inline/Passive parts: {inline_cnt:,} | I2C-addressed: {i2c_cnt:,} | With Pin-by-Pin Guide: {pin_guided_cnt:,}")
+    print("    By Verification:", by_ver)
+    print("    By Form Factor: ", by_ff)
+    print("    By Driver:      ", by_drv)
     print("    By Source:", dict(sorted(by_src.items(), key=lambda x: -x[1])))
     print("    By Category:")
     for k, v in sorted(by_cat.items(), key=lambda x: -x[1]):

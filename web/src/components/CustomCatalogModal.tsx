@@ -5,46 +5,58 @@ import type { CatalogHardware, CompanionHardware, ComponentKind, PinRequirement 
 
 interface CustomCatalogModalProps {
   validGpios: number[];
+  initialItem?: CatalogHardware | null;
   onClose: () => void;
   onSaved: () => void;
 }
 
 export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
   validGpios,
+  initialItem,
   onClose,
   onSaved,
 }) => {
-  const [name, setName] = useState('');
-  const [manufacturer, setManufacturer] = useState('');
-  const [partNumber, setPartNumber] = useState('');
-  const [category, setCategory] = useState('Temperature & Climate');
-  const [kind, setKind] = useState<ComponentKind>('temperature_sensor');
-  const [supplyVoltage, setSupplyVoltage] = useState('3.3V (Pico Pin 36)');
-  const [description, setDescription] = useState('');
-  const [wiringNotes, setWiringNotes] = useState('');
-  const [formulaDescription, setFormulaDescription] = useState('scaled = (raw × scale) + offset');
-  const [purchaseUrl, setPurchaseUrl] = useState('');
-  const [datasheetUrl, setDatasheetUrl] = useState('');
-  const [vendor, setVendor] = useState('');
-  const [electricalValue, setElectricalValue] = useState('');
-  const [isInlinePart, setIsInlinePart] = useState(false);
+  const [name, setName] = useState(initialItem?.name ?? '');
+  const [manufacturer, setManufacturer] = useState(initialItem?.manufacturer ?? '');
+  const [partNumber, setPartNumber] = useState(initialItem?.part_number ?? '');
+  const [category, setCategory] = useState(initialItem?.category ?? 'Temperature & Climate');
+  const [kind, setKind] = useState<ComponentKind>(initialItem?.kind ?? 'temperature_sensor');
+  const [supplyVoltage, setSupplyVoltage] = useState(
+    initialItem?.supply_voltage ?? '3.3V (Pico Pin 36)',
+  );
+  const [description, setDescription] = useState(initialItem?.description ?? '');
+  const [wiringNotes, setWiringNotes] = useState(initialItem?.wiring_notes ?? '');
+  const [formulaDescription, setFormulaDescription] = useState(
+    initialItem?.formula_description ?? 'scaled = (raw × scale) + offset',
+  );
+  const [purchaseUrl, setPurchaseUrl] = useState(initialItem?.purchase_url ?? '');
+  const [datasheetUrl, setDatasheetUrl] = useState(initialItem?.datasheet_url ?? '');
+  const [vendor, setVendor] = useState(initialItem?.vendor ?? '');
+  const [electricalValue, setElectricalValue] = useState(initialItem?.electrical_value ?? '');
+  const [isInlinePart, setIsInlinePart] = useState(Boolean(initialItem?.is_inline_part));
 
-  const [unit, setUnit] = useState('°F');
-  const [scale, setScale] = useState(1.0);
-  const [offset, setOffset] = useState(0.0);
+  const [unit, setUnit] = useState(initialItem?.default_config?.unit ?? '°F');
+  const [scale, setScale] = useState(initialItem?.default_config?.scale ?? 1.0);
+  const [offset, setOffset] = useState(initialItem?.default_config?.offset ?? 0.0);
 
-  const [pins, setPins] = useState<PinRequirement[]>([
-    {
-      role: 'signal',
-      label: 'Signal Pin',
-      mode: 'adc',
-      recommended_gpio: 26,
-      allowed_gpios: [26, 27, 28],
-      required: true,
-    },
-  ]);
+  const [pins, setPins] = useState<PinRequirement[]>(
+    initialItem?.pin_requirements?.length
+      ? initialItem.pin_requirements
+      : [
+          {
+            role: 'signal',
+            label: 'Signal Pin',
+            mode: 'adc',
+            recommended_gpio: 26,
+            allowed_gpios: [26, 27, 28],
+            required: true,
+          },
+        ],
+  );
 
-  const [companions, setCompanions] = useState<CompanionHardware[]>([]);
+  const [companions, setCompanions] = useState<CompanionHardware[]>(
+    initialItem?.companion_hardware ?? [],
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -86,7 +98,7 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
     setSaving(true);
     try {
       const item: CatalogHardware = {
-        id: '',
+        id: initialItem?.id ?? '',
         name: name.trim(),
         manufacturer: manufacturer.trim() || 'Custom',
         part_number: partNumber.trim() || 'CUSTOM',
@@ -96,13 +108,20 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
         supply_voltage: supplyVoltage.trim() || '3.3V',
         wiring_notes: wiringNotes.trim() || 'Wire according to manufacturer datasheet.',
         formula_description: formulaDescription.trim(),
-        driver_hint: isInlinePart ? 'passive_inline' : 'custom',
+        driver_hint: initialItem?.driver_hint || (isInlinePart ? 'passive_inline' : 'custom'),
         purchase_url: purchaseUrl.trim() || null,
         vendor: vendor.trim() || null,
         datasheet_url: datasheetUrl.trim() || null,
+        image_url: initialItem?.image_url ?? null,
+        i2c_addresses: initialItem?.i2c_addresses ?? [],
         electrical_value: electricalValue.trim() || null,
         is_inline_part: isInlinePart || kind === 'passive_component',
         source: 'Custom',
+        verification: 'verified',
+        form_factor: initialItem?.form_factor ?? (isInlinePart ? 'passive' : 'breakout'),
+        driver_support: initialItem?.driver_support ?? 'generic_io',
+        pin_guide: [],
+        default_inline_components: initialItem?.default_inline_components ?? [],
         pin_requirements: pins.map((p) => ({
           ...p,
           allowed_gpios: p.mode === 'adc' || p.mode === 'adc_ac_rms' ? [26, 27, 28] : validGpios,
@@ -144,7 +163,11 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
         <div className="modal-header">
           <h2>
             <BookOpen size={17} color="var(--accent)" />
-            Add Custom Hardware to Catalog
+            {initialItem
+              ? initialItem.custom
+                ? `Edit Custom Part: ${initialItem.name}`
+                : `Override Pinout Locally: ${initialItem.name}`
+              : 'Add Custom Hardware to Catalog'}
           </h2>
           <button className="btn btn-icon btn-ghost" onClick={onClose}>
             <X size={16} />
@@ -153,6 +176,13 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
           <div className="modal-body">
+            {initialItem && !initialItem.custom && (
+              <div className="callout" style={{ fontSize: 12 }}>
+                Saving creates a local <strong>Verified</strong> custom override for built-in ID{' '}
+                <code className="mono">{initialItem.id}</code>. You can revert to the built-in entry anytime by
+                deleting the custom override.
+              </div>
+            )}
             {error && <div className="callout error">{error}</div>}
 
             <div className="form-grid">

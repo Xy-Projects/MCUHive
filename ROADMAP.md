@@ -21,7 +21,7 @@
 
 | ID | Decision | Choice | Rationale |
 |----|----------|--------|-----------|
-| ADR-001 | Initial Target Hardware | **Raspberry Pi Pico W / Pico 2 W** (Wi-Fi) | Primary fleet goal; Linux Raspberry Pis and USB/Ethernet non-Wi-Fi Picos deferred to Phase 7 while sharing the same device protocol. |
+| ADR-001 | Initial Target Hardware | **Raspberry Pi Pico W / Pico 2 W** (Wi-Fi) | Primary fleet goal; Linux Raspberry Pis and USB/Ethernet non-Wi-Fi Picos deferred to Phase 8 while sharing the same device protocol. |
 | ADR-002 | Backend Server | **Rust (`axum` + `tokio` + `rusqlite` SQLite)** | Single lightweight binary suitable for running on a Raspberry Pi or home server, low RAM footprint, native async WebSockets, zero external DB setup via embedded WAL-mode SQLite. |
 | ADR-003 | Web Frontend | **TypeScript (`React` + `Vite`)** | Instant page loads on desktop & mobile, first-class browser access to **WebSerial**, **WebUSB**, and **File System Access API** for flashing Picos directly from the browser. |
 | ADR-004 | Pico Firmware Runtime | **MicroPython Base Image** | First-class support for both RP2040 (Pico W) and RP2350 (Pico 2 W), allows dynamic driver/config updates over Wi-Fi without recompiling firmware, and integrates cleanly with browser WebSerial provisioning. |
@@ -122,7 +122,23 @@
     - `https://xy.mcuhive.net` (including `wss://xy.mcuhive.net/ws/device` and `/ws/ui` with WebSocket upgrade headers & 3600s timeouts) → personal **MCUHive** hub
   - [x] Automated build & deploy scripts (`deploy/deploy.sh`) and **GitHub Actions SSH CI/CD** workflows (`.github/workflows/deploy.yml`) in both **MCUHive** and **MCUHive-Web** (with LF `.gitattributes` protection)
 
-### Phase 7 — Multi-Platform Fleet, Transport Security & Deployment
+### Phase 7 — Catalog Quality, Trust Tiers, Automated Validation & Expanded Native Drivers *(Completed)*
+- [x] **Storefront Noise Pruning & Canonical Chip Cross-Enrichment**
+  - [x] Filter non-attachable storefront merchandise (RFID cards/tags/rings/blocking sleeves, USB hubs, cables, cases, watches, standalone dev boards/SBCs) out of `scripts/build_catalog.py` (153 noise items pruned)
+  - [x] Add a 60+ chip **Canonical Chip Knowledge Table** in `scripts/pin_intelligence.py` to upgrade scraped vendor breakouts (Adafruit, Pimoroni, M5Stack, The Pi Hut) with exact I2C addresses, bus modes, units, and strap pins instead of generic guesses
+  - [x] Fix unit/scale edge cases (`XGZP6897D`/`XGZP6899D` pressure sensors, `SparkFun Load Sensor Combinator`), fix KiCad v8/v9 `V_{OUT}`/`+V_{S}` LaTeX subscript parsing (eliminating 1,286 broken KiCad pin guides), and enforce 5V→3.3V safety notes on every 5V-only active signal module
+- [x] **Transparent Verification Tiers, Form Factors & Driver Capability Metadata**
+  - [x] Tag every built-in and custom catalog entry with `verification` (`verified` / `schematic` / `inferred`), `form_factor` (`breakout` / `module` / `bare_ic` / `passive`), and `driver_support` (`native` / `generic_io` / `wiring_only`)
+  - [x] Trust-ranked catalog search (`verified` + `native` breakouts ranked first) with **`Ready for Pico`** and **`Hide Bare ICs`** filter toggles in `CatalogView` and `ComponentWizard`
+  - [x] Clear inline silkscreen-check & bare-IC notices plus Owner local override/refinement of any built-in part's pinout
+- [x] **Automated Electrical & Schema Validation Gate + Gold-Standard User Import Template**
+  - [x] Build `scripts/validate_catalog.py` enforcing Pico GPIO bounds, ADC pin constraints, zero duplicate GPIOs, 5V→3.3V safety checks, unit sanity, 1:1 `pin_guide` coverage, and noise regression checks in CI (`.github/workflows/deploy.yml`)
+  - [x] Server-side `POST /api/catalog/validate` electrical validator enforced on custom part creation & JSON pack imports, plus `GET /api/catalog/template` downloadable gold-standard catalog pack template with UI validation preview
+- [x] **Expanded Native MicroPython Driver Suite (`0.7.0-mpy`) & Live I2C Wiring Probe**
+  - [x] Add compact, watchdog-safe native drivers in `drivers.py` / `main.py` for `TMP102/TMP117/LM75`, `HTU21D/Si7021`, `MLX90614`, `VEML7700`, `TSL2591`, `TCS34725`, `INA260/INA3221`, `HMC5883L/QMC5883L`, `DS3231`, `MCP4725`, `PCA9685`, `DHT11/DHT22`, `HX711`, and `MAX6675`
+  - [x] Add a generic watchdog-safe I2C address ACK probe for `wiring_only` I2C parts so users can still verify live wiring even before writing a custom driver
+
+### Phase 8 — Multi-Platform Fleet, Transport Security & Deployment
 - [ ] **Full Linux Raspberry Pi Agent** (Pi Zero 2 W, Pi 3 / 4 / 5) supporting GPIO (`gpiod`), I2C/SPI, CPU temp/load/disk metrics, and systemd service control
 - [ ] **Non-Wi-Fi Pico / Pico 2 Bridge** (USB-serial tether to host/Pi hub or W5500 Ethernet HAT support)
 - [ ] Personal API keys, TLS (`wss://` / `https://`), and per-device client certificate / mTLS support for remote sites over WAN/VPN
@@ -150,6 +166,11 @@
 ---
 
 ## Fixes & Changelog
+
+### v0.7.0 — Phase 7: Catalog Quality, Trust Tiers, Automated Validation & Expanded Native Drivers (2026-12-09)
+- **Feature (Catalog Audit, Noise Pruning & KiCad Subscript Fix)**: Pruned 153 non-attachable storefront items (RFID cards/sleeves/rings, USB hubs, watches, standalone dev kits), added a 60+ chip **Canonical Chip Knowledge Table** in `scripts/pin_intelligence.py`, fixed KiCad v8/v9 `V_{OUT}`/`+V_{S}` LaTeX subscript parsing (resolving 1,286 broken KiCad pin guides down to **0 warnings / 0 errors** across all 9,093 parts), fixed remaining non-temp `°F` edge cases, and enforced 5V→3.3V safety guidance.
+- **Feature (Trust Tiers, Form Factors & Validation APIs)**: Added `verification` (`verified` / `schematic` / `inferred`), `form_factor` (`breakout` / `module` / `bare_ic` / `passive`), and `driver_support` (`native` / `generic_io` / `wiring_only`) across backend & UI, trust-first search ranking, `Ready for Pico` & `Hide Bare ICs` filters, local pinout override of built-in parts, `scripts/validate_catalog.py` CI gate, `POST /api/catalog/validate` live pre-import electrical validator, and `GET /api/catalog/template` gold-standard JSON pack template.
+- **Feature (Expanded Native MicroPython Driver Suite — `0.7.0-mpy`)**: Added compact watchdog-safe drivers in `drivers.py`/`main.py` for `TMP102/TMP117/LM75`, `HTU21D/Si7021`, `MLX90614`, `VEML7700`, `TSL2591`, `TCS34725`, `INA260/INA3221`, `HMC5883L/QMC5883L`, `DS3231`, `MCP4725`, `PCA9685`, `DHT11/DHT22`, `HX711`, and `MAX6675` (**413** native-driver catalog parts) plus a live `probe_i2c_wiring()` ACK detector for `wiring_only` I2C parts.
 
 ### v0.6.7 — Watchdog-Safe Boot & TLS Handshake Hardening (2026-12-09)
 - **Fix (`BUG-011`)**: Fixed RP2040 hardware watchdog boot loop during `Hub: connecting to wss://...` (`reset=watchdog` at ~8.1 s when DNS/mbedTLS stalled on weak Wi-Fi) by deferring `machine.WDT` arming until after initial Wi-Fi + Hub connection (with offline failsafe fallback), lowering `WebSocketClient.connect()` timeout from `8.0 s` to `4.0 s`, caching DNS lookups across reconnects, disabling CYW43439 Wi-Fi power-saving (`PM_NONE`), freeing boot dicts (`gc.collect()`) before TLS, wrapping reconnect handshakes in a bounded `Timer` WDT guard, and printing `DNS/TCP/TLS` handshake timings.

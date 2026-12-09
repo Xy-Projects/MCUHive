@@ -1,26 +1,37 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  CheckCircle2,
   Cpu,
   Download,
   ExternalLink,
+  FileCode2,
   FileText,
   FileUp,
   Layers,
+  Pencil,
   Plus,
   Search,
+  ShieldCheck,
   Trash2,
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
 import { PinWiringGuide } from './PinWiringGuide';
-import type { CatalogFacet, CatalogHardware, Device } from '../types';
+import type {
+  CatalogFacet,
+  CatalogHardware,
+  CatalogValidationReport,
+  Device,
+} from '../types';
 
 interface CatalogViewProps {
   isOwner: boolean;
   selectedDevice: Device | null;
   refreshTrigger: number;
   onOpenCustomModal: () => void;
-  onImportPack: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onOverridePart?: (item: CatalogHardware) => void;
+  onRefreshCatalog?: () => void;
   onExportCustom: () => void;
   onDeleteCustom: (id: string) => void;
   onAttachToDevice: (device: Device, item: CatalogHardware) => void;
@@ -34,7 +45,8 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   selectedDevice,
   refreshTrigger,
   onOpenCustomModal,
-  onImportPack,
+  onOverridePart,
+  onRefreshCatalog,
   onExportCustom,
   onDeleteCustom,
   onAttachToDevice,
@@ -44,7 +56,18 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [category, setCategory] = useState('All');
   const [source, setSource] = useState('All');
+  const [verification, setVerification] = useState('All');
   const [inlineOnly, setInlineOnly] = useState(false);
+  const [readyOnly, setReadyOnly] = useState(false);
+  const [hideBareIc, setHideBareIc] = useState(false);
+
+  const [pendingPack, setPendingPack] = useState<{
+    filename: string;
+    items: CatalogHardware[];
+    report: CatalogValidationReport;
+  } | null>(null);
+  const [packStatus, setPackStatus] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [importingPack, setImportingPack] = useState(false);
 
   const [items, setItems] = useState<CatalogHardware[]>([]);
   const [totalMatching, setTotalMatching] = useState(0);
@@ -78,7 +101,10 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           q: debouncedQuery || undefined,
           category,
           source,
+          verification,
           inline_only: inlineOnly,
+          ready_only: readyOnly,
+          hide_bare_ic: hideBareIc,
           limit: PAGE_SIZE,
           offset,
         });
@@ -100,12 +126,91 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         }
       }
     },
-    [debouncedQuery, category, source, inlineOnly, onCatalogStats],
+    [debouncedQuery, category, source, verification, inlineOnly, readyOnly, hideBareIc, onCatalogStats],
   );
 
   useEffect(() => {
     fetchPage(0, false);
   }, [fetchPage, refreshTrigger]);
+
+  const handleDownloadTemplate = async () => {
+    setPackStatus(null);
+    try {
+      const tpl = await api.getCatalogTemplate();
+      const blob = new Blob([JSON.stringify(tpl, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'mcuhive-catalog-pack-template.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      setPackStatus({
+        kind: 'ok',
+        text: 'Downloaded gold-standard template (mcuhive-catalog-pack-template.json) with annotated I2C & 5V examples.',
+      });
+    } catch (err) {
+      setPackStatus({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to download template',
+      });
+    }
+  };
+
+  const handleSelectPackFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPackStatus(null);
+    setPendingPack(null);
+    try {
+      const parsed = JSON.parse(await file.text());
+      const packItems = (Array.isArray(parsed) ? parsed : parsed.items) as CatalogHardware[];
+      if (!Array.isArray(packItems) || packItems.length === 0) {
+        throw new Error('JSON file must contain an "items" array with at least one hardware entry.');
+      }
+      const report = await api.validateCatalogPack(packItems);
+      if (report.valid && report.warning_count === 0) {
+        setImportingPack(true);
+        const res = await api.importCustomCatalogPack(packItems);
+        setPackStatus({
+          kind: 'ok',
+          text: `Validated & imported ${res.imported_count} part(s) from ${file.name} with 0 warnings.`,
+        });
+        onRefreshCatalog?.();
+      } else {
+        setPendingPack({ filename: file.name, items: packItems, report });
+      }
+    } catch (err) {
+      setPackStatus({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to parse or validate catalog pack JSON',
+      });
+    } finally {
+      setImportingPack(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleConfirmPendingImport = async () => {
+    if (!pendingPack || !pendingPack.report.valid) return;
+    setImportingPack(true);
+    setPackStatus(null);
+    try {
+      const res = await api.importCustomCatalogPack(pendingPack.items);
+      setPackStatus({
+        kind: 'ok',
+        text: `Imported ${res.imported_count} part(s) from ${pendingPack.filename} (${res.warning_count ?? 0} warning(s)).`,
+      });
+      setPendingPack(null);
+      onRefreshCatalog?.();
+    } catch (err) {
+      setPackStatus({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Catalog pack import failed',
+      });
+    } finally {
+      setImportingPack(false);
+    }
+  };
 
   const hasMore = items.length < totalMatching;
 
@@ -158,13 +263,20 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 type="file"
                 accept=".json,application/json"
                 style={{ display: 'none' }}
-                onChange={onImportPack}
+                onChange={handleSelectPackFile}
               />
               <button className="btn btn-sm btn-primary" onClick={onOpenCustomModal}>
                 <Plus size={13} /> Add Custom Part
               </button>
-              <button className="btn btn-sm" onClick={() => packInputRef.current?.click()}>
+              <button className="btn btn-sm" onClick={() => packInputRef.current?.click()} disabled={importingPack}>
                 <FileUp size={13} /> Import Pack
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={handleDownloadTemplate}
+                title="Download gold-standard MCUHive Catalog Pack JSON template with examples"
+              >
+                <FileCode2 size={13} /> Template JSON
               </button>
               <button className="btn btn-sm" onClick={onExportCustom}>
                 <Download size={13} /> Export Custom
@@ -203,29 +315,91 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           ))}
         </div>
 
-        <label
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            fontSize: 12,
-            cursor: 'pointer',
-            padding: '4px 10px',
-            borderRadius: 999,
-            border: `1px solid ${inlineOnly ? 'var(--accent)' : 'var(--border)'}`,
-            background: inlineOnly ? 'rgba(56, 189, 248, 0.12)' : 'var(--bg-subtle)',
-            color: inlineOnly ? 'var(--accent)' : 'var(--text-secondary)',
-            fontWeight: 600,
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={inlineOnly}
-            onChange={(e) => setInlineOnly(e.target.checked)}
-            style={{ margin: 0 }}
-          />
-          Inline / Basic Passives Only ({inlineCount.toLocaleString()})
-        </label>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              fontSize: 11.5,
+              cursor: 'pointer',
+              padding: '4px 10px',
+              borderRadius: 999,
+              border: `1px solid ${readyOnly ? 'var(--emerald)' : 'var(--border)'}`,
+              background: readyOnly ? 'rgba(16, 185, 129, 0.14)' : 'var(--bg-subtle)',
+              color: readyOnly ? 'var(--emerald)' : 'var(--text-secondary)',
+              fontWeight: 600,
+            }}
+            title="Show breakouts & modules with native Pico drivers or direct GPIO/ADC/PWM I/O"
+          >
+            <input
+              type="checkbox"
+              checked={readyOnly}
+              onChange={(e) => setReadyOnly(e.target.checked)}
+              style={{ margin: 0 }}
+            />
+            Ready for Pico
+          </label>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              fontSize: 11.5,
+              cursor: 'pointer',
+              padding: '4px 10px',
+              borderRadius: 999,
+              border: `1px solid ${hideBareIc ? 'var(--accent)' : 'var(--border)'}`,
+              background: hideBareIc ? 'rgba(56, 189, 248, 0.12)' : 'var(--bg-subtle)',
+              color: hideBareIc ? 'var(--accent)' : 'var(--text-secondary)',
+              fontWeight: 600,
+            }}
+            title="Hide raw SMD/DIP KiCad ICs that require a breakout PCB"
+          >
+            <input
+              type="checkbox"
+              checked={hideBareIc}
+              onChange={(e) => setHideBareIc(e.target.checked)}
+              style={{ margin: 0 }}
+            />
+            Hide Bare ICs
+          </label>
+          <select
+            className="select"
+            style={{ fontSize: 11.5, padding: '4px 8px', width: 'auto' }}
+            value={verification}
+            onChange={(e) => setVerification(e.target.value)}
+            title="Filter by pinout verification tier"
+          >
+            <option value="All">All Trust Tiers</option>
+            <option value="verified">✓ Verified Only</option>
+            <option value="schematic">Schematic Pinout</option>
+            <option value="inferred">Inferred (Silkscreen Check)</option>
+          </select>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              fontSize: 11.5,
+              cursor: 'pointer',
+              padding: '4px 10px',
+              borderRadius: 999,
+              border: `1px solid ${inlineOnly ? 'var(--accent)' : 'var(--border)'}`,
+              background: inlineOnly ? 'rgba(56, 189, 248, 0.12)' : 'var(--bg-subtle)',
+              color: inlineOnly ? 'var(--accent)' : 'var(--text-secondary)',
+              fontWeight: 600,
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={inlineOnly}
+              onChange={(e) => setInlineOnly(e.target.checked)}
+              style={{ margin: 0 }}
+            />
+            Inline Passives ({inlineCount.toLocaleString()})
+          </label>
+        </div>
       </div>
 
       {/* Category pills with counts */}
@@ -255,7 +429,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             : `Showing ${items.length.toLocaleString()} of ${totalMatching.toLocaleString()} matching part${totalMatching === 1 ? '' : 's'}`}
           {debouncedQuery ? ` for "${debouncedQuery}"` : ''}
         </span>
-        {(debouncedQuery || category !== 'All' || source !== 'All' || inlineOnly) && (
+        {(debouncedQuery || category !== 'All' || source !== 'All' || verification !== 'All' || inlineOnly || readyOnly || hideBareIc) && (
           <button
             className="btn btn-sm btn-ghost"
             onClick={() => {
@@ -263,13 +437,60 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               setDebouncedQuery('');
               setCategory('All');
               setSource('All');
+              setVerification('All');
               setInlineOnly(false);
+              setReadyOnly(false);
+              setHideBareIc(false);
             }}
           >
             Reset Filters
           </button>
         )}
       </div>
+
+      {packStatus && (
+        <div className={`callout ${packStatus.kind === 'ok' ? 'success' : 'error'}`}>
+          {packStatus.text}
+        </div>
+      )}
+
+      {pendingPack && (
+        <div
+          className={`callout ${pendingPack.report.valid ? 'warning' : 'error'}`}
+          style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <strong>
+              Electrical Validation Report — {pendingPack.filename} ({pendingPack.report.total_items} part(s):{' '}
+              {pendingPack.report.error_count} error(s), {pendingPack.report.warning_count} warning(s))
+            </strong>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {pendingPack.report.valid && (
+                <button
+                  className="btn btn-sm btn-primary"
+                  disabled={importingPack}
+                  onClick={handleConfirmPendingImport}
+                >
+                  {importingPack ? 'Importing…' : `Import ${pendingPack.report.total_items} Part(s) Anyway`}
+                </button>
+              )}
+              <button className="btn btn-sm" onClick={() => setPendingPack(null)}>
+                Dismiss
+              </button>
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 11.5 }}>
+            {pendingPack.report.issues.slice(0, 12).map((iss, idx) => (
+              <div key={idx} className="mono">
+                <strong style={{ color: iss.severity === 'error' ? 'var(--rose)' : 'var(--amber-text)' }}>
+                  [{iss.severity.toUpperCase()}]
+                </strong>{' '}
+                {iss.item_name || iss.item_id} ({iss.field}): {iss.message}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {error && <div className="callout error">{error}</div>}
 
@@ -324,17 +545,88 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     </span>
                   )}
                   <span className="tag" style={{ fontSize: 10 }}>{item.category}</span>
+                  {isOwner && onOverridePart && (
+                    <button
+                      className="btn btn-icon btn-ghost"
+                      style={{ width: 24, height: 24 }}
+                      title={item.custom ? 'Edit custom part' : 'Customize / override pinout locally'}
+                      onClick={() => onOverridePart(item)}
+                    >
+                      <Pencil size={12} />
+                    </button>
+                  )}
                   {item.custom && isOwner && (
                     <button
                       className="btn btn-icon btn-ghost"
                       style={{ width: 24, height: 24, color: 'var(--rose)' }}
-                      title="Delete custom hardware"
+                      title="Delete custom hardware / revert override"
                       onClick={() => onDeleteCustom(item.id)}
                     >
                       <Trash2 size={12} />
                     </button>
                   )}
                 </div>
+              </div>
+
+              {/* Phase 7: Verification Tier, Form Factor & Driver Support Badges */}
+              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
+                {item.verification === 'verified' ? (
+                  <span
+                    className="tag"
+                    style={{ fontSize: 10, color: 'var(--emerald)', borderColor: 'var(--emerald)', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                    title="Verified pinout, electrical specs & Pico wiring guide"
+                  >
+                    <ShieldCheck size={10} /> Verified
+                  </span>
+                ) : item.verification === 'schematic' ? (
+                  <span
+                    className="tag"
+                    style={{ fontSize: 10, color: 'var(--accent)', borderColor: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                    title="Pinout parsed directly from KiCad/Fritzing schematic or canonical chip table"
+                  >
+                    <CheckCircle2 size={10} /> Schematic Pinout
+                  </span>
+                ) : (
+                  <span
+                    className="tag"
+                    style={{ fontSize: 10, color: 'var(--amber-text)', borderColor: 'var(--amber)', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                    title="Scraped from vendor listing without a machine-readable pinout — confirm pins against board silkscreen"
+                  >
+                    <AlertTriangle size={10} /> Verify Silkscreen
+                  </span>
+                )}
+
+                {item.driver_support === 'native' ? (
+                  <span
+                    className="tag"
+                    style={{ fontSize: 10, color: 'var(--emerald)', borderColor: 'var(--emerald)' }}
+                    title="Native MicroPython driver bundled in MCUHive 0.7.0-mpy"
+                  >
+                    Native Pico Driver
+                  </span>
+                ) : item.driver_support === 'wiring_only' ? (
+                  <span
+                    className="tag"
+                    style={{ fontSize: 10, color: 'var(--text-muted)' }}
+                    title="Full wiring guide & live I2C ACK wiring probe included; specialized sensor driver not yet bundled"
+                  >
+                    Wiring Guide Only
+                  </span>
+                ) : (
+                  <span className="tag" style={{ fontSize: 10 }}>
+                    Pico Direct I/O
+                  </span>
+                )}
+
+                {item.form_factor === 'bare_ic' && (
+                  <span
+                    className="tag"
+                    style={{ fontSize: 10, color: 'var(--amber-text)', borderColor: 'var(--amber)' }}
+                    title="Bare SMD/DIP semiconductor IC — requires breakout PCB & decoupling capacitors"
+                  >
+                    Bare IC
+                  </span>
+                )}
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>

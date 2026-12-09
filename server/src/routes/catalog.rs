@@ -1,12 +1,13 @@
 use crate::auth::{AuthUser, OwnerUser};
 use crate::calibration::apply_calibration;
 use crate::catalog::{
-    find_catalog_item, interfacing_recipes, lookup_catalog_items, recommend_pins, search_catalog,
+    catalog_pack_template, ensure_pin_guide, find_catalog_item, interfacing_recipes,
+    lookup_catalog_items, recommend_pins, search_catalog, validate_catalog_item,
     CatalogSearchParams,
 };
 use crate::models::{
-    adc_pico_w_gpios, valid_pico_w_gpios, CatalogHardware, ComponentConfig,
-    ImportCatalogPackRequest,
+    adc_pico_w_gpios, valid_pico_w_gpios, CatalogHardware, CatalogValidationIssue,
+    ComponentConfig, ImportCatalogPackRequest,
 };
 use crate::routes::devices::slugify_id;
 use crate::state::AppState;
@@ -26,7 +27,12 @@ pub struct CatalogQuery {
     pub category: Option<String>,
     pub source: Option<String>,
     pub kind: Option<String>,
+    pub verification: Option<String>,
+    pub form_factor: Option<String>,
+    pub driver_support: Option<String>,
     pub inline_only: Option<bool>,
+    pub ready_only: Option<bool>,
+    pub hide_bare_ic: Option<bool>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
 }
@@ -52,7 +58,12 @@ pub async fn list_catalog(
         category: query.category,
         source: query.source,
         kind: query.kind,
+        verification: query.verification,
+        form_factor: query.form_factor,
+        driver_support: query.driver_support,
         inline_only: query.inline_only.unwrap_or(false),
+        ready_only: query.ready_only.unwrap_or(false),
+        hide_bare_ic: query.hide_bare_ic.unwrap_or(false),
         limit: query.limit.unwrap_or(60).clamp(1, 500),
         offset: query.offset.unwrap_or(0),
     };
@@ -75,6 +86,31 @@ pub async fn list_catalog(
 pub async fn list_interfacing_recipes() -> Json<Value> {
     Json(json!({
         "recipes": interfacing_recipes(),
+    }))
+}
+
+/// Returns the documented gold-standard MCUHive Catalog Pack JSON template for user authoring & imports.
+pub async fn get_catalog_template() -> Json<Value> {
+    Json(catalog_pack_template())
+}
+
+/// Validates a custom catalog pack against Pico electrical & schema invariants before importing.
+pub async fn validate_catalog_pack(
+    AuthUser(_user): AuthUser,
+    Json(req): Json<ImportCatalogPackRequest>,
+) -> Json<Value> {
+    let mut issues: Vec<CatalogValidationIssue> = Vec::new();
+    for (idx, item) in req.items.iter().enumerate() {
+        issues.extend(validate_catalog_item(item, idx));
+    }
+    let error_count = issues.iter().filter(|i| i.severity == "error").count();
+    let warning_count = issues.iter().filter(|i| i.severity == "warning").count();
+    Json(json!({
+        "valid": error_count == 0,
+        "total_items": req.items.len(),
+        "error_count": error_count,
+        "warning_count": warning_count,
+        "issues": issues,
     }))
 }
 
@@ -185,8 +221,23 @@ pub async fn upsert_custom_item(
     if item.id.trim().is_empty() {
         item.id = format!("custom-{}", slugify_id(&item.name));
     }
+    let issues = validate_catalog_item(&item, 0);
+    let errors: Vec<_> = issues.iter().filter(|i| i.severity == "error").collect();
+    if !errors.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": errors[0].message,
+                "issues": issues,
+            })),
+        ));
+    }
+    ensure_pin_guide(&mut item);
     item.custom = true;
     item.source = "Custom".to_string();
+    if item.verification.is_empty() || item.verification == "inferred" {
+        item.verification = "verified".to_string();
+    }
 
     let db = state
         .db
@@ -243,6 +294,20 @@ pub async fn import_custom_pack(
     OwnerUser(_owner): OwnerUser,
     Json(req): Json<ImportCatalogPackRequest>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let mut all_issues: Vec<CatalogValidationIssue> = Vec::new();
+    for (idx, item) in req.items.iter().enumerate() {
+        all_issues.extend(validate_catalog_item(item, idx));
+    }
+    let err_count = all_issues.iter().filter(|i| i.severity == "error").count();
+    if err_count > 0 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": format!("Catalog pack failed electrical validation ({} error(s)). Fix highlighted issues before importing.", err_count),
+                "issues": all_issues,
+            })),
+        ));
+    }
     let db = state
         .db
         .lock()
@@ -255,13 +320,26 @@ pub async fn import_custom_pack(
         if item.id.trim().is_empty() {
             item.id = format!("custom-{}", slugify_id(&item.name));
         }
+        ensure_pin_guide(&mut item);
         item.custom = true;
         item.source = "Custom".to_string();
+        if item.verification.is_empty() {
+            item.verification = "verified".to_string();
+        }
         db.upsert_custom_catalog_item(&item)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
         imported += 1;
     }
-    Ok((StatusCode::CREATED, Json(json!({ "ok": true, "imported_count": imported }))))
+    let warning_count = all_issues.iter().filter(|i| i.severity == "warning").count();
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "ok": true,
+            "imported_count": imported,
+            "warning_count": warning_count,
+            "issues": all_issues,
+        })),
+    ))
 }
 
 #[derive(Debug, Deserialize)]

@@ -171,8 +171,9 @@ def make_guide_row(
 def _norm_pin(raw: str) -> str:
     """Normalize a KiCad/Fritzing pin label into an uppercase canonical token."""
     s = raw.strip()
-    # Strip KiCad overbar syntax ~{CS} -> CS, /CS -> CS, !CS -> CS
+    # Strip KiCad overbar ~{CS}, subscript V_{OUT}, and superscript V^{+}
     s = re.sub(r"~\{([^}]+)\}", r"\1", s)
+    s = re.sub(r"[_^]\{([^}]+)\}", r"\1", s)
     s = s.strip(" ~!/*()")
     s = re.sub(r"\s+", "_", s)
     return s.upper()
@@ -197,8 +198,9 @@ def _dedupe_pin_names(raw_pins: list[str]) -> list[str]:
         clean = re.sub(r"\s+", " ", p).strip()
         if not clean or clean in ("~", "-", "?") or re.fullmatch(r"P?\d+", clean, re.I):
             continue
-        # Clean KiCad ~{NAME} for readable display: /NAME
+        # Clean KiCad ~{NAME}, V_{OUT}, V^{+} for readable display
         disp = re.sub(r"~\{([^}]+)\}", r"/\1", clean)
+        disp = re.sub(r"[_^]\{([^}]+)\}", r"\1", disp)
         nk = _norm_pin(clean)
         if nk in seen_norm:
             continue
@@ -613,7 +615,7 @@ def build_pin_guide_from_raw_pins(
         if norm in ("AGND", "GNDA", "AVSS"):
             guide.append(make_guide_row(raw_disp, "Pico AGND (Pin 33)", "ground", "Analog ground reference for quieter ADC measurements."))
             continue
-        if norm in ("GND", "DGND", "PGND", "VSS", "VSSIO", "0V", "DC-", "V-", "-", "NEG", "COM_GND", "GND1", "GND2", "GND3"):
+        if norm in ("GND", "DGND", "PGND", "VSS", "VSSIO", "0V", "DC-", "V-", "-VS", "-V", "-", "NEG", "COM_GND", "GND1", "GND2", "GND3"):
             guide.append(make_guide_row(raw_disp, "Pico GND (Pin 38)", "ground", "Common ground (any Pico GND pin: 3, 8, 13, 18, 23, 28, 33, or 38)."))
             continue
 
@@ -653,7 +655,7 @@ def build_pin_guide_from_raw_pins(
         if norm in ("5V", "+5V", "VBUS", "HV", "JD-VCC", "JDVCC", "5VDC"):
             guide.append(make_guide_row(raw_disp, "Pico VBUS 5V (Pin 40) or Ext 5V", "power", "5V supply rail (use an external 5V PSU with shared GND if drawing >300 mA)."))
             continue
-        if norm in ("VCC", "VDD", "VIN", "V+", "+", "AVDD", "DVDD", "PWR", "POWER", "VSUP", "DC+", "VCC1", "VCC2"):
+        if norm in ("VCC", "VDD", "VIN", "V+", "+VS", "+V", "+", "AVDD", "DVDD", "PWR", "POWER", "VSUP", "DC+", "VCC1", "VCC2"):
             if is_5v_only:
                 guide.append(make_guide_row(raw_disp, "Pico VBUS 5V (Pin 40) or Ext 5V", "power", "5V module supply (keep returning signal pins clamped/level-shifted to ≤3.3V for Pico!)."))
             else:
@@ -806,7 +808,7 @@ def build_pin_guide_from_raw_pins(
                 guide.append(make_guide_row(raw_disp, tgt, "gpio", "Z-axis analog voltage into Pico ADC2.", pin_role=role))
                 continue
 
-        if bus == "adc" and any(t in toks for t in ("AOUT", "AO", "VOUT", "AN", "ANALOG", "ADC", "OUT", "VO", "SIG", "SIGNAL", "WIPER")):
+        if bus == "adc" and any(t in toks for t in ("AOUT", "AO", "VOUT", "AN", "ANALOG", "ADC", "OUT", "VO", "SIG", "SIGNAL", "WIPER", "SENSE", "IOUT", "TEMP")):
             tgt, role = bind_role("adc")
             note = "5V analog output — route through 2.2 kΩ + 3.3 kΩ divider into Pico ADC!" if is_5v_only else "Analog sensor voltage into Pico 12-bit ADC (0–3.3V max)."
             guide.append(make_guide_row(raw_disp, tgt, "gpio", note, pin_role=role))
@@ -866,6 +868,18 @@ def build_pin_guide_from_raw_pins(
             "optional",
             "Auxiliary IC/module pin — leave unconnected unless required by your circuit configuration.",
         ))
+
+    # Guarantee every required Pico GPIO role appears explicitly in the pin guide (1:1 consistency)
+    for pr in pin_reqs:
+        role = pr["role"]
+        if role not in used_roles:
+            guide.append(make_guide_row(
+                role.upper(),
+                format_pico_gpio(int(pr["recommended_gpio"])),
+                "gpio",
+                f"{pr['label']} ({pr['mode']}) — see datasheet for IC pin label.",
+                pin_role=role,
+            ))
 
     return guide
 
@@ -998,3 +1012,529 @@ def format_wiring_summary(pin_guide: list[dict[str, Any]], i2c_addrs: list[str],
     if i2c_addrs:
         parts.append(f"I2C: {', '.join(i2c_addrs)}")
     return ". ".join(parts) + "."
+
+
+# ============================================================================
+# PHASE 7: NOISE FILTER, CANONICAL CHIP KNOWLEDGE TABLE & TRUST CLASSIFICATION
+# ============================================================================
+
+# Storefront items that are NOT attachable electronic peripherals/components
+_NON_ATTACHABLE_RE = re.compile(
+    r"(?i)"
+    r"\b("
+    r"rfid\s+blocking|blocking\s+card|blocking\s+sleeve|card\s+holder|card\s+sleeve|"
+    r"smart\s+ring|rfid/nfc\s+(card|tag|bracelet|keychain|fob|sticker|button|ring|disc)|"
+    r"nfc\s+(card|tag|bracelet|keychain|fob|sticker|ring|nail)|"
+    r"mifare\s+classic\s+(1k|4k)\s+(card|tag|fob|bracelet|sticker)|"
+    r"ntag21[356]\s+(card|tag|sticker|ring|fob|bracelet|button)|"
+    r"transponder\s*-\s*ntag|"
+    r"usb\s+hub|6\s+port\s+usb|usb-c\s+adapter|usb\s+adapter|"
+    r"una\s+watch|smartwatch|"
+    r"dev\s+kit|starter\s+kit|assembly\s+kit|complete\s+kit|classroom\s+pack|"
+    r"paperdiy|core\s+matrix|toughc5|"
+    r"rp2350\s+matrix\s+dev\s+board|dev\s+board\b|development\s+board|"
+    r"edge\s+carrier|carrier\s+board|"
+    r"gift\s+card|voucher|t-shirt|hoodie|sticker\s+pack|enamel\s+pin|"
+    r"storage\s+box|parts\s+box|organizer|carrying\s+case|protective\s+case|"
+    r"aluminium\s+case|aluminum\s+case|acrylic\s+case|enclosure|"
+    r"screwdriver|tweezers|wire\s+stripper|crimper|flush\s+cutter|multimeter|"
+    r"soldering\s+iron|solder\s+wick|desoldering|heat\s+shrink|helping\s+hand|"
+    r"breadboard\s+jumper|jumper\s+wires?|hook-up\s+wire|alligator\s+clip|"
+    r"standoff\s+kit|screw\s+pack|nut\s+and\s+bolt|microsd\s+card|nvme\s+ssd"
+    r")\b"
+)
+
+# Exceptions that SHOULD always be kept even if a broad word appears
+_ATTACHABLE_ALLOW_RE = re.compile(
+    r"(?i)\b(sensor|reader|writer|module|breakout|driver|relay|thermocouple|ultrasonic|"
+    r"lidar|baromet|gyro|accel|imu|magnetometer|compass|thermistor|load\s+cell|hx711|"
+    r"display|oled|lcd|tft|e-?ink|epaper|matrix\s+driver|backpack|neopixel|ws2812|"
+    r"servo|stepper|motor|fan|pump|solenoid|buzzer|microphone|amplifier|adc|dac|"
+    r"expander|multiplexer|rtc|gps|gnss|lora|can\s+bus|rs485|level\s+shifter|"
+    r"regulator|buck|boost|mosfet|transistor|resistor|capacitor|diode|optocoupler)\b"
+)
+
+
+def is_non_attachable_item(item: dict[str, Any]) -> bool:
+    """Returns True if a scraped vendor storefront item is merchandise/SBC/card noise, not an attachable part."""
+    src = str(item.get("source") or "")
+    if src in ("Curated", "KiCad", "Fritzing", "SparkFun", "ESPHome", "RadioShack", "DFRobot", "Seeed Studio"):
+        return False
+    if item.get("is_inline_part"):
+        return False
+    name = str(item.get("name") or "")
+    low = name.lower()
+    # Hard exclusions (even if title mentions "RFID" or "sensor" loosely)
+    if re.search(
+        r"(?i)\b(blocking\s+card|blocking\s+sleeve|card\s+holder|smart\s+ring|"
+        r"rfid/nfc\s+(bracelet|card|tag|white\s+tag|clear\s+tag|black\s+sewable|ring|sticker|fob)|"
+        r"nfc\s+(bracelet|card|tag|ring|sticker|fob)|"
+        r"transponder\s*-\s*ntag|usb\s+hub|una\s+watch|paperdiy|gift\s+card|voucher|"
+        r"t-shirt|hoodie|mug|lanyard|case\s+for|enclosure\s+for)\b",
+        name,
+    ):
+        return True
+    # Standalone MCU dev boards / kits (e.g. "M5Stack Core Matrix Dev Kit (ESP32-C61)", "Waveshare RP2350 Dev Board")
+    if re.search(r"(?i)\b(dev\s+kit|dev\s+board|development\s+board|starter\s+kit|assembly\s+kit|complete\s+kit)\b", name):
+        if not re.search(r"(?i)\b(sensor|relay|motor|driver|imu|gyro|accel|lidar|ultrasonic|thermocouple)\b", name):
+            return True
+    if _NON_ATTACHABLE_RE.search(name) and not _ATTACHABLE_ALLOW_RE.search(name):
+        return True
+    # Pure passive wiring / cables / hubs from storefront feeds
+    if any(k in low for k in ("usb-c adapter", "usb hub", "qw/st hub", "sp/ce screen hub", "edge carrier for")):
+        return True
+    return False
+
+
+# Canonical chip profiles matched across ALL catalog sources (upgrades storefront guesses + sets native driver support)
+# Fields: pattern, addrs, bus, kind, category, unit, scale, offset, min_v, max_v, sec_unit, native, extra_pins
+# extra_pins: list of (pin_name, target, category, notes)
+CANONICAL_CHIPS: list[dict[str, Any]] = [
+    # --- Motion / IMU / Magnetometers ---
+    {
+        "re": r"\bl3g4200d?\b", "addrs": ["0x68", "0x69"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Motion & IMU", "unit": "°/s", "scale": 1.0, "offset": 0.0, "min_v": -250.0, "max_v": 250.0,
+        "native": True,
+        "extra_pins": [
+            ("CS", "Tie to Pico 3V3 (Pin 36)", "tie", "Required HIGH (3.3V) to select I2C mode."),
+            ("SDO", "Tie to GND (0x68) or 3V3 (0x69)", "tie", "I2C address select — do not leave floating."),
+            ("INT1 / INT2", "Optional (NC)", "optional", "Programmable gyro interrupt outputs."),
+        ],
+    },
+    {
+        "re": r"\bl3gd20h?\b", "addrs": ["0x6A", "0x6B"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Motion & IMU", "unit": "°/s", "scale": 1.0, "offset": 0.0, "min_v": -250.0, "max_v": 250.0,
+        "native": True,
+        "extra_pins": [
+            ("CS", "Tie to Pico 3V3 (Pin 36)", "tie", "Keep HIGH (3.3V) for I2C mode."),
+            ("SA0 / SDO", "Tie to GND (0x6A) or 3V3 (0x6B)", "tie", "I2C address select."),
+        ],
+    },
+    {
+        "re": r"\bmpu[- ]?(6050|6500|9250)\b", "addrs": ["0x68", "0x69"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Motion & IMU", "unit": "g", "scale": 1.0, "offset": 0.0, "min_v": -16.0, "max_v": 16.0,
+        "native": True,
+        "extra_pins": [
+            ("AD0", "Tie to GND (0x68) or 3V3 (0x69)", "tie", "I2C address select (often pulled down on breakouts)."),
+            ("INT", "Optional (NC)", "optional", "Data-ready interrupt output."),
+        ],
+    },
+    {
+        "re": r"\badxl345\b", "addrs": ["0x53", "0x1D"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Motion & IMU", "unit": "g", "scale": 1.0, "offset": 0.0, "min_v": -16.0, "max_v": 16.0,
+        "native": True,
+        "extra_pins": [
+            ("CS", "Tie to Pico 3V3 (Pin 36)", "tie", "Must be tied HIGH (3.3V) for I2C mode."),
+            ("SDO / ALT", "Tie to GND (0x53) or 3V3 (0x1D)", "tie", "I2C address select."),
+        ],
+    },
+    {
+        "re": r"\blis3dh\b", "addrs": ["0x18", "0x19"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Motion & IMU", "unit": "g", "scale": 1.0, "offset": 0.0, "min_v": -16.0, "max_v": 16.0,
+        "native": True,
+        "extra_pins": [
+            ("CS", "Tie to Pico 3V3 (Pin 36)", "tie", "Keep HIGH (3.3V) for I2C mode."),
+            ("SA0 / SDO", "Tie to GND (0x18) or 3V3 (0x19)", "tie", "I2C address select."),
+        ],
+    },
+    {
+        "re": r"\bhmc5883l?\b", "addrs": ["0x1E"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Motion & IMU", "unit": "°", "scale": 1.0, "offset": 0.0, "min_v": 0.0, "max_v": 360.0,
+        "native": True,
+        "extra_pins": [("DRDY", "Optional (NC)", "optional", "Magnetometer data-ready output.")],
+    },
+    {
+        "re": r"\bqmc5883l?\b", "addrs": ["0x0D"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Motion & IMU", "unit": "°", "scale": 1.0, "offset": 0.0, "min_v": 0.0, "max_v": 360.0,
+        "native": True,
+        "extra_pins": [("DRDY", "Optional (NC)", "optional", "Magnetometer data-ready output.")],
+    },
+    {
+        "re": r"\b(bno055|bno085|icm[- ]?20948|lsm6ds[3o]|lsm9ds1|lsm303)\b", "addrs": [], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Motion & IMU", "unit": "g", "scale": 1.0, "offset": 0.0, "min_v": -16.0, "max_v": 16.0,
+        "native": False,
+        "extra_pins": [("INT", "Optional (NC)", "optional", "IMU interrupt pin (optional for polled reads).")],
+    },
+    # --- Temperature / Humidity / Pressure ---
+    {
+        "re": r"\bbme280\b", "addrs": ["0x76", "0x77"], "bus": "i2c", "kind": "temperature_sensor",
+        "cat": "Temperature & Climate", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": -40.0, "max_v": 185.0,
+        "sec_unit": "%RH", "native": True,
+        "extra_pins": [
+            ("CSB", "Tie to Pico 3V3 (Pin 36)", "tie", "Pull HIGH for I2C mode (pre-pulled on most breakouts)."),
+            ("SDO", "Tie to GND (0x76) or 3V3 (0x77)", "tie", "Selects I2C address 0x76 or 0x77."),
+        ],
+    },
+    {
+        "re": r"\bbmp280\b", "addrs": ["0x76", "0x77"], "bus": "i2c", "kind": "temperature_sensor",
+        "cat": "Temperature & Climate", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": -40.0, "max_v": 185.0,
+        "sec_unit": "hPa", "native": True,
+        "extra_pins": [
+            ("CSB", "Tie to Pico 3V3 (Pin 36)", "tie", "Pull HIGH for I2C mode."),
+            ("SDO", "Tie to GND (0x76) or 3V3 (0x77)", "tie", "Selects I2C address 0x76 or 0x77."),
+        ],
+    },
+    {
+        "re": r"\bbme68[08]\b", "addrs": ["0x76", "0x77"], "bus": "i2c", "kind": "temperature_sensor",
+        "cat": "Temperature & Climate", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": -40.0, "max_v": 185.0,
+        "sec_unit": "%RH", "native": False,
+        "extra_pins": [
+            ("CS", "Tie to Pico 3V3 (Pin 36)", "tie", "Keep HIGH for I2C mode."),
+            ("SDO", "Tie to GND (0x76) or 3V3 (0x77)", "tie", "I2C address select."),
+        ],
+    },
+    {
+        "re": r"\bsht4[015]\b", "addrs": ["0x44", "0x45"], "bus": "i2c", "kind": "temperature_sensor",
+        "cat": "Temperature & Climate", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": -40.0, "max_v": 250.0,
+        "sec_unit": "%RH", "native": True, "extra_pins": [],
+    },
+    {
+        "re": r"\bsht3[015]\b", "addrs": ["0x44", "0x45"], "bus": "i2c", "kind": "temperature_sensor",
+        "cat": "Temperature & Climate", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": -40.0, "max_v": 250.0,
+        "sec_unit": "%RH", "native": True,
+        "extra_pins": [("ADDR", "Tie to GND (0x44) or 3V3 (0x45)", "tie", "I2C address select.")],
+    },
+    {
+        "re": r"\baht(10|20|21)\b", "addrs": ["0x38"], "bus": "i2c", "kind": "temperature_sensor",
+        "cat": "Temperature & Climate", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": -40.0, "max_v": 185.0,
+        "sec_unit": "%RH", "native": True, "extra_pins": [],
+    },
+    {
+        "re": r"\b(htu21d?|si7021)\b", "addrs": ["0x40"], "bus": "i2c", "kind": "temperature_sensor",
+        "cat": "Temperature & Climate", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": -40.0, "max_v": 250.0,
+        "sec_unit": "%RH", "native": True, "extra_pins": [],
+    },
+    {
+        "re": r"\bmcp9808\b", "addrs": ["0x18", "0x19", "0x1A", "0x1B"], "bus": "i2c", "kind": "temperature_sensor",
+        "cat": "Temperature & Climate", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": -40.0, "max_v": 250.0,
+        "native": True,
+        "extra_pins": [("A0 / A1 / A2", "Optional (GND = 0x18)", "optional", "Address bits (pre-pulled low on breakouts).")],
+    },
+    {
+        "re": r"\b(tmp102|tmp117|lm75[a-z]?)\b", "addrs": ["0x48", "0x49", "0x4A", "0x4B"], "bus": "i2c", "kind": "temperature_sensor",
+        "cat": "Temperature & Climate", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": -40.0, "max_v": 250.0,
+        "native": True,
+        "extra_pins": [("ADD0 / A0", "Tie to GND (0x48) or 3V3 (0x49)", "tie", "I2C address select.")],
+    },
+    {
+        "re": r"\bmlx90614\b", "addrs": ["0x5A"], "bus": "i2c", "kind": "temperature_sensor",
+        "cat": "Temperature & Climate", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": -90.0, "max_v": 700.0,
+        "sec_unit": "°C amb", "native": True, "extra_pins": [],
+    },
+    {
+        "re": r"\bmlx90640\b", "addrs": ["0x33"], "bus": "i2c", "kind": "temperature_sensor",
+        "cat": "Temperature & Climate", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": -40.0, "max_v": 572.0,
+        "native": False, "extra_pins": [],
+    },
+    {
+        "re": r"\bdht(11|22)\b|\bam2302\b", "addrs": [], "bus": "dht", "kind": "temperature_sensor",
+        "cat": "Temperature & Climate", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": -40.0, "max_v": 176.0,
+        "sec_unit": "%RH", "native": True, "extra_pins": [],
+    },
+    {
+        "re": r"\bds18b20\b", "addrs": [], "bus": "onewire", "kind": "temperature_sensor",
+        "cat": "Temperature & Climate", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": -67.0, "max_v": 257.0,
+        "native": True, "extra_pins": [],
+    },
+    # --- Optical / Light / Color / Distance ---
+    {
+        "re": r"\bbh1750\b", "addrs": ["0x23", "0x5C"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Optical & Light", "unit": "lux", "scale": 1.0, "offset": 0.0, "min_v": 0.0, "max_v": 65535.0,
+        "native": True,
+        "extra_pins": [("ADDR", "Tie to GND (0x23) or 3V3 (0x5C)", "tie", "I2C address select.")],
+    },
+    {
+        "re": r"\bveml7700\b", "addrs": ["0x10"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Optical & Light", "unit": "lux", "scale": 1.0, "offset": 0.0, "min_v": 0.0, "max_v": 120000.0,
+        "native": True, "extra_pins": [],
+    },
+    {
+        "re": r"\btsl2591\b", "addrs": ["0x29"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Optical & Light", "unit": "lux", "scale": 1.0, "offset": 0.0, "min_v": 0.0, "max_v": 88000.0,
+        "native": True, "extra_pins": [],
+    },
+    {
+        "re": r"\btcs34725\b", "addrs": ["0x29"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Optical & Light", "unit": "lux", "scale": 1.0, "offset": 0.0, "min_v": 0.0, "max_v": 65535.0,
+        "native": True,
+        "extra_pins": [("LED", "Optional (NC or Pico GPIO)", "optional", "Onboard white illumination LED control.")],
+    },
+    {
+        "re": r"\bvl53l[01]x\b|\bvl6180x?\b", "addrs": ["0x29"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Distance & Proximity", "unit": "mm", "scale": 1.0, "offset": 0.0, "min_v": 0.0, "max_v": 4000.0,
+        "native": False,
+        "extra_pins": [
+            ("XSHUT", "Tie to 3V3 (Pin 36) or Pico GPIO", "tie", "Shutdown control — keep HIGH for normal operation."),
+            ("GPIO1", "Optional (NC)", "optional", "Interrupt output."),
+        ],
+    },
+    # --- Power / Current / ADC / DAC / PWM / Expanders / RTC ---
+    {
+        "re": r"\bina219\b", "addrs": ["0x40", "0x41", "0x44", "0x45"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Power & Current Sensing", "unit": "mA", "scale": 1.0, "offset": 0.0, "min_v": -3200.0, "max_v": 3200.0,
+        "sec_unit": "V", "native": True,
+        "extra_pins": [("VIN+ / VIN-", "External Load Power Series Path", "external", "Wire in series with the positive DC load rail being measured (0–26V max).")],
+    },
+    {
+        "re": r"\bina260\b", "addrs": ["0x40", "0x41", "0x44", "0x45"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Power & Current Sensing", "unit": "mA", "scale": 1.0, "offset": 0.0, "min_v": -15000.0, "max_v": 15000.0,
+        "sec_unit": "V", "native": True,
+        "extra_pins": [("VIN+ / VIN-", "External Load Power Series Path", "external", "Integrated 2 mΩ shunt — wire in series with positive DC load rail (up to 36V / 15A).")],
+    },
+    {
+        "re": r"\bina3221\b", "addrs": ["0x40", "0x41", "0x42", "0x43"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Power & Current Sensing", "unit": "mA", "scale": 1.0, "offset": 0.0, "min_v": 0.0, "max_v": 3200.0,
+        "sec_unit": "V", "native": True,
+        "extra_pins": [("IN1–IN3 (+/-)", "3 External DC Load Rails", "external", "Three independent high-side shunt sense channels (up to 26V).")],
+    },
+    {
+        "re": r"\bads1[01]15\b", "addrs": ["0x48", "0x49", "0x4A", "0x4B"], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "ADC, DAC & IO Expanders", "unit": "V", "scale": 1.0, "offset": 0.0, "min_v": 0.0, "max_v": 4.096,
+        "native": True,
+        "extra_pins": [
+            ("ADDR", "Tie to GND (0x48) or 3V3 (0x49)", "tie", "I2C address select."),
+            ("A0–A3", "External Analog Signal Inputs", "external", "4 analog input channels (0V to VDD max)."),
+        ],
+    },
+    {
+        "re": r"\bmcp4725\b", "addrs": ["0x60", "0x61", "0x62", "0x63"], "bus": "i2c", "kind": "pwm_output",
+        "cat": "ADC, DAC & IO Expanders", "unit": "%", "scale": 1.0, "offset": 0.0, "min_v": 0.0, "max_v": 100.0,
+        "native": True,
+        "extra_pins": [("VOUT", "External Analog Output (0–3.3V)", "external", "12-bit analog DAC voltage output (0% = 0V, 100% = VCC).")],
+    },
+    {
+        "re": r"\bpca9685\b", "addrs": ["0x40", "0x41"], "bus": "i2c", "kind": "pwm_output",
+        "cat": "Motors, Servos & Actuators", "unit": "%", "scale": 1.0, "offset": 0.0, "min_v": 0.0, "max_v": 100.0,
+        "native": True,
+        "extra_pins": [
+            ("V+", "External 5V–6V Servo/LED Supply", "external", "Separate servo power terminal — do NOT power multiple servos from Pico 3V3!"),
+            ("PWM0–PWM15", "External Servos / LEDs", "external", "16 independent 12-bit PWM channels."),
+        ],
+    },
+    {
+        "re": r"\bds3231\b", "addrs": ["0x68"], "bus": "i2c", "kind": "temperature_sensor",
+        "cat": "ADC, DAC & IO Expanders", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": -40.0, "max_v": 185.0,
+        "native": True,
+        "extra_pins": [("SQW / 32K", "Optional (NC)", "optional", "Square-wave / alarm outputs.")],
+    },
+    {
+        "re": r"\bemc2101\b", "addrs": ["0x4C"], "bus": "i2c", "kind": "fan_controller",
+        "cat": "Cooling & Fans", "unit": "%", "scale": 1.0, "offset": 0.0, "min_v": 0.0, "max_v": 100.0,
+        "sec_unit": "RPM", "native": True, "extra_pins": [],
+    },
+    {
+        "re": r"\b(mcp23008|mcp23017|pcf8574|pcf8575|tca9548a?)\b", "addrs": [], "bus": "i2c", "kind": "digital_input",
+        "cat": "ADC, DAC & IO Expanders", "unit": "state", "scale": 1.0, "offset": 0.0, "min_v": 0.0, "max_v": 1.0,
+        "native": False, "extra_pins": [],
+    },
+    # --- Gas / CO2 / Load Cell / Thermocouple ---
+    {
+        "re": r"\b(scd4[01]|scd30|sgp30|sgp40|ccs811|ens160)\b", "addrs": [], "bus": "i2c", "kind": "analog_sensor",
+        "cat": "Gas & Air Quality", "unit": "ppm", "scale": 1.0, "offset": 0.0, "min_v": 0.0, "max_v": 5000.0,
+        "native": False, "extra_pins": [],
+    },
+    {
+        "re": r"\bhx711\b", "addrs": [], "bus": "hx711", "kind": "analog_sensor",
+        "cat": "Greenhouse & Power", "unit": "raw", "scale": 1.0, "offset": 0.0, "min_v": -100000.0, "max_v": 100000.0,
+        "native": True,
+        "extra_pins": [("E+/E-/A+/A-", "External Wheatstone Load Cell", "external", "4-wire bridge excitation & differential sense inputs.")],
+    },
+    {
+        "re": r"\bmax6675\b", "addrs": [], "bus": "max6675", "kind": "temperature_sensor",
+        "cat": "Temperature & Climate", "unit": "°F", "scale": 1.8, "offset": 32.0, "min_v": 32.0, "max_v": 1875.0,
+        "native": True,
+        "extra_pins": [("T+ / T-", "External K-Type Thermocouple", "external", "Connect thermocouple probe leads to screw terminal.")],
+    },
+]
+
+# Native driver regex matching everything implemented in firmware/pico-micropython/{drivers,main}.py (0.7.0-mpy)
+_NATIVE_DRIVER_RE = re.compile(
+    r"(?i)("
+    r"l3g4200|l3gd20|mpu[- ]?(6050|6500|9250)|adxl345|lis3dh|hmc5883|qmc5883|"
+    r"bme280|bmp280|mcp9808|sht4[015]|sht3[015]|aht(10|20|21)|htu21|si7021|"
+    r"tmp102|tmp117|lm75|mlx90614|ds3231|ds18b20|dht(11|22)|am2302|"
+    r"bh1750|veml7700|tsl2591|tcs34725|ina219|ina260|ina3221|ads1[01]15|"
+    r"mcp4725|pca9685|emc2101|qwiic.*relay|stemma.*soil|neopixel|ws2812|"
+    r"hx711|max6675|hc-sr04|2760342|276-0342|ping\)\)\)|sct-?013"
+    r")"
+)
+
+
+def enrich_and_classify_item(item: dict[str, Any], had_raw_pin_guide: bool) -> dict[str, Any]:
+    """
+    Phase 7 canonical enrichment & trust tier pass run on every built-in catalog entry:
+      1. Cross-enriches vendor breakouts against CANONICAL_CHIPS (fixing generic guesses).
+      2. Fixes any remaining unit/scale mismatches (e.g. °F on pressure/load-cell sensors).
+      3. Enforces 5V→3.3V safety notes on every 5V-only active sensor/module.
+      4. Assigns explicit `verification`, `form_factor`, and `driver_support`.
+    """
+    from build_catalog import make_config, make_inline
+
+    src = str(item.get("source") or "Curated")
+    name = str(item.get("name") or "")
+    pn = str(item.get("part_number") or "")
+    desc = str(item.get("description") or "")
+    ident = f"{item.get('id', '')} {name} {pn} {desc}"
+    low = ident.lower()
+
+    # 1. Canonical chip match (prefer specific match on name + part_number first)
+    matched_chip: dict[str, Any] | None = None
+    name_pn = f"{name} {pn}"
+    for chip in CANONICAL_CHIPS:
+        if re.search(chip["re"], name_pn, re.I):
+            matched_chip = chip
+            break
+    if matched_chip is None and not item.get("is_inline_part"):
+        for chip in CANONICAL_CHIPS:
+            if re.search(chip["re"], ident, re.I):
+                matched_chip = chip
+                break
+
+    chip_upgraded = False
+    if matched_chip and not item.get("is_inline_part"):
+        # Merge canonical I2C addresses
+        addrs = list(item.get("i2c_addresses") or [])
+        for a in matched_chip.get("addrs") or []:
+            if a not in addrs:
+                addrs.append(a)
+        if not addrs:
+            # Look up from KNOWN_I2C_ADDRESSES by matched token
+            m_tok = re.search(matched_chip["re"], ident, re.I)
+            if m_tok:
+                key = re.sub(r"[^A-Z0-9]", "", m_tok.group(0).upper())
+                for ka in KNOWN_I2C_ADDRESSES.get(key, []):
+                    if ka not in addrs:
+                        addrs.append(ka)
+        item["i2c_addresses"] = addrs
+
+        # Upgrade vendor listings that didn't have a real schematic pinout
+        if not had_raw_pin_guide and src not in ("Curated",):
+            bus = matched_chip["bus"]
+            if bus == "i2c":
+                item["pin_requirements"] = [
+                    make_pin_req("sda", "I2C SDA", "i2c_sda", 4, I2C_SDA_GPIOS),
+                    make_pin_req("scl", "I2C SCL", "i2c_scl", 5, I2C_SCL_GPIOS),
+                ]
+            elif bus == "dht":
+                item["pin_requirements"] = [
+                    make_pin_req("data", "DHT Data Pin", "digital_in", 6, ALL_GPIOS),
+                ]
+            elif bus == "onewire":
+                item["pin_requirements"] = [
+                    make_pin_req("dq", "1-Wire DQ", "onewire", 6, ALL_GPIOS),
+                ]
+            elif bus == "hx711":
+                item["pin_requirements"] = [
+                    make_pin_req("dt", "HX711 Data (DOUT/DT)", "digital_in", 14, ALL_GPIOS),
+                    make_pin_req("sck", "HX711 Clock (PD_SCK)", "digital_out", 15, ALL_GPIOS),
+                ]
+            elif bus == "max6675":
+                item["pin_requirements"] = [
+                    make_pin_req("sck", "SPI Clock (SCK)", "digital_out", 18, SPI_SCK_GPIOS),
+                    make_pin_req("miso", "SPI Data Out (SO/MISO)", "digital_in", 16, SPI_RX_GPIOS),
+                    make_pin_req("cs", "Chip Select (CS)", "digital_out", 17, ALL_GPIOS),
+                ]
+
+            item["kind"] = matched_chip["kind"]
+            item["category"] = matched_chip["cat"]
+            cfg = item.get("default_config") or make_config()
+            cfg["unit"] = matched_chip["unit"]
+            cfg["scale"] = matched_chip["scale"]
+            cfg["offset"] = matched_chip["offset"]
+            cfg["min_value"] = matched_chip["min_v"]
+            cfg["max_value"] = matched_chip["max_v"]
+            item["default_config"] = cfg
+            if matched_chip.get("sec_unit"):
+                item["secondary_unit"] = matched_chip["sec_unit"]
+            chip_upgraded = True
+
+    # 2. Fix remaining unit bugs (e.g. non-temp pressure / load cell parts accidentally given °F)
+    cfg = item.get("default_config") or {}
+    if cfg.get("unit") == "°F" and item.get("kind") != "temperature_sensor":
+        if not re.search(r"temp|therm|bme|bmp|sht|dht|aht|ds18|mcp98|lm35|tmp36|ntc|max318|max6675|mlx906|si7021|htu21|hdc1080|pct2075|ds3231", low):
+            if "pressure" in low or "xgzp" in low or "baromet" in low:
+                cfg["unit"] = "kPa"
+            elif "load" in low or "weight" in low or "strain" in low:
+                cfg["unit"] = "g"
+            else:
+                cfg["unit"] = _pick_unit(str(item.get("category") or ""), str(item.get("kind") or ""), low)
+            cfg["scale"] = 1.0
+            cfg["offset"] = 0.0
+            item["default_config"] = cfg
+
+    # 3. Synthesize pin_guide if empty, and append canonical extra pins (straps / external terminals)
+    guide = synthesize_pin_guide_from_item(item)
+    if matched_chip and not had_raw_pin_guide and matched_chip.get("extra_pins"):
+        existing_pins = {_norm_pin(r.get("pin", "")) for r in guide}
+        for ep_name, ep_tgt, ep_cat, ep_note in matched_chip["extra_pins"]:
+            if _norm_pin(ep_name) not in existing_pins:
+                guide.append(make_guide_row(ep_name, ep_tgt, ep_cat, ep_note))
+    item["pin_guide"] = guide
+    if chip_upgraded and guide:
+        item["wiring_notes"] = format_wiring_summary(guide, item.get("i2c_addresses") or [], [])
+
+    # 4. Enforce 5V-only safety guidance for active signal parts
+    supply_low = str(item.get("supply_voltage") or "").lower()
+    is_5v_only = (
+        ("5v" in supply_low or "5.0v" in supply_low)
+        and not any(k in supply_low for k in ("3.3", "3v3", "1.8v", "2.5v", "passive", "diode", "regulator", "buck", "→", "↔", "0.5v"))
+    )
+    if is_5v_only and not item.get("is_inline_part") and item.get("pin_requirements"):
+        wn = str(item.get("wiring_notes") or "")
+        if not any(k in wn.lower() for k in ("3.3v", "level", "divider", "2n2222", "bss138", "74ahct")):
+            item["wiring_notes"] = (
+                wn.rstrip(".") + ". ⚠️ 5V module: protect Pico 3.3V GPIOs using a 2.2 kΩ + 3.3 kΩ voltage divider or BSS138/74AHCT125 level shifter."
+            ).lstrip(". ")
+        if not item.get("default_inline_components") and not item.get("companion_hardware"):
+            pr0 = item["pin_requirements"][0]
+            if pr0.get("mode") in ("digital_in", "adc", "ultrasonic_echo"):
+                item["default_inline_components"] = [
+                    make_inline("inl_5v_top", "2.2 kΩ 1/4W 1% Metal Film Resistor", "resistor", "2.2 kΩ", "voltage_divider", "Upper 5V→3.0V protection divider resistor into Pico 3.3V pin.", catalog_id="passive_res_2_2k", pin_role=pr0["role"]),
+                    make_inline("inl_5v_bot", "3.3 kΩ 1/4W 1% Metal Film Resistor", "resistor", "3.3 kΩ", "voltage_divider", "Lower divider resistor to GND (clamps 5V output safely to 3.0V).", catalog_id="passive_res_3_3k", pin_role=pr0["role"]),
+                ]
+
+    # 5. Assign form_factor: "passive" | "bare_ic" | "module" | "breakout"
+    if item.get("is_inline_part") or item.get("kind") == "passive_component":
+        form_factor = "passive"
+    elif src == "KiCad":
+        form_factor = "bare_ic"
+    elif item.get("category") in ("Switching & Relays", "Cooling & Fans", "Motors, Servos & Actuators", "Power Supplies & Regulators") or any(
+        k in name.lower() for k in ("relay", "fan", "motor", "servo", "pump", "solenoid", "transformer", "sct-013", "ultrasonic")
+    ):
+        form_factor = "module"
+    else:
+        form_factor = "breakout"
+    item["form_factor"] = form_factor
+
+    # 6. Assign verification: "verified" | "schematic" | "inferred"
+    if src == "Curated":
+        verification = "verified"
+    elif had_raw_pin_guide and matched_chip and matched_chip.get("native") and form_factor != "bare_ic":
+        verification = "verified"
+    elif had_raw_pin_guide or src in ("KiCad", "Fritzing", "SparkFun", "ESPHome", "RadioShack", "DFRobot", "Seeed Studio") or chip_upgraded:
+        verification = "schematic"
+    else:
+        verification = "inferred"
+    item["verification"] = verification
+
+    # 7. Assign driver_support: "native" | "generic_io" | "wiring_only"
+    pin_reqs = item.get("pin_requirements") or []
+    modes = {pr.get("mode", "") for pr in pin_reqs}
+    roles = {pr.get("role", "").lower() for pr in pin_reqs}
+    is_i2c_bus = "i2c_sda" in modes or "i2c_scl" in modes
+    is_spi_uart_bus = (
+        {"mosi", "sck"}.issubset(roles)
+        or {"miso", "sck", "cs"}.issubset(roles)
+        or {"tx", "rx"}.issubset(roles)
+    )
+    if (matched_chip and matched_chip.get("native")) or _NATIVE_DRIVER_RE.search(name_pn) or (
+        item.get("id", "") in ("emc2101_fan", "bme280_climate", "mcp9808_temp", "sht40_climate", "aht20_climate", "ina219_power", "sparkfun_qwiic_relay", "neopixel_ws2812b", "ds18b20_temp")
+    ):
+        driver_support = "native"
+    elif is_i2c_bus or is_spi_uart_bus:
+        driver_support = "wiring_only"
+    else:
+        driver_support = "generic_io"
+    item["driver_support"] = driver_support
+
+    return item

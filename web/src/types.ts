@@ -259,6 +259,27 @@ export interface CatalogFacet {
   count: number;
 }
 
+export type CatalogVerification = 'verified' | 'schematic' | 'inferred' | string;
+export type CatalogFormFactor = 'breakout' | 'module' | 'bare_ic' | 'passive' | string;
+export type CatalogDriverSupport = 'native' | 'generic_io' | 'wiring_only' | string;
+
+export interface CatalogValidationIssue {
+  item_index: number;
+  item_id: string;
+  item_name: string;
+  severity: 'error' | 'warning' | string;
+  field: string;
+  message: string;
+}
+
+export interface CatalogValidationReport {
+  valid: boolean;
+  total_items: number;
+  error_count: number;
+  warning_count: number;
+  issues: CatalogValidationIssue[];
+}
+
 export interface CatalogHardware {
   id: string;
   name: string;
@@ -277,6 +298,9 @@ export interface CatalogHardware {
   image_url?: string | null;
   i2c_addresses?: string[];
   source?: string;
+  verification?: CatalogVerification;
+  form_factor?: CatalogFormFactor;
+  driver_support?: CatalogDriverSupport;
   electrical_value?: string | null;
   is_inline_part?: boolean;
   pin_requirements: PinRequirement[];

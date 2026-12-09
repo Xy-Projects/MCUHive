@@ -37,7 +37,10 @@ jobs:
         run: cargo test --release
 
       - name: Syntax-Check MicroPython & Simulator Scripts
-        run: python3 -m py_compile firmware/pico-micropython/main.py firmware/pico-micropython/ws_client.py firmware/pico-micropython/drivers.py firmware/simulator/sim_pico.py
+        run: python3 -m py_compile firmware/pico-micropython/main.py firmware/pico-micropython/ws_client.py firmware/pico-micropython/drivers.py firmware/pico-micropython/ota_stage1.py firmware/simulator/sim_pico.py
+
+      - name: Validate Hardware Catalog Electrical & Schema Invariants
+        run: python3 scripts/validate_catalog.py
 
   deploy:
     needs: verify

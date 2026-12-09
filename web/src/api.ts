@@ -7,6 +7,8 @@ import type {
   CatalogHardware,
   CatalogRecommendation,
   CatalogResponse,
+  CatalogValidationIssue,
+  CatalogValidationReport,
   ComponentConfig,
   ComponentKind,
   DetectedI2cDevice,
@@ -266,7 +268,12 @@ export const api = {
     category?: string;
     source?: string;
     kind?: string;
+    verification?: string;
+    form_factor?: string;
+    driver_support?: string;
     inline_only?: boolean;
+    ready_only?: boolean;
+    hide_bare_ic?: boolean;
     limit?: number;
     offset?: number;
   }) => {
@@ -275,7 +282,12 @@ export const api = {
     if (params?.category && params.category !== 'All') sp.set('category', params.category);
     if (params?.source && params.source !== 'All') sp.set('source', params.source);
     if (params?.kind && params.kind !== 'All') sp.set('kind', params.kind);
+    if (params?.verification && params.verification !== 'All') sp.set('verification', params.verification);
+    if (params?.form_factor && params.form_factor !== 'All') sp.set('form_factor', params.form_factor);
+    if (params?.driver_support && params.driver_support !== 'All') sp.set('driver_support', params.driver_support);
     if (params?.inline_only) sp.set('inline_only', 'true');
+    if (params?.ready_only) sp.set('ready_only', 'true');
+    if (params?.hide_bare_ic) sp.set('hide_bare_ic', 'true');
     if (params?.limit != null) sp.set('limit', String(params.limit));
     if (params?.offset != null) sp.set('offset', String(params.offset));
     const qs = sp.toString();
@@ -289,6 +301,12 @@ export const api = {
     ),
   listInterfacingRecipes: () =>
     request<{ recipes: InterfacingRecipe[] }>('/api/catalog/recipes'),
+  getCatalogTemplate: () => request<Record<string, unknown>>('/api/catalog/template'),
+  validateCatalogPack: (items: CatalogHardware[]) =>
+    request<CatalogValidationReport>('/api/catalog/validate', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
   upsertCustomCatalogItem: (item: CatalogHardware) =>
     request<CatalogHardware>('/api/catalog/custom', {
       method: 'POST',
@@ -301,7 +319,12 @@ export const api = {
       '/api/catalog/custom/export',
     ),
   importCustomCatalogPack: (items: CatalogHardware[]) =>
-    request<{ ok: boolean; imported_count: number }>('/api/catalog/custom/import', {
+    request<{
+      ok: boolean;
+      imported_count: number;
+      warning_count?: number;
+      issues?: CatalogValidationIssue[];
+    }>('/api/catalog/custom/import', {
       method: 'POST',
       body: JSON.stringify({ items }),
     }),

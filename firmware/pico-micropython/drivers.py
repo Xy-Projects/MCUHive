@@ -18,6 +18,11 @@ try:
 except ImportError:
     neopixel = None
 
+try:
+    import dht
+except ImportError:
+    dht = None
+
 
 def make_i2c(sda_gpio, scl_gpio, freq=100000):
     """Create a SoftI2C (works on any GPIO pair reliably on RP2040 & RP2350)."""
@@ -341,6 +346,352 @@ def read_ads1115(i2c):
         volts = round(val * (4.096 / 32768.0), 4)
         channels.append({"label": "A{}".format(ch), "value": volts, "unit": "V"})
     return channels[0]["value"], channels
+
+
+def _throttled_probe(i2c, state, candidates):
+    """Cached, 5-second throttled I2C address probe (watchdog-safe when sensor is disconnected)."""
+    addr = state.get("addr")
+    if addr is not None:
+        return addr
+    now_ms = time.ticks_ms()
+    nxt = state.get("next_probe_ms")
+    if nxt is not None and time.ticks_diff(now_ms, nxt) < 0:
+        return None
+    state["next_probe_ms"] = time.ticks_add(now_ms, 5000)
+    addr = _probe_addrs(i2c, candidates)
+    if addr is not None:
+        state["addr"] = addr
+    return addr
+
+
+def _mark_lost(state):
+    state["addr"] = None
+    state["next_probe_ms"] = time.ticks_add(time.ticks_ms(), 5000)
+
+
+def read_tmp102_117_lm75_c(i2c, state, ident):
+    """TMP102 / TMP117 / LM75 I2C temperature sensor (0x48-0x4B/0x4F)."""
+    addr = _throttled_probe(i2c, state, (0x48, 0x49, 0x4A, 0x4B, 0x4F))
+    if addr is None:
+        return None
+    try:
+        raw = i2c.readfrom_mem(addr, 0x00, 2)
+        if "tmp117" in ident:
+            val = struct.unpack(">h", raw)[0]
+            return round(val * 0.0078125, 3)
+        if "tmp102" in ident:
+            val = ((raw[0] << 8) | raw[1]) >> 4
+            if val & 0x800:
+                val -= 0x1000
+            return round(val * 0.0625, 2)
+        val = struct.unpack(">h", raw)[0] >> 7
+        return round(val * 0.5, 2)
+    except OSError:
+        _mark_lost(state)
+        return None
+
+
+def read_htu21_si7021(i2c, state):
+    """HTU21D / Si7021 I2C temperature & humidity sensor (0x40)."""
+    addr = _throttled_probe(i2c, state, (0x40,))
+    if addr is None:
+        return None, None
+    try:
+        i2c.writeto(addr, b"\xF3")
+        time.sleep_ms(55)
+        rt = i2c.readfrom(addr, 3)
+        t_c = -46.85 + 175.72 * (((rt[0] << 8) | (rt[1] & 0xFC)) / 65536.0)
+        i2c.writeto(addr, b"\xF5")
+        time.sleep_ms(20)
+        rh_b = i2c.readfrom(addr, 3)
+        rh = max(0.0, min(100.0, -6.0 + 125.0 * (((rh_b[0] << 8) | (rh_b[1] & 0xFC)) / 65536.0)))
+        return round(t_c, 2), round(rh, 1)
+    except OSError:
+        _mark_lost(state)
+        return None, None
+
+
+def read_mlx90614(i2c, state):
+    """MLX90614 contactless IR thermometer (0x5A): returns (object_c, ambient_c)."""
+    addr = _throttled_probe(i2c, state, (0x5A,))
+    if addr is None:
+        return None, None
+    try:
+        amb_raw = struct.unpack("<H", i2c.readfrom_mem(addr, 0x06, 2))[0]
+        obj_raw = struct.unpack("<H", i2c.readfrom_mem(addr, 0x07, 2))[0]
+        return round(obj_raw * 0.02 - 273.15, 2), round(amb_raw * 0.02 - 273.15, 2)
+    except OSError:
+        _mark_lost(state)
+        return None, None
+
+
+def read_veml7700(i2c, state):
+    """VEML7700 high-accuracy I2C ambient light sensor (0x10)."""
+    addr = state.get("addr")
+    if addr is None:
+        addr = _throttled_probe(i2c, state, (0x10,))
+        if addr is None:
+            return None
+        try:
+            i2c.writeto_mem(addr, 0x00, b"\x00\x00")  # ALS_GAIN=1x, IT=100ms, power on
+            time.sleep_ms(12)
+        except OSError:
+            _mark_lost(state)
+            return None
+    try:
+        raw = struct.unpack("<H", i2c.readfrom_mem(addr, 0x04, 2))[0]
+        return round(raw * 0.0576, 1)
+    except OSError:
+        _mark_lost(state)
+        return None
+
+
+def read_tsl2591(i2c, state):
+    """TSL2591 high-dynamic-range I2C light sensor (0x29)."""
+    addr = state.get("addr")
+    if addr is None:
+        addr = _throttled_probe(i2c, state, (0x29,))
+        if addr is None:
+            return None, []
+        try:
+            i2c.writeto_mem(addr, 0xA0, b"\x03")  # Power on + AEN
+            i2c.writeto_mem(addr, 0xA1, b"\x10")  # Medium gain (25x), 100ms
+            time.sleep_ms(20)
+        except OSError:
+            _mark_lost(state)
+            return None, []
+    try:
+        ch0 = struct.unpack("<H", i2c.readfrom_mem(addr, 0xB4, 2))[0]
+        ch1 = struct.unpack("<H", i2c.readfrom_mem(addr, 0xB6, 2))[0]
+        lux = round(max(0.0, (ch0 - ch1) * (1.0 - (ch1 / float(ch0))) / 6.12) if ch0 > 0 else 0.0, 1)
+        return lux, [{"label": "Lux", "value": lux, "unit": "lux"}, {"label": "Full", "value": float(ch0), "unit": "cnt"}, {"label": "IR", "value": float(ch1), "unit": "cnt"}]
+    except OSError:
+        _mark_lost(state)
+        return None, []
+
+
+def read_tcs34725(i2c, state):
+    """TCS34725 RGB + Clear color/lux sensor (0x29)."""
+    addr = state.get("addr")
+    if addr is None:
+        addr = _throttled_probe(i2c, state, (0x29,))
+        if addr is None:
+            return None, []
+        try:
+            i2c.writeto_mem(addr, 0x80, b"\x03")  # PON + AEN
+            i2c.writeto_mem(addr, 0x81, b"\xEB")  # 50ms integration
+            time.sleep_ms(12)
+        except OSError:
+            _mark_lost(state)
+            return None, []
+    try:
+        c, r, g, b = struct.unpack("<HHHH", i2c.readfrom_mem(addr, 0x94, 8))
+        lux = round(max(0.0, (-0.32466 * r) + (1.57837 * g) + (-0.73191 * b)), 1)
+        return lux, [
+            {"label": "Lux", "value": lux, "unit": "lux"},
+            {"label": "Red", "value": float(r), "unit": ""},
+            {"label": "Green", "value": float(g), "unit": ""},
+            {"label": "Blue", "value": float(b), "unit": ""},
+        ]
+    except OSError:
+        _mark_lost(state)
+        return None, []
+
+
+def read_ina260(i2c, state):
+    """INA260 integrated-shunt current (mA) & bus voltage (V) monitor (0x40-0x45)."""
+    addr = _throttled_probe(i2c, state, (0x40, 0x41, 0x44, 0x45))
+    if addr is None:
+        return None, None
+    try:
+        cur_raw = struct.unpack(">h", i2c.readfrom_mem(addr, 0x01, 2))[0]
+        bus_raw = struct.unpack(">H", i2c.readfrom_mem(addr, 0x02, 2))[0]
+        return round(cur_raw * 1.25, 1), round(bus_raw * 0.00125, 2)
+    except OSError:
+        _mark_lost(state)
+        return None, None
+
+
+def read_ina3221(i2c, state):
+    """INA3221 3-channel high-side shunt/bus monitor (0x40-0x43, assumes 0.1 ohm shunts)."""
+    addr = _throttled_probe(i2c, state, (0x40, 0x41, 0x42, 0x43))
+    if addr is None:
+        return None, None, []
+    try:
+        channels = []
+        ch1_ma = 0.0
+        ch1_v = 0.0
+        for ch in range(3):
+            shunt = struct.unpack(">h", i2c.readfrom_mem(addr, 0x01 + ch * 2, 2))[0] >> 3
+            bus = struct.unpack(">h", i2c.readfrom_mem(addr, 0x02 + ch * 2, 2))[0] >> 3
+            ma = round((shunt * 0.04) / 0.1, 1)
+            bv = round(bus * 0.008, 2)
+            if ch == 0:
+                ch1_ma, ch1_v = ma, bv
+            channels.append({"label": "CH{} mA".format(ch + 1), "value": ma, "unit": "mA"})
+            channels.append({"label": "CH{} V".format(ch + 1), "value": bv, "unit": "V"})
+        return ch1_ma, ch1_v, channels
+    except OSError:
+        _mark_lost(state)
+        return None, None, []
+
+
+def read_magnetometer(i2c, state, is_qmc=False):
+    """HMC5883L (0x1E) or QMC5883L (0x0D) 3-axis compass / magnetometer."""
+    addr = state.get("addr")
+    if addr is None:
+        addr = _throttled_probe(i2c, state, (0x0D,) if is_qmc else (0x1E, 0x0D))
+        if addr is None:
+            return None, []
+        try:
+            if addr == 0x0D:
+                i2c.writeto_mem(addr, 0x0B, b"\x01")
+                i2c.writeto_mem(addr, 0x09, b"\x1D")  # Continuous, 200Hz, 8G
+            else:
+                i2c.writeto_mem(addr, 0x00, b"\x70")
+                i2c.writeto_mem(addr, 0x01, b"\x20")
+                i2c.writeto_mem(addr, 0x02, b"\x00")
+            time.sleep_ms(10)
+        except OSError:
+            _mark_lost(state)
+            return None, []
+    try:
+        if addr == 0x0D:
+            x, y, z = struct.unpack("<hhh", i2c.readfrom_mem(addr, 0x00, 6))
+            ux, uy, uz = round(x * 0.083, 1), round(y * 0.083, 1), round(z * 0.083, 1)
+        else:
+            x, z, y = struct.unpack(">hhh", i2c.readfrom_mem(addr, 0x03, 6))
+            ux, uy, uz = round(x * 0.092, 1), round(y * 0.092, 1), round(z * 0.092, 1)
+        hdg = round(math.degrees(math.atan2(uy, ux)) % 360.0, 1)
+        return hdg, [
+            {"label": "Heading", "value": hdg, "unit": "°"},
+            {"label": "X", "value": ux, "unit": "µT"},
+            {"label": "Y", "value": uy, "unit": "µT"},
+            {"label": "Z", "value": uz, "unit": "µT"},
+        ]
+    except OSError:
+        _mark_lost(state)
+        return None, []
+
+
+def read_ds3231_temp_c(i2c, state):
+    """DS3231 RTC on-chip temperature sensor (0x68)."""
+    addr = _throttled_probe(i2c, state, (0x68,))
+    if addr is None:
+        return None
+    try:
+        raw = i2c.readfrom_mem(addr, 0x11, 2)
+        msb = struct.unpack("b", raw[0:1])[0]
+        return round(msb + ((raw[1] >> 6) * 0.25), 2)
+    except OSError:
+        _mark_lost(state)
+        return None
+
+
+def set_mcp4725_dac(i2c, pct, addr=0x60):
+    """MCP4725 12-bit I2C DAC (0–100% -> 0–4095)."""
+    found = _probe_addrs(i2c, (addr, 0x61, 0x62, 0x63))
+    if found is None:
+        return False
+    val = int(max(0.0, min(100.0, float(pct))) / 100.0 * 4095)
+    i2c.writeto(found, bytes([(val >> 8) & 0x0F, val & 0xFF]))
+    return True
+
+
+def set_pca9685_pwm(i2c, pct, state, channel=0):
+    """PCA9685 16-channel I2C PWM controller (drives channel 0 duty 0–100%)."""
+    addr = _throttled_probe(i2c, state, (0x40, 0x41))
+    if addr is None:
+        return False
+    if not state.get("pca_init"):
+        i2c.writeto_mem(addr, 0x00, b"\x10")  # Sleep
+        i2c.writeto_mem(addr, 0xFE, b"\x79")  # ~50 Hz prescale (25MHz/(4096*50)-1)
+        i2c.writeto_mem(addr, 0x00, b"\xA0")  # Auto-increment + normal mode
+        time.sleep_ms(2)
+        state["pca_init"] = True
+    off = int(max(0.0, min(100.0, float(pct))) / 100.0 * 4095)
+    reg = 0x06 + 4 * int(channel)
+    i2c.writeto_mem(addr, reg, struct.pack("<HH", 0, off))
+    return True
+
+
+def read_dht(gpio, is_dht11=False):
+    """DHT11 / DHT22 / AM2302 single-wire sensor via MicroPython built-in dht module."""
+    if dht is None:
+        return None, None
+    p = machine.Pin(int(gpio))
+    s = dht.DHT11(p) if is_dht11 else dht.DHT22(p)
+    s.measure()
+    return round(float(s.temperature()), 2), round(float(s.humidity()), 1)
+
+
+def read_hx711(dt_pin, sck_pin):
+    """HX711 24-bit load cell amplifier (bit-banged DT + PD_SCK, Channel A gain 128)."""
+    sck_pin.value(0)
+    t0 = time.ticks_ms()
+    while dt_pin.value() == 1:
+        if time.ticks_diff(time.ticks_ms(), t0) > 40:
+            return None
+    val = 0
+    for _ in range(24):
+        sck_pin.value(1)
+        time.sleep_us(1)
+        val = (val << 1) | dt_pin.value()
+        sck_pin.value(0)
+        time.sleep_us(1)
+    # 25th pulse selects Channel A, gain 128
+    sck_pin.value(1)
+    time.sleep_us(1)
+    sck_pin.value(0)
+    if val & 0x800000:
+        val -= 0x1000000
+    return float(val)
+
+
+def read_max6675_c(sck_pin, miso_pin, cs_pin):
+    """MAX6675 K-type thermocouple SPI amplifier (0.25 °C resolution)."""
+    cs_pin.value(0)
+    time.sleep_us(2)
+    val = 0
+    for _ in range(16):
+        sck_pin.value(1)
+        time.sleep_us(2)
+        val = (val << 1) | miso_pin.value()
+        sck_pin.value(0)
+        time.sleep_us(2)
+    cs_pin.value(1)
+    if val & 0x04:  # Open thermocouple fault bit
+        return None
+    return round((val >> 3) * 0.25, 2)
+
+
+def probe_i2c_wiring(i2c, state):
+    """Fallback wiring-verification probe for I2C parts without a full native driver yet.
+    Checks cached address or scans common sensor addresses every 5s (watchdog-safe) and reports ACK presence."""
+    now_ms = time.ticks_ms()
+    addr = state.get("addr")
+    if addr is not None:
+        try:
+            i2c.writeto(addr, b"")
+            return 1.0, [{"label": "I2C ACK", "value": float(addr), "unit": hex(addr)}]
+        except OSError:
+            _mark_lost(state)
+            return 0.0, [{"label": "I2C ACK", "value": 0.0, "unit": "missing"}]
+    nxt = state.get("next_probe_ms")
+    if nxt is not None and time.ticks_diff(now_ms, nxt) < 0:
+        return None, []
+    state["next_probe_ms"] = time.ticks_add(now_ms, 5000)
+    # Probe common maker I2C addresses (<150 ms total at 5ms SoftI2C timeout)
+    common = (
+        0x10, 0x18, 0x19, 0x1D, 0x1E, 0x20, 0x23, 0x27, 0x28, 0x29, 0x33,
+        0x38, 0x39, 0x3C, 0x3D, 0x40, 0x44, 0x48, 0x49, 0x4A, 0x52, 0x53,
+        0x57, 0x58, 0x5A, 0x60, 0x62, 0x68, 0x69, 0x6A, 0x70, 0x76, 0x77,
+    )
+    found = _probe_addrs(i2c, common)
+    if found is not None:
+        state["addr"] = found
+        return 1.0, [{"label": "I2C ACK", "value": float(found), "unit": hex(found)}]
+    return 0.0, [{"label": "I2C ACK", "value": 0.0, "unit": "not found"}]
 
 
 def read_ds18b20_c(gpio):

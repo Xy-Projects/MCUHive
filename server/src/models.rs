@@ -428,6 +428,29 @@ fn default_catalog_source() -> String {
     "Curated".to_string()
 }
 
+fn default_verification() -> String {
+    "inferred".to_string()
+}
+
+fn default_form_factor() -> String {
+    "breakout".to_string()
+}
+
+fn default_driver_support() -> String {
+    "generic_io".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogValidationIssue {
+    pub item_index: usize,
+    pub item_id: String,
+    pub item_name: String,
+    /// "error" | "warning"
+    pub severity: String,
+    pub field: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogHardware {
     pub id: String,
@@ -451,6 +474,12 @@ pub struct CatalogHardware {
     pub i2c_addresses: Vec<String>,
     #[serde(default = "default_catalog_source")]
     pub source: String,
+    #[serde(default = "default_verification")]
+    pub verification: String,
+    #[serde(default = "default_form_factor")]
+    pub form_factor: String,
+    #[serde(default = "default_driver_support")]
+    pub driver_support: String,
     #[serde(default)]
     pub electrical_value: Option<String>,
     #[serde(default)]

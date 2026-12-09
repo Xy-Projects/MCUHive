@@ -112,6 +112,7 @@ export default function App() {
   const [showFloorplan, setShowFloorplan] = useState(false);
   const [showGroups, setShowGroups] = useState(false);
   const [showCustomCatalog, setShowCustomCatalog] = useState(false);
+  const [customCatalogSeed, setCustomCatalogSeed] = useState<CatalogHardware | null>(null);
   const [wizardTarget, setWizardTarget] = useState<{
     device: Device;
     editing?: DeviceComponent | null;
@@ -422,23 +423,6 @@ export default function App() {
       URL.revokeObjectURL(url);
     } catch (e) {
       console.error(e);
-    }
-  };
-
-  const handleImportCustomCatalog = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const parsed = JSON.parse(await file.text());
-      const items = Array.isArray(parsed) ? parsed : parsed.items;
-      if (Array.isArray(items) && items.length > 0) {
-        await api.importCustomCatalogPack(items);
-        refreshCatalog();
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      e.target.value = '';
     }
   };
 
@@ -797,8 +781,15 @@ export default function App() {
             isOwner={user.is_owner}
             selectedDevice={selectedDevice}
             refreshTrigger={catalogRefreshSeq}
-            onOpenCustomModal={() => setShowCustomCatalog(true)}
-            onImportPack={handleImportCustomCatalog}
+            onOpenCustomModal={() => {
+              setCustomCatalogSeed(null);
+              setShowCustomCatalog(true);
+            }}
+            onOverridePart={(item) => {
+              setCustomCatalogSeed(item);
+              setShowCustomCatalog(true);
+            }}
+            onRefreshCatalog={refreshCatalog}
             onExportCustom={handleExportCustomCatalog}
             onDeleteCustom={handleDeleteCustomCatalog}
             onAttachToDevice={(dev, item) => {
@@ -894,7 +885,11 @@ export default function App() {
       {showCustomCatalog && user.is_owner && (
         <CustomCatalogModal
           validGpios={validGpios}
-          onClose={() => setShowCustomCatalog(false)}
+          initialItem={customCatalogSeed}
+          onClose={() => {
+            setShowCustomCatalog(false);
+            setCustomCatalogSeed(null);
+          }}
           onSaved={refreshCatalog}
         />
       )}

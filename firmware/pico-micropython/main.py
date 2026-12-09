@@ -21,7 +21,7 @@ try:
 except ImportError:
     drivers = None
 
-FIRMWARE_VERSION = "0.6.7-mpy"
+FIRMWARE_VERSION = "0.7.0-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -320,7 +320,19 @@ class HardwareManager:
                 return True
             except Exception as e:
                 print("Qwiic relay error:", e)
-        if cat_id == "neopixel_ws2812b" and drivers:
+        ident = "{} {} {}".format(cat_id, comp.get("hardware_label") or "", comp.get("name") or "").lower()
+        if "mcp4725" in ident and component_id in self.i2c_buses and drivers:
+            try:
+                return drivers.set_mcp4725_dac(self.i2c_buses[component_id], value)
+            except Exception as e:
+                print("MCP4725 set error:", e)
+        if "pca9685" in ident and component_id in self.i2c_buses and drivers:
+            try:
+                st = self.driver_states.setdefault(component_id, {})
+                return drivers.set_pca9685_pwm(self.i2c_buses[component_id], value, st)
+            except Exception as e:
+                print("PCA9685 set error:", e)
+        if (cat_id == "neopixel_ws2812b" or "ws2812" in ident or "neopixel" in ident) and drivers:
             for b in comp.get("pins", []):
                 try:
                     drivers.set_neopixel_brightness(b["gpio"], value)
@@ -407,12 +419,62 @@ class HardwareManager:
                         sec_val = drivers.read_emc2101_rpm(i2c)
                     elif "ina219" in ident:
                         raw_val, sec_val = drivers.read_ina219(i2c)
+                    elif "ina260" in ident:
+                        raw_val, sec_val = drivers.read_ina260(i2c, st)
+                    elif "ina3221" in ident:
+                        raw_val, sec_val, channels = drivers.read_ina3221(i2c, st)
                     elif "bh1750" in ident:
                         raw_val = drivers.read_bh1750(i2c)
+                    elif "veml7700" in ident:
+                        raw_val = drivers.read_veml7700(i2c, st)
+                    elif "tsl2591" in ident:
+                        raw_val, channels = drivers.read_tsl2591(i2c, st)
+                    elif "tcs34725" in ident:
+                        raw_val, channels = drivers.read_tcs34725(i2c, st)
                     elif "ads1115" in ident or "ads1015" in ident:
                         raw_val, channels = drivers.read_ads1115(i2c)
+                    elif "tmp102" in ident or "tmp117" in ident or "lm75" in ident:
+                        raw_val = drivers.read_tmp102_117_lm75_c(i2c, st, ident)
+                    elif "htu21" in ident or "si7021" in ident:
+                        raw_val, sec_val = drivers.read_htu21_si7021(i2c, st)
+                    elif "mlx90614" in ident:
+                        raw_val, sec_val = drivers.read_mlx90614(i2c, st)
+                    elif "hmc5883" in ident:
+                        raw_val, channels = drivers.read_magnetometer(i2c, st, is_qmc=False)
+                    elif "qmc5883" in ident:
+                        raw_val, channels = drivers.read_magnetometer(i2c, st, is_qmc=True)
+                    elif "ds3231" in ident:
+                        raw_val = drivers.read_ds3231_temp_c(i2c, st)
+                    elif "mcp4725" in ident or "pca9685" in ident or "qwiic_relay" in ident:
+                        val = self.setpoints.get(cid, 0.0)
+                    else:
+                        # Wiring-only I2C part: verify live bus ACK presence so user can confirm wiring!
+                        raw_val, channels = drivers.probe_i2c_wiring(i2c, st)
                 except Exception as e:
                     print("I2C read error ({}): {}".format(cat_id or comp.get("name"), e))
+
+            # Specialized non-I2C bit-bang / single-wire chip drivers (DHT11/22, HX711, MAX6675)
+            if i2c is None and drivers is not None:
+                try:
+                    if "dht11" in ident or "dht22" in ident or "am2302" in ident:
+                        for b in comp.get("pins", []):
+                            raw_val, sec_val = drivers.read_dht(b["gpio"], is_dht11=("dht11" in ident))
+                            if raw_val is not None:
+                                pin_states[str(int(b["gpio"]))] = {"mode": "digital_in", "value": raw_val}
+                            break
+                    elif "hx711" in ident:
+                        dt_h = comp_handles.get("dt") or comp_handles.get("dout")
+                        sck_h = comp_handles.get("sck") or comp_handles.get("pd_sck")
+                        if dt_h is not None and sck_h is not None:
+                            raw_val = drivers.read_hx711(dt_h, sck_h)
+                    elif "max6675" in ident:
+                        sck_h = comp_handles.get("sck")
+                        miso_h = comp_handles.get("miso") or comp_handles.get("so")
+                        cs_h = comp_handles.get("cs")
+                        if sck_h is not None and miso_h is not None and cs_h is not None:
+                            raw_val = drivers.read_max6675_c(sck_h, miso_h, cs_h)
+                except Exception as e:
+                    print("Sensor read error ({}): {}".format(cat_id or comp.get("name"), e))
 
             for binding in comp.get("pins", []):
                 gpio = int(binding["gpio"])

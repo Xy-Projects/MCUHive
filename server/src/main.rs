@@ -181,6 +181,8 @@ async fn main() {
         // Hardware Catalog (Built-in + 5,000+ Indexed Parts + Interfacing Recipes + Custom Packs), Calibration & Telemetry
         .route("/api/catalog", get(routes::catalog::list_catalog))
         .route("/api/catalog/recipes", get(routes::catalog::list_interfacing_recipes))
+        .route("/api/catalog/template", get(routes::catalog::get_catalog_template))
+        .route("/api/catalog/validate", post(routes::catalog::validate_catalog_pack))
         .route("/api/catalog/lookup", get(routes::catalog::lookup_catalog_batch))
         .route("/api/catalog/item/{id}", get(routes::catalog::get_catalog_item))
         .route(
