@@ -761,7 +761,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         replaceLastLog(`✓ Deployed ${fname} (${total} bytes verified)`);
       }
 
-      appendLog('Rebooting Pico into MCUHive Agent v0.6.0 & streaming live boot logs…');
+      appendLog('Rebooting Pico into MCUHive Agent & streaming live boot logs…');
       rxBuf = '';
       await writeRaw(new Uint8Array([0x02])); // Ctrl-B: exit Raw REPL -> Friendly REPL
       await waitFor(() => rxBuf.includes('>>>'), 800, 'REPL prompt').catch(() => {});

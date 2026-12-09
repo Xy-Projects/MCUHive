@@ -105,6 +105,17 @@ pub enum ServerToDeviceMsg {
         version: String,
         files: HashMap<String, String>,
     },
+    OtaChunk {
+        command_id: String,
+        filename: String,
+        data: String,
+        append: bool,
+    },
+    OtaCommit {
+        command_id: String,
+        version: String,
+        files: Vec<String>,
+    },
     #[allow(dead_code)]
     Ping,
     Error {

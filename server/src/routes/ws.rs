@@ -158,21 +158,62 @@ async fn handle_device_socket(socket: WebSocket, state: Arc<AppState>) {
                             );
                         }
 
+                        let is_ota_stage1 = firmware_version
+                            .as_deref()
+                            .map(|v| v.ends_with("-ota-stage1"))
+                            .unwrap_or(false);
+
                         let _ = out_tx.send(ServerToDeviceMsg::Welcome {
                             server_time: now_iso,
                             site_id: device.site_id.clone(),
                             site_name,
                             device_name: device.name.clone(),
                         });
-                        let _ = out_tx.send(ServerToDeviceMsg::SyncConfig {
-                            components: device.components.clone(),
-                            safety: device.safety.clone(),
-                        });
+                        if !is_ota_stage1 {
+                            let _ = out_tx.send(ServerToDeviceMsg::SyncConfig {
+                                components: device.components.clone(),
+                                safety: device.safety.clone(),
+                            });
+                        }
 
                         let dev_site_id = device.site_id.clone();
                         let dev_id_clone = device.id.clone();
                         let dev_name_clone = device.name.clone();
                         let dev_boots = device.diagnostics.boot_count;
+
+                        if is_ota_stage1 {
+                            let ota_state = state.clone();
+                            let ota_dev_id = dev_id_clone.clone();
+                            let ota_site_id = dev_site_id.clone();
+                            let ota_dev_name = dev_name_clone.clone();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                                info!("Stage-1 OTA device '{}' connected; streaming {} in 2 KB chunks...", ota_dev_name, crate::routes::hw_tools::AGENT_VERSION);
+                                match crate::routes::hw_tools::stream_chunked_ota(&ota_state, &ota_dev_id).await {
+                                    Ok(chunks) => {
+                                        info!("Completed Stage-2 chunked OTA ({} chunks) for '{}'", chunks, ota_dev_name);
+                                        ota_state.record_audit(
+                                            Some(&ota_site_id),
+                                            Some(&ota_dev_id),
+                                            None,
+                                            "system",
+                                            "ota",
+                                            "stage2_complete",
+                                            &format!(
+                                                "Completed Stage-2 chunked OTA ({} chunks) to {} on {}",
+                                                chunks,
+                                                crate::routes::hw_tools::AGENT_VERSION,
+                                                ota_dev_name
+                                            ),
+                                            json!({ "version": crate::routes::hw_tools::AGENT_VERSION, "chunks": chunks }),
+                                        );
+                                    }
+                                    Err(err) => {
+                                        warn!("Stage-2 chunked OTA failed for '{}': {}", ota_dev_name, err);
+                                    }
+                                }
+                            });
+                        }
 
                         let mut live_device = device;
                         live_device.online = true;

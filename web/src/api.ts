@@ -408,10 +408,17 @@ export const api = {
       },
     ),
   pushOta: (deviceId: string) =>
-    request<{ ok: boolean; version: string; message: string }>(`/api/devices/${deviceId}/ota`, {
-      method: 'POST',
-      body: '{}',
-    }),
+    request<{ ok: boolean; version: string; staged?: boolean; message: string }>(
+      `/api/devices/${deviceId}/ota`,
+      {
+        method: 'POST',
+        body: '{}',
+      },
+    ),
+  getFirmwareInfo: () =>
+    request<{ agent_version: string; chunk_bytes: number; files: Record<string, number> }>(
+      '/api/firmware/info',
+    ),
 
   // Phase 5: Device Edge Safety & Watchdog
   updateDeviceSafety: (deviceId: string, safety: DeviceSafetyConfig) =>

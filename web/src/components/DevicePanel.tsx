@@ -94,6 +94,8 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   const [testingPin, setTestingPin] = useState(false);
   const [pinTestLog, setPinTestLog] = useState<string | null>(null);
   const [pushingOta, setPushingOta] = useState(false);
+  const [otaMsg, setOtaMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [serverAgentVersion, setServerAgentVersion] = useState<string | null>(null);
   const [toolMsg, setToolMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   // Phase 5: Edge Safety & Watchdog editor state
@@ -113,6 +115,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
     setI2cResults(null);
     setPinTestLog(null);
     setToolMsg(null);
+    setOtaMsg(null);
     if (device?.safety) {
       setSafetyDraft(device.safety);
     } else {
@@ -241,14 +244,32 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
     }
   };
 
+  useEffect(() => {
+    let active = true;
+    api
+      .getFirmwareInfo()
+      .then((info) => {
+        if (active) setServerAgentVersion(info.agent_version);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const handlePushOta = async () => {
     setToolMsg(null);
+    setOtaMsg(null);
     setPushingOta(true);
     try {
       const res = await api.pushOta(device.id);
-      setToolMsg({ kind: 'ok', text: `OTA v${res.version}: ${res.message}` });
+      const msg = { kind: 'ok' as const, text: `OTA ${res.version}: ${res.message}` };
+      setOtaMsg(msg);
+      setToolMsg(msg);
     } catch (e) {
-      setToolMsg({ kind: 'err', text: e instanceof Error ? e.message : 'OTA update failed' });
+      const msg = { kind: 'err' as const, text: e instanceof Error ? e.message : 'OTA update failed' };
+      setOtaMsg(msg);
+      setToolMsg(msg);
     } finally {
       setPushingOta(false);
     }
@@ -1287,24 +1308,50 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
 
             {/* OTA MicroPython Agent & Driver Update */}
             <div className="comp-card">
-              <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <UploadCloud size={14} color="var(--emerald)" />
-                OTA MicroPython Agent & Drivers Update
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <UploadCloud size={14} color="var(--emerald)" />
+                  OTA MicroPython Agent &amp; Drivers Update
+                </div>
+                {device.firmware_version?.endsWith('-ota-stage1') ? (
+                  <span className="tag mono" style={{ fontSize: 10, color: 'var(--amber-text)', borderColor: 'var(--amber)' }}>
+                    Stage-1 Streaming…
+                  </span>
+                ) : serverAgentVersion && device.firmware_version && device.firmware_version !== serverAgentVersion ? (
+                  <span className="tag mono" style={{ fontSize: 10, color: 'var(--accent)', borderColor: 'var(--accent)' }}>
+                    Update Available → {serverAgentVersion}
+                  </span>
+                ) : serverAgentVersion && device.firmware_version === serverAgentVersion ? (
+                  <span className="tag mono" style={{ fontSize: 10, color: 'var(--emerald)', borderColor: 'var(--emerald)' }}>
+                    Up to Date
+                  </span>
+                ) : null}
               </div>
               <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
                 Current reported firmware:{' '}
                 <code className="mono">{device.firmware_version ?? 'unknown'}</code> · Server
-                bundled agent: <code className="mono">0.6.0-mpy</code> (includes{' '}
-                <code className="mono">drivers.py</code>, hardware watchdog &amp; autonomous edge
-                failsafe support).
+                bundled agent:{' '}
+                <code className="mono">{serverAgentVersion ?? 'loading…'}</code> (includes{' '}
+                <code className="mono">drivers.py</code>, <code className="mono">adc_ac_rms</code>,{' '}
+                <code className="mono">ultrasonic_1pin</code>/<code className="mono">echo</code>,
+                watchdog &amp; low-RAM 2 KB chunked OTA).
               </div>
+              {otaMsg && (
+                <div className={`callout ${otaMsg.kind === 'err' ? 'error' : 'success'}`} style={{ fontSize: 11.5 }}>
+                  {otaMsg.text}
+                </div>
+              )}
               <button
                 className="btn btn-sm btn-emerald"
                 disabled={!device.online || pushingOta}
                 onClick={handlePushOta}
               >
                 <UploadCloud size={13} />
-                {pushingOta ? 'Pushing OTA Over Wi-Fi…' : device.online ? 'Push OTA Update & Reboot Pico' : 'Device Offline'}
+                {pushingOta
+                  ? 'Streaming OTA Over Wi-Fi…'
+                  : device.online
+                    ? `Push OTA Update (${serverAgentVersion ?? 'latest'}) & Reboot Pico`
+                    : 'Device Offline'}
               </button>
             </div>
           </div>

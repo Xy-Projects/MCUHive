@@ -299,7 +299,7 @@ class VirtualPico:
                     "device_id": self.device_id,
                     "token": self.token,
                     "board_type": self.board_type,
-                    "firmware_version": "0.6.2-sim",
+                    "firmware_version": "0.6.3-sim",
                     "ip_address": self.ip,
                     "rssi": -54,
                     "uptime_s": int(time.time() - boot_ts),
@@ -374,6 +374,13 @@ class VirtualPico:
                                 "value": val,
                                 "error": None,
                             })
+                        elif mtype == "ota_chunk":
+                            cmd_id = msg.get("command_id", "")
+                            ws.send_json({"type": "ack", "command_id": cmd_id, "ok": True})
+                        elif mtype == "ota_commit":
+                            cmd_id = msg.get("command_id", "")
+                            print(f"[sim] {self.device_id} simulated chunked OTA commit to v{msg.get('version')}")
+                            ws.send_json({"type": "ack", "command_id": cmd_id, "ok": True})
                         elif mtype == "ota_update":
                             cmd_id = msg.get("command_id", "")
                             print(f"[sim] {self.device_id} simulated OTA update to v{msg.get('version')} ({len(msg.get('files', {}))} files)")

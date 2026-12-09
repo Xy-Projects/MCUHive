@@ -19,7 +19,143 @@ use uuid::Uuid;
 const PICO_MAIN_PY: &str = include_str!("../../../firmware/pico-micropython/main.py");
 const PICO_WS_CLIENT_PY: &str = include_str!("../../../firmware/pico-micropython/ws_client.py");
 const PICO_DRIVERS_PY: &str = include_str!("../../../firmware/pico-micropython/drivers.py");
-const AGENT_VERSION: &str = "0.6.2-mpy";
+const PICO_OTA_STAGE1_PY: &str = include_str!("../../../firmware/pico-micropython/ota_stage1.py");
+pub const AGENT_VERSION: &str = "0.6.3-mpy";
+const OTA_CHUNK_BYTES: usize = 2048;
+
+/// Returns the server's currently bundled MicroPython agent version and file sizes.
+pub async fn get_firmware_info() -> Json<Value> {
+    Json(json!({
+        "agent_version": AGENT_VERSION,
+        "chunk_bytes": OTA_CHUNK_BYTES,
+        "files": {
+            "main.py": PICO_MAIN_PY.len(),
+            "ws_client.py": PICO_WS_CLIENT_PY.len(),
+            "drivers.py": PICO_DRIVERS_PY.len(),
+        }
+    }))
+}
+
+fn split_utf8_chunks(s: &str, max_bytes: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < s.len() {
+        let mut end = (start + max_bytes).min(s.len());
+        while end > start && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.push(&s[start..end]);
+        start = end;
+    }
+    out
+}
+
+fn supports_chunked_ota(fw: Option<&str>) -> bool {
+    let Some(v) = fw else {
+        return false;
+    };
+    if v.ends_with("-ota-stage1") || v.ends_with("-sim") {
+        return true;
+    }
+    let clean = v.split('-').next().unwrap_or(v);
+    let mut parts = clean.split('.').filter_map(|p| p.parse::<u32>().ok());
+    let major = parts.next().unwrap_or(0);
+    let minor = parts.next().unwrap_or(0);
+    let patch = parts.next().unwrap_or(0);
+    (major, minor, patch) >= (0, 6, 3)
+}
+
+async fn send_and_wait_ack(
+    state: &Arc<AppState>,
+    device_id: &str,
+    cmd_id: String,
+    msg: ServerToDeviceMsg,
+    timeout_secs: u64,
+) -> Result<(), String> {
+    let (tx, rx) = oneshot::channel();
+    {
+        let mut waiters = state
+            .ack_waiters
+            .lock()
+            .map_err(|e| format!("lock error: {e}"))?;
+        waiters.insert(cmd_id.clone(), tx);
+    }
+
+    let sent = state.send_to_device(device_id, msg).await;
+    if !sent {
+        if let Ok(mut w) = state.ack_waiters.lock() {
+            w.remove(&cmd_id);
+        }
+        return Err("Device disconnected mid-OTA".into());
+    }
+
+    let reply = tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await;
+    if let Ok(mut w) = state.ack_waiters.lock() {
+        w.remove(&cmd_id);
+    }
+
+    match reply {
+        Ok(Ok(ack)) if ack.ok => Ok(()),
+        Ok(Ok(ack)) => Err(ack
+            .error
+            .unwrap_or_else(|| "Device rejected OTA chunk".into())),
+        _ => Err("Timed out waiting for OTA confirmation from Pico".into()),
+    }
+}
+
+/// Streams `drivers.py`, `ws_client.py`, and `main.py` in safe 2 KB chunks, then commits & reboots.
+pub async fn stream_chunked_ota(
+    state: &Arc<AppState>,
+    device_id: &str,
+) -> Result<usize, String> {
+    let bundle: [(&str, &str); 3] = [
+        ("drivers.py", PICO_DRIVERS_PY),
+        ("ws_client.py", PICO_WS_CLIENT_PY),
+        ("main.py", PICO_MAIN_PY),
+    ];
+
+    let mut total_chunks = 0usize;
+    for (fname, content) in bundle {
+        let chunks = split_utf8_chunks(content, OTA_CHUNK_BYTES);
+        for (idx, chunk) in chunks.into_iter().enumerate() {
+            let cmd_id = Uuid::new_v4().simple().to_string();
+            send_and_wait_ack(
+                state,
+                device_id,
+                cmd_id.clone(),
+                ServerToDeviceMsg::OtaChunk {
+                    command_id: cmd_id,
+                    filename: fname.to_string(),
+                    data: chunk.to_string(),
+                    append: idx > 0,
+                },
+                10,
+            )
+            .await?;
+            total_chunks += 1;
+        }
+    }
+
+    let commit_id = Uuid::new_v4().simple().to_string();
+    send_and_wait_ack(
+        state,
+        device_id,
+        commit_id.clone(),
+        ServerToDeviceMsg::OtaCommit {
+            command_id: commit_id,
+            version: AGENT_VERSION.to_string(),
+            files: vec![
+                "drivers.py".to_string(),
+                "ws_client.py".to_string(),
+                "main.py".to_string(),
+            ],
+        },
+        15,
+    )
+    .await?;
+
+    Ok(total_chunks)
+}
 
 fn match_i2c_address(addr: u8) -> Vec<String> {
     let matches = crate::catalog::match_i2c_address_in_catalog(addr);
@@ -208,6 +344,9 @@ pub async fn pin_test(
 }
 
 /// Pushes the latest embedded MicroPython agent (`main.py`, `ws_client.py`, `drivers.py`) over WebSocket (OTA).
+/// - Devices on `0.6.3-mpy`+ receive safe 2 KB `ota_chunk` frames followed by `ota_commit`.
+/// - Legacy devices (`<= 0.6.2-mpy`) receive a tiny ~2.2 KB Stage-1 updater first so RP2040 never hits MemoryError,
+///   which reboots and automatically pulls the full `0.6.3-mpy` bundle in 2 KB chunks upon reconnect.
 pub async fn push_ota_update(
     State(state): State<Arc<AppState>>,
     AuthUser(user): AuthUser,
@@ -215,71 +354,106 @@ pub async fn push_ota_update(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (site_id, dev_name) = require_configure(&state, &user, &device_id)?;
 
-    let cmd_id = Uuid::new_v4().simple().to_string();
-    let (tx, rx) = oneshot::channel();
-    {
-        let mut waiters = state
-            .ack_waiters
+    let current_fw = {
+        let db = state
+            .db
             .lock()
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
-        waiters.insert(cmd_id.clone(), tx);
-    }
+        db.get_device(&device_id)
+            .ok()
+            .flatten()
+            .and_then(|d| d.firmware_version)
+    };
 
-    let mut files = HashMap::new();
-    files.insert("main.py".to_string(), PICO_MAIN_PY.to_string());
-    files.insert("ws_client.py".to_string(), PICO_WS_CLIENT_PY.to_string());
-    files.insert("drivers.py".to_string(), PICO_DRIVERS_PY.to_string());
+    if supports_chunked_ota(current_fw.as_deref()) {
+        match stream_chunked_ota(&state, &device_id).await {
+            Ok(chunks) => {
+                state.record_audit(
+                    Some(&site_id),
+                    Some(&device_id),
+                    Some(&user.id),
+                    &user.username,
+                    "ota",
+                    "push_ota",
+                    &format!("Streamed chunked OTA {} ({} chunks) to {}", AGENT_VERSION, chunks, dev_name),
+                    json!({ "version": AGENT_VERSION, "chunks": chunks }),
+                );
+                Ok(Json(json!({
+                    "ok": true,
+                    "version": AGENT_VERSION,
+                    "staged": false,
+                    "message": format!(
+                        "Streamed {} verified 2 KB chunks to Pico flash; board is rebooting into {}.",
+                        chunks, AGENT_VERSION
+                    ),
+                })))
+            }
+            Err(err) => {
+                let status = if err.contains("disconnected") {
+                    StatusCode::CONFLICT
+                } else if err.contains("Timed out") {
+                    StatusCode::GATEWAY_TIMEOUT
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
+                Err((status, Json(json!({ "error": err }))))
+            }
+        }
+    } else {
+        // Legacy <0.6.3 device: push tiny ~2.2 KB Stage-1 bootstrap via legacy ota_update (RP2040 RAM-safe!)
+        let cmd_id = Uuid::new_v4().simple().to_string();
+        let mut files = HashMap::new();
+        files.insert("main.py".to_string(), PICO_OTA_STAGE1_PY.to_string());
 
-    let sent = state
-        .send_to_device(
+        match send_and_wait_ack(
+            &state,
             &device_id,
+            cmd_id.clone(),
             ServerToDeviceMsg::OtaUpdate {
-                command_id: cmd_id.clone(),
-                version: AGENT_VERSION.to_string(),
+                command_id: cmd_id,
+                version: format!("{}-stage1", AGENT_VERSION),
                 files,
             },
+            12,
         )
-        .await;
-    if !sent {
-        if let Ok(mut w) = state.ack_waiters.lock() {
-            w.remove(&cmd_id);
+        .await
+        {
+            Ok(()) => {
+                state.record_audit(
+                    Some(&site_id),
+                    Some(&device_id),
+                    Some(&user.id),
+                    &user.username,
+                    "ota",
+                    "push_ota_stage1",
+                    &format!(
+                        "Pushed Stage-1 OTA bridge to {} ({} -> {}); full chunked stream will start on reconnect",
+                        dev_name,
+                        current_fw.as_deref().unwrap_or("legacy"),
+                        AGENT_VERSION
+                    ),
+                    json!({ "version": AGENT_VERSION, "staged": true }),
+                );
+                Ok(Json(json!({
+                    "ok": true,
+                    "version": AGENT_VERSION,
+                    "staged": true,
+                    "message": format!(
+                        "Stage-1 low-RAM OTA updater written to Pico flash! Board is rebooting and will automatically pull full {} in safe 2 KB chunks (~15–20 seconds).",
+                        AGENT_VERSION
+                    ),
+                })))
+            }
+            Err(err) => {
+                let status = if err.contains("disconnected") {
+                    StatusCode::CONFLICT
+                } else if err.contains("Timed out") {
+                    StatusCode::GATEWAY_TIMEOUT
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
+                Err((status, Json(json!({ "error": err }))))
+            }
         }
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({ "error": "Device is offline — OTA update requires an active connection" })),
-        ));
-    }
-
-    let reply = tokio::time::timeout(Duration::from_secs(10), rx).await;
-    if let Ok(mut w) = state.ack_waiters.lock() {
-        w.remove(&cmd_id);
-    }
-
-    match reply {
-        Ok(Ok(ack)) if ack.ok => {
-            state.record_audit(
-                Some(&site_id),
-                Some(&device_id),
-                Some(&user.id),
-                &user.username,
-                "ota",
-                "push_ota",
-                &format!("Pushed OTA firmware {} to {}", AGENT_VERSION, dev_name),
-                json!({ "version": AGENT_VERSION }),
-            );
-            Ok(Json(json!({
-                "ok": true,
-                "version": AGENT_VERSION,
-                "message": "OTA files written to Pico flash; board is rebooting into new agent.",
-            })))
-        }
-        Ok(Ok(ack)) => Err((
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": ack.error.unwrap_or_else(|| "Device rejected OTA update".into()) })),
-        )),
-        _ => Err((
-            StatusCode::GATEWAY_TIMEOUT,
-            Json(json!({ "error": "Timed out waiting for OTA confirmation from Pico" })),
-        )),
     }
 }

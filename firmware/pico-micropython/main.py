@@ -21,7 +21,7 @@ try:
 except ImportError:
     drivers = None
 
-FIRMWARE_VERSION = "0.6.2-mpy"
+FIRMWARE_VERSION = "0.6.3-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -740,6 +740,45 @@ def run():
                                 "value": None,
                                 "error": str(e),
                             }))
+                    elif mtype == "ota_chunk":
+                        cmd_id = data.get("command_id", "")
+                        feed_wdt(wdt)
+                        try:
+                            fname = data.get("filename", "")
+                            if fname not in ("main.py", "ws_client.py", "drivers.py"):
+                                raise ValueError("Invalid OTA filename")
+                            mode = "a" if data.get("append") else "w"
+                            with open(fname + ".ota", mode) as f:
+                                f.write(data.get("data", ""))
+                            gc.collect()
+                            ws.send_text(json.dumps({"type": "ack", "command_id": cmd_id, "ok": True}))
+                        except Exception as e:
+                            ws.send_text(json.dumps({"type": "ack", "command_id": cmd_id, "ok": False, "error": str(e)}))
+                    elif mtype == "ota_commit":
+                        cmd_id = data.get("command_id", "")
+                        feed_wdt(wdt)
+                        try:
+                            files_list = data.get("files", [])
+                            for fname in files_list:
+                                if fname not in ("main.py", "ws_client.py", "drivers.py"):
+                                    continue
+                                if os.stat(fname + ".ota")[6] <= 0:
+                                    raise OSError("Empty OTA file: " + fname)
+                            for fname in files_list:
+                                if fname not in ("main.py", "ws_client.py", "drivers.py"):
+                                    continue
+                                tmp = fname + ".ota"
+                                try:
+                                    os.remove(fname)
+                                except OSError:
+                                    pass
+                                os.rename(tmp, fname)
+                            ws.send_text(json.dumps({"type": "ack", "command_id": cmd_id, "ok": True}))
+                            ws.close()
+                            time.sleep(0.5)
+                            machine.reset()
+                        except Exception as e:
+                            ws.send_text(json.dumps({"type": "ack", "command_id": cmd_id, "ok": False, "error": str(e)}))
                     elif mtype == "ota_update":
                         cmd_id = data.get("command_id", "")
                         try:

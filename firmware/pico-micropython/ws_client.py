@@ -206,16 +206,22 @@ class WebSocketClient:
         self._send_frame(0xA, payload)
 
     def _recv_exact(self, n):
-        buf = bytearray()
-        while len(buf) < n:
-            chunk = self.stream.read(n - len(buf))
+        if n > 1024:
+            gc.collect()
+        buf = bytearray(n)
+        mv = memoryview(buf)
+        got = 0
+        while got < n:
+            chunk = self.stream.read(n - got)
             if chunk is None:
                 continue
-            if len(chunk) == 0:
+            clen = len(chunk)
+            if clen == 0:
                 self.closed = True
                 raise WebSocketClosed("EOF")
-            buf.extend(chunk)
-        return bytes(buf)
+            mv[got:got + clen] = chunk
+            got += clen
+        return buf
 
     def recv_text(self):
         """Non-blocking-ish receive (returns None on timeout, str on text message)."""
@@ -277,20 +283,20 @@ class WebSocketClient:
                 pass
 
         if mask:
-            unmasked = bytearray(length)
             for i in range(length):
-                unmasked[i] = payload[i] ^ mask[i & 3]
-            payload = bytes(unmasked)
+                payload[i] ^= mask[i & 3]
 
         if opcode == 0x8:  # Close
             self.closed = True
             raise WebSocketClosed("Remote close")
         if opcode == 0x9:  # Ping
-            self.send_pong(payload)
+            self.send_pong(bytes(payload))
             return None
         if opcode == 0xA:  # Pong
             return None
         if opcode == 0x1:  # Text
+            if length > 1024:
+                gc.collect()
             return payload.decode("utf-8")
         return None
 
