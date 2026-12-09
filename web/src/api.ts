@@ -16,6 +16,7 @@ import type {
   DevicePermissionOverride,
   DeviceSafetyConfig,
   InlineComponent,
+  InterfacingRecipe,
   LocalUsbDrive,
   MapZone,
   NotificationChannel,
@@ -276,6 +277,8 @@ export const api = {
     request<{ items: CatalogHardware[] }>(
       `/api/catalog/lookup?ids=${encodeURIComponent(ids.join(','))}`,
     ),
+  listInterfacingRecipes: () =>
+    request<{ recipes: InterfacingRecipe[] }>('/api/catalog/recipes'),
   upsertCustomCatalogItem: (item: CatalogHardware) =>
     request<CatalogHardware>('/api/catalog/custom', {
       method: 'POST',

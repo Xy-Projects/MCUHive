@@ -8,6 +8,7 @@
 
 import gc
 import json
+import math
 import os
 import struct
 import time
@@ -20,7 +21,7 @@ try:
 except ImportError:
     drivers = None
 
-FIRMWARE_VERSION = "0.6.0-mpy"
+FIRMWARE_VERSION = "0.6.1-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -214,7 +215,7 @@ class HardwareManager:
                     elif mode == "digital_in":
                         pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
                         comp_handles[role] = pin
-                    elif mode == "adc":
+                    elif mode in ("adc", "adc_ac_rms"):
                         comp_handles[role] = machine.ADC(machine.Pin(gpio))
                     elif mode == "pulse_in":
                         pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
@@ -360,6 +361,29 @@ class HardwareManager:
                     volts = (raw_u16 / 65535.0) * 3.3
                     pin_states[str(gpio)] = {"mode": "adc", "value": round(volts, 4)}
                     raw_val = volts
+                elif mode == "adc_ac_rms":
+                    # Sample ~3 full 60 Hz AC cycles (~50 ms total), subtract dynamic mid-rail DC bias (~1.65V),
+                    # and compute true V_rms for non-invasive CT clamps (SCT-013) & AC voltage sensors (ZMPT101B).
+                    n_samp = 240
+                    samples = [0] * n_samp
+                    total_u16 = 0
+                    for s_idx in range(n_samp):
+                        v_u16 = handle.read_u16()
+                        samples[s_idx] = v_u16
+                        total_u16 += v_u16
+                        time.sleep_us(190)
+                    mean_u16 = total_u16 / n_samp
+                    sq_sum = 0.0
+                    scale_v = 3.3 / 65535.0
+                    for v_u16 in samples:
+                        dv = (v_u16 - mean_u16) * scale_v
+                        sq_sum += dv * dv
+                    v_rms = math.sqrt(sq_sum / n_samp)
+                    if v_rms < 0.006:
+                        v_rms = 0.0
+                    v_rms = round(v_rms, 4)
+                    pin_states[str(gpio)] = {"mode": "adc_ac_rms", "value": v_rms}
+                    raw_val = v_rms
                 elif mode == "digital_in":
                     v = handle.value()
                     pin_states[str(gpio)] = {"mode": "digital_in", "value": float(v)}

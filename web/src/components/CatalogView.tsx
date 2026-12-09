@@ -126,7 +126,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
             Sensors, controllers, relays, motor drivers, displays, and{' '}
             <strong>{inlineCount.toLocaleString()} basic/inline passives</strong> (resistors, capacitors,
-            diodes, MOSFETs, level shifters) indexed from Curated, Adafruit, KiCad &amp; SparkFun.
+            diodes, MOSFETs, level shifters) indexed from Curated, Adafruit, KiCad, SparkFun, Fritzing &amp; ESPHome.
           </p>
         </div>
 
@@ -144,7 +144,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             <input
               className="input"
               style={{ width: 310, paddingLeft: 30 }}
-              placeholder="Search BME680, 4.7kΩ, 100nF, MOSFET, 0x76…"
+              placeholder="Search SCT-013, HW-803, BME680, 4.7kΩ, 100nF, MOSFET, 0x76…"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
             />

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   Cpu,
   ExternalLink,
   FileText,
@@ -22,6 +23,7 @@ import type {
   Device,
   DeviceComponent,
   InlineComponent,
+  InterfacingRecipe,
   PinBinding,
 } from '../types';
 
@@ -180,6 +182,24 @@ function makeInlineId(): string {
   return `inl-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function suggestRecipeId(item: CatalogHardware | null): string | null {
+  if (!item) return null;
+  const hay = `${item.id} ${item.name} ${item.part_number} ${item.category}`.toLowerCase();
+  if (hay.includes('sct-013-000') || hay.includes('sct013_000')) return 'ac_ct_current';
+  if (hay.includes('sct-013') || hay.includes('sct013') || hay.includes('current transformer')) return 'ac_ct_voltage';
+  if (hay.includes('bare_jqc3f') || hay.includes('bare relay') || hay.includes('solenoid')) return 'bare_relay_coil';
+  if (hay.includes('hw-803') || hay.includes('hw803') || hay.includes('jqc-3f') || hay.includes('srd-05') || hay.includes('relay')) {
+    return '5v_relay_safe_bjt';
+  }
+  if (hay.includes('hc-sr04') || hay.includes('acs712') || hay.includes('mq-')) return '5v_to_3v3_divider';
+  if (hay.includes('ds18b20') || hay.includes('dht22') || hay.includes('dht11')) return 'onewire_pullup';
+  if (hay.includes('ntc') || hay.includes('thermistor')) return 'ntc_divider';
+  if (hay.includes('neopixel') || hay.includes('ws2812')) return 'neopixel_5v';
+  if (hay.includes('mosfet') || hay.includes('fan') || hay.includes('motor')) return 'mosfet_12v_load';
+  if (item.i2c_addresses && item.i2c_addresses.length > 0) return 'i2c_pullups';
+  return null;
+}
+
 export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   device,
   catalog,
@@ -194,7 +214,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   const [pickCategory, setPickCategory] = useState('All');
   const [pickInlineOnly, setPickInlineOnly] = useState(false);
 
-  // Server-backed search results for Step 1 (all 4,700+ catalog parts)
+  // Server-backed search results for Step 1 (all 5,700+ catalog parts)
   const [pickItems, setPickItems] = useState<CatalogHardware[]>(catalog);
   const [pickTotal, setPickTotal] = useState(catalog.length);
   const [pickCatalogTotal, setPickCatalogTotal] = useState(catalog.length);
@@ -242,6 +262,12 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   const [inlineSearch, setInlineSearch] = useState('');
   const [inlineMatches, setInlineMatches] = useState<CatalogHardware[]>([]);
   const [inlineLoading, setInlineLoading] = useState(false);
+
+  // Interfacing circuit recipe engine state (Step 2)
+  const [recipes, setRecipes] = useState<InterfacingRecipe[]>([]);
+  const [recipePanelOpen, setRecipePanelOpen] = useState(false);
+  const [selectedRecipeId, setSelectedRecipeId] = useState<string>('');
+  const [recipeAppliedNote, setRecipeAppliedNote] = useState<string | null>(null);
 
   // Non-linear calibration helper state
   const [polyText, setPolyText] = useState(
@@ -316,6 +342,28 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
     }
   }, [selectedCatalog, editingComponent]);
 
+  // Load curated Pico 3.3V interfacing circuit recipes when configuring a component
+  useEffect(() => {
+    if (step !== 'configure' || recipes.length > 0) return;
+    let active = true;
+    api
+      .listInterfacingRecipes()
+      .then((res) => {
+        if (!active) return;
+        setRecipes(res.recipes);
+        if (res.recipes.length > 0) {
+          const suggested = suggestRecipeId(selectedCatalog);
+          setSelectedRecipeId((prev) =>
+            prev || (suggested && res.recipes.some((r) => r.id === suggested) ? suggested : res.recipes[0].id),
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [step, recipes.length, selectedCatalog]);
+
   // Inline basic parts search (Step 2)
   useEffect(() => {
     if (!inlinePickerOpen) return;
@@ -368,6 +416,9 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
           };
         });
         setInlineComponents(defaults);
+        setRecipeAppliedNote(null);
+        const suggested = suggestRecipeId(item);
+        if (suggested) setSelectedRecipeId(suggested);
         setTestResult(null);
         setSecondaryUnit(item.secondary_unit ?? '');
         setWiringHint(item.wiring_notes);
@@ -505,6 +556,52 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   const removeInline = (id: string) => {
     setInlineComponents((prev) => prev.filter((it) => it.id !== id));
   };
+
+  const applyInterfacingRecipe = (recipe: InterfacingRecipe, mode: 'replace' | 'append') => {
+    let effectivePins = pins;
+    let switchedAdcRms = false;
+
+    if (recipe.pin_mode_hint === 'adc_ac_rms' && pins.length > 0) {
+      const targetIdx = (() => {
+        const adcIdx = pins.findIndex((p) => p.mode === 'adc' || p.mode === 'adc_ac_rms');
+        return adcIdx >= 0 ? adcIdx : 0;
+      })();
+      const freeAdc = [26, 27, 28].find((g) => !occupiedGpios.has(g)) ?? 26;
+      effectivePins = pins.map((p, i) => {
+        if (i !== targetIdx) return p;
+        const nextGpio = [26, 27, 28].includes(p.gpio) ? p.gpio : freeAdc;
+        if (p.mode !== 'adc_ac_rms' || p.gpio !== nextGpio) switchedAdcRms = true;
+        return { ...p, mode: 'adc_ac_rms', gpio: nextGpio };
+      });
+      setPins(effectivePins);
+    }
+
+    const mapped: InlineComponent[] = recipe.components.map((rc) => {
+      if (rc.pin_role === 'power') {
+        return { ...rc, id: makeInlineId(), gpio: null, pin_role: 'power' };
+      }
+      const matchedPin =
+        (rc.pin_role ? effectivePins.find((p) => p.role === rc.pin_role) : undefined) ??
+        (rc.pin_role === 'adc'
+          ? effectivePins.find((p) => p.mode === 'adc' || p.mode === 'adc_ac_rms')
+          : undefined) ??
+        effectivePins[0];
+      return {
+        ...rc,
+        id: makeInlineId(),
+        gpio: matchedPin ? matchedPin.gpio : null,
+        pin_role: matchedPin ? matchedPin.role : rc.pin_role ?? null,
+      };
+    });
+
+    setInlineComponents((prev) => (mode === 'replace' ? mapped : [...prev, ...mapped]));
+    setRecipeAppliedNote(
+      `${mode === 'replace' ? 'Applied' : 'Appended'} "${recipe.name}" (${mapped.length} part${mapped.length === 1 ? '' : 's'}${switchedAdcRms ? ', switched pin to adc_ac_rms' : ''}).`,
+    );
+  };
+
+  const selectedRecipe = recipes.find((r) => r.id === selectedRecipeId) ?? recipes[0] ?? null;
+  const recipeCategories = Array.from(new Set(recipes.map((r) => r.category)));
 
   const applyUnitPreset = (target: 'F' | 'C') => {
     if (selectedCatalog?.id === 'tmp36_temp') {
@@ -647,7 +744,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 <input
                   className="input"
                   style={{ paddingLeft: 30, width: '100%' }}
-                  placeholder="Search 4,700+ parts (BME680, Noctua, ADS1115, TMC2209, 4.7kΩ, 100nF, 0x76)…"
+                  placeholder="Search 5,700+ parts (SCT-013, HW-803, JQC-3F, BME680, HC-SR04, 4.7kΩ, 0x76)…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   autoFocus
@@ -943,7 +1040,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
 
                 {pins.map((p, idx) => {
                   const conflictOwner = occupiedGpios.get(p.gpio);
-                  const adcOnly = p.mode === 'adc';
+                  const adcOnly = p.mode === 'adc' || p.mode === 'adc_ac_rms';
                   const allowed = adcOnly ? [26, 27, 28] : validGpios;
 
                   return (
@@ -984,8 +1081,9 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                         value={p.mode}
                         onChange={(e) => {
                           const nextMode = e.target.value;
+                          const isAdcMode = nextMode === 'adc' || nextMode === 'adc_ac_rms';
                           const nextGpio =
-                            nextMode === 'adc' && ![26, 27, 28].includes(p.gpio) ? 26 : p.gpio;
+                            isAdcMode && ![26, 27, 28].includes(p.gpio) ? 26 : p.gpio;
                           updatePin(idx, { mode: nextMode, gpio: nextGpio });
                         }}
                       >
@@ -994,6 +1092,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                         <option value="digital_in">digital_in</option>
                         <option value="pulse_in">pulse_in (tach)</option>
                         <option value="adc">adc (GP26-28)</option>
+                        <option value="adc_ac_rms">adc_ac_rms (AC CT GP26-28)</option>
                         <option value="i2c_sda">i2c_sda</option>
                         <option value="i2c_scl">i2c_scl</option>
                         <option value="onewire">onewire</option>
@@ -1035,13 +1134,20 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                       Inline &amp; Supporting Electronic Components ({inlineComponents.length})
                     </span>
                   </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${recipePanelOpen ? 'btn-primary' : ''}`}
+                      onClick={() => setRecipePanelOpen((o) => !o)}
+                    >
+                      <BookOpen size={12} /> {recipePanelOpen ? 'Hide Circuit Recipes' : `Circuit Recipes (${recipes.length || 12})`}
+                    </button>
                     <button
                       type="button"
                       className="btn btn-sm"
                       onClick={() => setInlinePickerOpen((o) => !o)}
                     >
-                      <Search size={12} /> {inlinePickerOpen ? 'Hide Catalog Picker' : 'Pick from Catalog (1,000+)'}
+                      <Search size={12} /> {inlinePickerOpen ? 'Hide Catalog Picker' : 'Pick from Catalog (1,080+)'}
                     </button>
                     <button type="button" className="btn btn-sm" onClick={addBlankInline}>
                       <Plus size={12} /> Custom Inline Part
@@ -1050,8 +1156,135 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 </div>
 
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-                  Track resistors, capacitors, flyback diodes, MOSFETs, or level shifters wired inline between this board and your Pico's pins or power rails.
+                  Track resistors, capacitors, flyback diodes, transistors, MOSFETs, or level shifters wired inline between this board and your Pico's pins or power rails — or apply a ready-made 3.3V interfacing circuit recipe.
                 </div>
+
+                {/* Interfacing Circuit Recipe Selector */}
+                {recipePanelOpen && (
+                  <div
+                    style={{
+                      border: '1px solid var(--accent)',
+                      borderRadius: 'var(--radius-sm)',
+                      padding: 10,
+                      background: 'var(--bg-subtle)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: 12, color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <Sparkles size={12} />
+                        Pico 3.3V Interfacing Circuit Recipe Engine
+                      </strong>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        Auto-fills verified intermediate passives from the catalog
+                      </span>
+                    </div>
+
+                    <select
+                      className="select"
+                      value={selectedRecipe?.id ?? ''}
+                      onChange={(e) => {
+                        setSelectedRecipeId(e.target.value);
+                        setRecipeAppliedNote(null);
+                      }}
+                    >
+                      {recipeCategories.map((cat) => (
+                        <optgroup key={cat} label={cat}>
+                          {recipes
+                            .filter((r) => r.category === cat)
+                            .map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.name}
+                              </option>
+                            ))}
+                        </optgroup>
+                      ))}
+                    </select>
+
+                    {selectedRecipe && (
+                      <>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-primary)', lineHeight: 1.45 }}>
+                          {selectedRecipe.summary}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                          <strong>When to use:</strong> {selectedRecipe.when_to_use}
+                        </div>
+                        <pre
+                          className="mono"
+                          style={{
+                            margin: 0,
+                            padding: '8px 10px',
+                            borderRadius: 6,
+                            background: 'var(--bg-panel)',
+                            border: '1px solid var(--border)',
+                            fontSize: 11,
+                            lineHeight: 1.5,
+                            overflowX: 'auto',
+                            color: '#7dd3fc',
+                          }}
+                        >
+                          {selectedRecipe.wiring_diagram}
+                        </pre>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                            Intermediate Parts Included ({selectedRecipe.components.length}):
+                          </div>
+                          {selectedRecipe.components.map((rc) => (
+                            <div
+                              key={rc.id}
+                              style={{
+                                fontSize: 11,
+                                color: 'var(--text-secondary)',
+                                display: 'flex',
+                                alignItems: 'baseline',
+                                gap: 6,
+                                flexWrap: 'wrap',
+                              }}
+                            >
+                              <strong style={{ color: 'var(--text-primary)' }}>
+                                {rc.quantity > 1 ? `${rc.quantity}× ` : ''}
+                                {rc.value || rc.name}
+                              </strong>
+                              <span className="mono" style={{ fontSize: 10, color: 'var(--accent)' }}>
+                                [{rc.placement.replace(/_/g, ' ')}]
+                              </span>
+                              <span>— {rc.notes}</span>
+                            </div>
+                          ))}
+                        </div>
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', paddingTop: 2 }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={() => applyInterfacingRecipe(selectedRecipe, 'replace')}
+                          >
+                            Apply Recipe (Replace Inline Parts)
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => applyInterfacingRecipe(selectedRecipe, 'append')}
+                          >
+                            Append to Inline Parts
+                          </button>
+                          {selectedRecipe.pin_mode_hint === 'adc_ac_rms' && (
+                            <span className="mono" style={{ fontSize: 10.5, color: 'var(--amber-text)' }}>
+                              Auto-sets ADC pin to adc_ac_rms
+                            </span>
+                          )}
+                        </div>
+                      </>
+                    )}
+
+                    {recipeAppliedNote && (
+                      <div style={{ fontSize: 11.5, color: 'var(--emerald)', fontWeight: 600 }}>
+                        ✓ {recipeAppliedNote}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* One-click common inline passives */}
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>

@@ -590,12 +590,12 @@ fn validate_pins(pins: &[crate::models::PinBinding]) -> Result<(), (StatusCode, 
                 })),
             ));
         }
-        if p.mode == "adc" && ![26, 27, 28].contains(&p.gpio) {
+        if (p.mode == "adc" || p.mode == "adc_ac_rms") && ![26, 27, 28].contains(&p.gpio) {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({
                     "error": format!(
-                        "GP{} does not support ADC — analog inputs on Pico W / Pico 2 W must use GP26, GP27, or GP28",
+                        "GP{} does not support ADC — analog / AC RMS inputs on Pico W / Pico 2 W must use GP26, GP27, or GP28",
                         p.gpio
                     )
                 })),

@@ -21,12 +21,14 @@ Outputs: server/data/catalog_index.json.gz (embedded into mcuhive-server at comp
 from __future__ import annotations
 
 import gzip
+import html
 import json
 import os
 import re
 import subprocess
 import sys
 import urllib.request
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -196,7 +198,9 @@ def build_basic_passive_catalog() -> list[dict[str, Any]]:
     # Standard E12 / E24 Through-Hole Resistors (1/4W 1% Metal Film)
     resistors = [
         ("10_ohm", "10 Ω", "Current-limiting / snubber / low-impedance damping resistor."),
-        ("22_ohm", "22 Ω", "USB/SPI series damping resistor to reduce signal ringing on fast lines."),
+        ("22_ohm", "22 Ω", "USB/SPI series damping resistor or 100A:50mA SCT-013-000 AC current transformer burden resistor."),
+        ("33_ohm", "33 Ω", "Ideal 3.3V burden resistor for SCT-013-000 AC current transformers (up to ~65A max) or series damping."),
+        ("39_ohm", "39 Ω", "3.3V burden resistor for SCT-013-000 AC current transformers (~55A range) or LED current limiter."),
         ("47_ohm", "47 Ω", "MOSFET gate series resistor to suppress ringing on PWM switching pins."),
         ("100_ohm", "100 Ω", "Series protection resistor for MOSFET gates, optocouplers, or 3.3V LEDs."),
         ("150_ohm", "150 Ω", "Current-limiting resistor for 3.3V indicator LEDs (~10 mA)."),
@@ -204,10 +208,11 @@ def build_basic_passive_catalog() -> list[dict[str, Any]]:
         ("330_ohm", "330 Ω", "Recommended inline data-line protection resistor for WS2812B / NeoPixel strips and LEDs."),
         ("470_ohm", "470 Ω", "General-purpose GPIO current limiter for NeoPixels, IR LEDs, and optocouplers."),
         ("680_ohm", "680 Ω", "Low-brightness LED series resistor or transistor base drive resistor."),
-        ("1k", "1 kΩ", "Standard NPN/PNP transistor base resistor, voltage divider leg, or GPIO protection."),
+        ("1k", "1 kΩ", "Standard NPN/PNP transistor base resistor, ADC input protection series resistor, or voltage divider leg."),
         ("1_5k", "1.5 kΩ", "Strong I2C pull-up for 400 kHz Fast-Mode buses or transistor base bias."),
-        ("2_2k", "2.2 kΩ", "Strong I2C SDA/SCL pull-up resistor for long wires or multi-device 3.3V I2C buses."),
-        ("3_3k", "3.3 kΩ", "Voltage divider resistor (e.g., 5V sensor echo → 3.3V Pico GPIO with 1.8k–2.2k)."),
+        ("1_8k", "1.8 kΩ", "Voltage divider resistor (e.g., 5V sensor → 3.3V Pico GPIO paired with 3.3 kΩ)."),
+        ("2_2k", "2.2 kΩ", "Strong I2C pull-up or upper resistor in a 5V→3.0V voltage divider (with 3.3 kΩ bottom to GND)."),
+        ("3_3k", "3.3 kΩ", "Lower resistor in a 5V→3.0V Pico-safe voltage divider (paired with 2.2 kΩ top resistor)."),
         ("4_7k", "4.7 kΩ", "Standard pull-up resistor for 1-Wire (DS18B20), I2C (SDA/SCL), and open-drain tachometers."),
         ("6_8k", "6.8 kΩ", "RC low-pass filter or voltage divider resistor."),
         ("10k", "10 kΩ", "Universal pull-up / pull-down resistor, MOSFET gate pull-down, and 10K NTC thermistor divider reference."),
@@ -374,6 +379,7 @@ def build_basic_passive_catalog() -> list[dict[str, Any]]:
         ("ptc_2a", "2A Resettable PTC Polyfuse (Hold 2A / Trip 4A)", "Bourns / Littelfuse", "MF-R200", "2A PTC Fuse", "Self-resetting overcurrent fuse for 5V/12V fan, relay, or LED strip power lines.", "Wire inline on +5V or +12V supply rail.", None),
         ("inductor_100uh", "100 µH 1A Power Inductor / Ferrite Choke", "Bourns / Wurth", "IND-100UH-1A", "100 µH 1A", "LC power-supply filter choke for reducing switching noise on sensitive analog ADC sensors.", "Wire inline on sensor VCC followed by a 10 µF + 0.1 µF cap to GND.", None),
         ("terminal_2pin", "2-Pin 5.08mm Pitch Screw Terminal Block", "Phoenix / Adafruit", "ADA-724", "300V 10A 2-Pin", "Breadboard/PCB screw terminal block for clean detachable wiring to fans, relays, and external power.", "Solder or plug into protoboard for secure stranded-wire connections.", "https://www.adafruit.com/product/724"),
+        ("trs_jack_3_5mm", "3.5mm TRS Stereo Audio Jack Breakout (for SCT-013 CT Clamps)", "SparkFun / Adafruit", "ADA-1699", "3.5mm TRS Jack", "Breadboard-friendly 3.5mm audio jack breakout for plugging in YHDC SCT-013 current transformer plugs without cutting the cable.", "SCT-013 uses Tip and Sleeve (Ring is unused). Wire Tip & Sleeve across your burden resistor and 1.65V mid-rail bias circuit.", "https://www.adafruit.com/product/1699"),
     ]
     for slug, name, mfr, pn, val, desc, wiring, url in misc_basics:
         add_passive(
@@ -1367,31 +1373,640 @@ def build_sparkfun_catalog(addr_map: dict[str, list[str]], existing_pns: set[str
     return results
 
 
+# ============================================================================
+# 6. COMMODITY MAKER MODULES WITH AUTO-FILLED INTERFACING RECIPES
+#    (SCT-013, HW-803 / JQC-3F, SRD-05VDC, HC-SR04, ACS712, KY-0xx, MQ-*, etc.)
+# ============================================================================
+def recipe_ac_ct_current(pin_role: str = "adc") -> list[dict[str, Any]]:
+    return [
+        make_inline("inl_ct_burden", "22 Ω 1/4W 1% Metal Film Resistor", "resistor", "22 Ω", "inline_series", "Required burden resistor wired directly across SCT-013 Tip & Sleeve (converts 0–50mA AC to ±1.55V peak; never leave CT open-circuit!). Use 33 Ω for ~65A max range.", catalog_id="passive_res_22_ohm", pin_role=pin_role, purchase_url="https://www.adafruit.com/product/4293", vendor="Adafruit"),
+        make_inline("inl_ct_bias", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "voltage_divider", "Two equal 10 kΩ resistors (3V3 → mid-point ← GND) create a 1.65V virtual ground so the Pico ADC captures both positive and negative AC half-cycles.", catalog_id="passive_res_10k", pin_role="power", quantity=2, purchase_url="https://www.adafruit.com/product/4293", vendor="Adafruit"),
+        make_inline("inl_ct_cap", "10 µF 50V Electrolytic Capacitor", "capacitor", "10 µF", "decoupling", "Connect (+) to the 1.65V mid-point node and (-) to GND for a low-impedance AC return path.", catalog_id="passive_cap_10uf_elec", pin_role="power", purchase_url="https://www.adafruit.com/product/1589", vendor="Adafruit"),
+        make_inline("inl_ct_prot", "1 kΩ 1/4W 1% Metal Film Resistor", "resistor", "1 kΩ", "inline_series", "Series input protection resistor between the CT hot lead and Pico ADC pin (GP26–GP28).", catalog_id="passive_res_1k", pin_role=pin_role, purchase_url="https://www.adafruit.com/product/4293", vendor="Adafruit"),
+        make_inline("inl_ct_jack", "3.5mm TRS Stereo Audio Jack Breakout (for SCT-013 CT Clamps)", "other", "3.5mm TRS", "custom", "Breaks out the SCT-013 3.5mm plug (Tip & Sleeve) cleanly to your breadboard without cutting the cable.", catalog_id="passive_basic_trs_jack_3_5mm", pin_role=pin_role, purchase_url="https://www.adafruit.com/product/1699", vendor="Adafruit"),
+    ]
+
+
+def recipe_ac_ct_voltage(pin_role: str = "adc") -> list[dict[str, Any]]:
+    return [
+        make_inline("inl_ctv_bias", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "voltage_divider", "Two equal 10 kΩ resistors (3V3 → mid-point ← GND) create a 1.65V virtual ground (burden resistor is built into this voltage-output SCT-013 model).", catalog_id="passive_res_10k", pin_role="power", quantity=2, purchase_url="https://www.adafruit.com/product/4293", vendor="Adafruit"),
+        make_inline("inl_ctv_cap", "10 µF 50V Electrolytic Capacitor", "capacitor", "10 µF", "decoupling", "Connect (+) to the 1.65V mid-point node and (-) to GND for a stable AC return path.", catalog_id="passive_cap_10uf_elec", pin_role="power", purchase_url="https://www.adafruit.com/product/1589", vendor="Adafruit"),
+        make_inline("inl_ctv_prot", "1 kΩ 1/4W 1% Metal Film Resistor", "resistor", "1 kΩ", "inline_series", "Series protection resistor between the CT output lead and Pico ADC pin (GP26–GP28).", catalog_id="passive_res_1k", pin_role=pin_role, purchase_url="https://www.adafruit.com/product/4293", vendor="Adafruit"),
+        make_inline("inl_ctv_jack", "3.5mm TRS Stereo Audio Jack Breakout (for SCT-013 CT Clamps)", "other", "3.5mm TRS", "custom", "Optional: plugs directly into the SCT-013 3.5mm cable (Tip & Sleeve).", catalog_id="passive_basic_trs_jack_3_5mm", pin_role=pin_role, purchase_url="https://www.adafruit.com/product/1699", vendor="Adafruit"),
+    ]
+
+
+def recipe_5v_relay_module(pin_role: str = "signal") -> list[dict[str, Any]]:
+    return [
+        make_inline("inl_rly_bjt", "2N2222A NPN BJT Transistor (40V 600mA)", "transistor", "2N2222A", "inline_series", "Low-side open-collector trigger: Collector → Relay Module IN, Emitter → GND. Keeps 5V pull-up off the 3.3V Pico GPIO and guarantees crisp active-LOW switching.", catalog_id="passive_trans_2n2222a", pin_role=pin_role, purchase_url="https://www.adafruit.com/product/756", vendor="Adafruit"),
+        make_inline("inl_rly_rb", "1 kΩ 1/4W 1% Metal Film Resistor", "resistor", "1 kΩ", "inline_series", "Base current-limiting resistor between Pico GPIO and 2N2222A Base pin.", catalog_id="passive_res_1k", pin_role=pin_role, purchase_url="https://www.adafruit.com/product/4293", vendor="Adafruit"),
+        make_inline("inl_rly_cap", "100 µF 25V Electrolytic Capacitor", "capacitor", "100 µF 25V", "decoupling", "Bulk decoupling cap across 5V (DC+) and GND (DC-) near the relay board so coil inrush doesn't brown out the Pico.", catalog_id="passive_cap_100uf_elec", pin_role="power", purchase_url="https://www.adafruit.com/product/1589", vendor="Adafruit"),
+    ]
+
+
+def recipe_5v_to_3v3_divider(pin_role: str = "signal") -> list[dict[str, Any]]:
+    return [
+        make_inline("inl_div_top", "2.2 kΩ 1/4W 1% Metal Film Resistor", "resistor", "2.2 kΩ", "voltage_divider", "Upper voltage-divider resistor wired inline from 5V sensor output to Pico GPIO (paired with 3.3 kΩ to GND → 5.0V × 3.3/5.5 = 3.00V safe!).", catalog_id="passive_res_2_2k", pin_role=pin_role, purchase_url="https://www.adafruit.com/product/4293", vendor="Adafruit"),
+        make_inline("inl_div_bot", "3.3 kΩ 1/4W 1% Metal Film Resistor", "resistor", "3.3 kΩ", "voltage_divider", "Lower voltage-divider resistor from Pico GPIO to GND (scales 5V output cleanly to 3.0V max).", catalog_id="passive_res_3_3k", pin_role=pin_role, purchase_url="https://www.adafruit.com/product/4293", vendor="Adafruit"),
+    ]
+
+
+def build_commodity_modules_catalog() -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+
+    def add_mod(
+        mid: str,
+        name: str,
+        manufacturer: str,
+        part_number: str,
+        category: str,
+        kind: str,
+        description: str,
+        supply_voltage: str,
+        wiring_notes: str,
+        formula: str,
+        driver_hint: str,
+        pins: list[dict[str, Any]],
+        cfg: dict[str, Any],
+        default_inline: list[dict[str, Any]],
+        *,
+        datasheet_url: str | None = None,
+        purchase_url: str | None = None,
+        vendor: str | None = None,
+        secondary_unit: str | None = None,
+    ) -> None:
+        items.append({
+            "id": mid,
+            "name": name,
+            "manufacturer": manufacturer,
+            "part_number": part_number,
+            "category": category,
+            "kind": kind,
+            "description": description,
+            "supply_voltage": supply_voltage,
+            "wiring_notes": wiring_notes,
+            "formula_description": formula,
+            "driver_hint": driver_hint,
+            "purchase_url": purchase_url,
+            "vendor": vendor,
+            "datasheet_url": datasheet_url,
+            "image_url": None,
+            "i2c_addresses": [],
+            "source": "Curated",
+            "electrical_value": None,
+            "is_inline_part": False,
+            "pin_requirements": pins,
+            "companion_hardware": [],
+            "default_inline_components": default_inline,
+            "default_config": cfg,
+            "secondary_unit": secondary_unit,
+            "custom": False,
+        })
+
+    # --- Current Transformers (YHDC SCT-013 family, solid & split-core) ---
+    add_mod(
+        "yhdc_sct013_000",
+        "YHDC SCT-013-000 AC Current Transformer (100A:50mA Solid / Split-Core)",
+        "YHDC",
+        "SCT-013-000",
+        "Power & Current Sensing",
+        "analog_sensor",
+        "Non-invasive 100A:50mA AC current transformer (2000:1 turns ratio, current output). Requires an external burden resistor (22 Ω–33 Ω) and a 1.65V mid-rail DC bias circuit to interface safely with Pico's 0–3.3V ADC.",
+        "Passive AC Sensor + 3.3V Mid-Rail Bias (Pico Pin 36)",
+        "Clamp around ONE live AC conductor (never both hot+neutral). Wire a 22 Ω burden resistor across CT Tip & Sleeve. Connect one CT lead to the 1.65V mid-point (two 10 kΩ resistors 3V3↔GND + 10 µF cap to GND) and the other CT lead through a 1 kΩ resistor to GP26 (ADC0) in adc_ac_rms mode.",
+        "I_rms (A) = V_rms × (2000 / R_burden); e.g. scale = 90.91 A/V for 22 Ω or 60.61 A/V for 33 Ω",
+        "adc_ac_rms",
+        [make_pin_req("adc", "AC CT Sense (ADC RMS)", "adc_ac_rms", 26, ADC_GPIOS)],
+        make_config("A", scale=90.91, offset=0.0, min_value=0.0, max_value=100.0),
+        recipe_ac_ct_current("adc"),
+        datasheet_url="https://learn.openenergymonitor.org/electricity-monitoring/ct-sensors/files/Yhdc_SCT013.pdf",
+    )
+
+    for amps in (30, 50, 100):
+        add_mod(
+            f"yhdc_sct013_{amps:03d}",
+            f"YHDC SCT-013-{amps:03d} AC Current Transformer ({amps}A:1V Voltage Output)",
+            "YHDC",
+            f"SCT-013-{amps:03d}",
+            "Power & Current Sensing",
+            "analog_sensor",
+            f"Non-invasive {amps}A:1V RMS AC current transformer with built-in internal burden resistor. Needs a 1.65V mid-rail DC bias circuit (2× 10 kΩ + 10 µF cap) so the ±1.41V AC waveform stays inside Pico's 0–3.3V ADC window.",
+            "Passive AC Sensor (1Vrms out) + 3.3V Mid-Rail Bias",
+            "Clamp around ONE live AC conductor. Connect one CT lead to the 1.65V mid-point (two 10 kΩ resistors between 3V3 and GND + 10 µF cap to GND) and the other lead through a 1 kΩ protection resistor to GP26 (ADC0) in adc_ac_rms mode.",
+            f"I_rms (A) = V_rms × {amps}.0 (built-in burden resistor; 1.0 Vrms = {amps}A)",
+            "adc_ac_rms",
+            [make_pin_req("adc", "AC CT Sense (ADC RMS)", "adc_ac_rms", 26, ADC_GPIOS)],
+            make_config("A", scale=float(amps), offset=0.0, min_value=0.0, max_value=float(amps)),
+            recipe_ac_ct_voltage("adc"),
+            datasheet_url="https://learn.openenergymonitor.org/electricity-monitoring/ct-sensors/files/Yhdc_SCT013.pdf",
+        )
+
+    # --- Commodity Relay Modules (HW-803 / JQC-3F, SRD-05VDC, G3MB-202P) ---
+    add_mod(
+        "hw803_jqc3f_relay",
+        "HW-803 1-Channel 5V Relay Module (JQC-3F(T73) Optocoupled)",
+        "Tongling / Generic",
+        "HW-803 / JQC-3F(T73)-5VDC",
+        "Switching & Relays",
+        "relay_switch",
+        "Popular 1-channel 5V relay module using a JQC-3F(T73) 10A/250VAC relay with onboard PC817 optocoupler, driver transistor, and flyback diode. Coil requires 5V; use an NPN transistor (2N2222A + 1 kΩ) or 3.3V→5V level shifter so Pico 3.3V GPIO triggers reliably without 5V back-feed.",
+        "5V DC Coil (VBUS Pin 40 / Ext 5V) + 3.3V Trigger via BJT/Shifter",
+        "Wire DC+ to 5V (Pico VBUS Pin 40 or external 5V PSU) and DC- to Pico GND (Pin 38). Drive IN cleanly via a 2N2222A low-side NPN switch (GPIO → 1 kΩ → Base, Collector → HW-803 IN, Emitter → GND) and add a 100 µF cap across DC+/DC-. Load wires connect to COM + NO/NC.",
+        "Digital Output (active-HIGH through NPN low-side trigger pulls HW-803 IN LOW)",
+        "digital_out",
+        [make_pin_req("signal", "Relay Trigger (via 2N2222A / Shifter)", "digital_out", 14, ALL_GPIOS)],
+        make_config("state", min_value=0.0, max_value=1.0, invert=False),
+        recipe_5v_relay_module("signal"),
+    )
+
+    add_mod(
+        "bare_jqc3f_t73_relay",
+        "JQC-3F(T73) 5VDC Bare Electromechanical Relay (10A 250VAC)",
+        "Tongling / Generic",
+        "JQC-3F(T73)-5VDC",
+        "Switching & Relays",
+        "relay_switch",
+        "Standalone 5-pin SPDT sugar-cube relay (5V coil ~72 mA, 10A contacts). Cannot be driven directly by a Pico GPIO — requires a low-side NPN transistor (2N2222A), 1 kΩ base resistor, and 1N4007 flyback diode across the coil.",
+        "5V DC Coil (~72 mA) + 3.3V GPIO Driver",
+        "Connect one coil pin to +5V, the other coil pin to 2N2222A Collector; put 1N4007 flyback diode anti-parallel across the coil (band to +5V); drive Base from Pico GPIO through a 1 kΩ resistor; tie Emitter to GND.",
+        "Digital Output (HIGH energizes coil via 2N2222A)",
+        "digital_out",
+        [make_pin_req("coil", "Transistor Base Drive", "digital_out", 14, ALL_GPIOS)],
+        make_config("state", min_value=0.0, max_value=1.0),
+        [
+            make_inline("inl_jqc_bjt", "2N2222A NPN BJT Transistor (40V 600mA)", "transistor", "2N2222A", "inline_series", "Switches the 72 mA 5V relay coil safely from a 3.3V Pico GPIO.", catalog_id="passive_trans_2n2222a", pin_role="coil"),
+            make_inline("inl_jqc_rb", "1 kΩ 1/4W 1% Metal Film Resistor", "resistor", "1 kΩ", "inline_series", "Base current-limiting resistor between Pico GPIO and 2N2222A Base.", catalog_id="passive_res_1k", pin_role="coil"),
+            make_inline("inl_jqc_fly", "1N4007 Rectifier / Flyback Diode (1000V 1A)", "diode", "1N4007", "flyback", "Required anti-parallel flyback diode across coil pins (cathode band to +5V) to clamp inductive spikes.", catalog_id="passive_diode_1n4007", pin_role="power"),
+            make_inline("inl_jqc_cap", "100 µF 25V Electrolytic Capacitor", "capacitor", "100 µF 25V", "decoupling", "Bulk decoupling cap across 5V rail and GND.", catalog_id="passive_cap_100uf_elec", pin_role="power"),
+        ],
+    )
+
+    for ch in (1, 2, 4, 8):
+        pins = [make_pin_req(f"in{c}", f"Relay CH{c} IN", "digital_out", 10 + c - 1, ALL_GPIOS, required=(c == 1)) for c in range(1, min(ch, 4) + 1)]
+        add_mod(
+            f"songle_srd05vdc_{ch}ch",
+            f"Songle SRD-05VDC-SL-C {ch}-Channel 5V Optocoupled Relay Board",
+            "Songle / Generic",
+            f"SRD-05VDC-{ch}CH",
+            "Switching & Relays",
+            "relay_switch",
+            f"Ubiquitous {ch}-channel 5V relay board (10A/250VAC contacts, active-LOW optocoupled inputs). Use external 5V supply (JD-VCC) and NPN transistor / level shifter per channel for reliable 3.3V Pico operation.",
+            "5V DC (JD-VCC External PSU recommended for 2+ channels)",
+            "Power JD-VCC/VCC from 5V with shared GND (remove JD-VCC jumper for full optical isolation). Use 2N2222A + 1 kΩ or 74AHCT125/ULN2803A to drive IN pins cleanly from 3.3V Pico GPIOs.",
+            "Digital Output (1 channel per GPIO)",
+            "digital_out",
+            pins,
+            make_config("state", min_value=0.0, max_value=1.0),
+            recipe_5v_relay_module("in1"),
+        )
+
+    add_mod(
+        "omron_g3mb202p_ssr",
+        "Omron G3MB-202P 5V Solid State Relay (SSR) Module (2A 240VAC)",
+        "Omron / Generic",
+        "G3MB-202P-MOD",
+        "Switching & Relays",
+        "relay_switch",
+        "Silent zero-crossing AC solid-state relay module (240VAC 2A resistive loads only — AC only, will not turn off DC loads). Requires 5V DC+ and safe 3.3V→5V trigger.",
+        "5V DC Control + AC Load Only (240VAC 2A max)",
+        "Power DC+ from 5V and DC- to GND; drive CH1 via 2N2222A + 1 kΩ resistor or 74AHCT125 level shifter.",
+        "Digital Output (AC zero-cross SSR switch)",
+        "digital_out",
+        [make_pin_req("signal", "SSR Trigger", "digital_out", 14, ALL_GPIOS)],
+        make_config("state", min_value=0.0, max_value=1.0),
+        recipe_5v_relay_module("signal"),
+    )
+
+    # --- Other ubiquitous commodity maker boards ---
+    add_mod(
+        "hc_sr04_ultrasonic",
+        "HC-SR04 5V Ultrasonic Distance Sensor (2 cm – 400 cm)",
+        "Generic",
+        "HC-SR04",
+        "Distance & Proximity",
+        "analog_sensor",
+        "Classic 40 kHz ultrasonic rangefinder. Runs on 5V and outputs a **5V Echo pulse** — MUST use a 2.2 kΩ + 3.3 kΩ voltage divider on the Echo pin to protect the Pico's 3.3V GPIO!",
+        "5V DC (VBUS Pin 40) — 5V Echo requires divider!",
+        "Wire VCC → 5V (Pin 40), GND → Pin 38, TRIG → GP14 directly, and route ECHO through a 2.2 kΩ + 3.3 kΩ voltage divider (5V → 3.0V) into GP15.",
+        "Distance (cm) = echo_pulse_us / 58.0",
+        "ultrasonic",
+        [
+            make_pin_req("trig", "Trigger Pulse", "digital_out", 14, ALL_GPIOS),
+            make_pin_req("echo", "Echo Return (via 5V→3V Divider!)", "digital_in", 15, ALL_GPIOS),
+        ],
+        make_config("cm", min_value=2.0, max_value=400.0),
+        recipe_5v_to_3v3_divider("echo"),
+    )
+
+    for rating, mv_per_a in ((5, 185.0), (20, 100.0), (30, 66.0)):
+        add_mod(
+            f"acs712_{rating}a",
+            f"ACS712 {rating}A Hall-Effect AC/DC Current Sensor Module",
+            "Allegro / Generic",
+            f"ACS712ELCTR-{rating:02d}B",
+            "Power & Current Sensing",
+            "analog_sensor",
+            f"Inline Hall-effect ±{rating}A AC/DC current sensor ({mv_per_a:.0f} mV/A centered at 2.5V on 5V VCC). Because output can reach 4.5V–5V, wire through a 2.2 kΩ + 3.3 kΩ voltage divider into a Pico ADC pin (scales output ×0.6 to 0–3.0V).",
+            "5V DC (output scaled 5V→3.0V via divider)",
+            "Power VCC from 5V and GND to Pin 38. Route OUT through a 2.2 kΩ + 3.3 kΩ divider into GP26 (ADC0); zero-current midpoint sits at 1.50V after the 0.6× divider.",
+            f"I (A) = (V_adc - 1.50) / ({mv_per_a * 0.6 / 1000.0:.4f})",
+            "adc_generic",
+            [make_pin_req("adc", "Divided Output (ADC)", "adc", 26, ADC_GPIOS)],
+            make_config("A", scale=round(1000.0 / (mv_per_a * 0.6), 3), offset=round(-1500.0 / (mv_per_a * 0.6), 3), min_value=-float(rating), max_value=float(rating)),
+            recipe_5v_to_3v3_divider("adc") + [
+                make_inline("inl_acs_cap", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", "Filters high-frequency noise on ADC input/VCC.", catalog_id="passive_cap_100nf", pin_role="power"),
+            ],
+        )
+
+    add_mod(
+        "zmpt101b_ac_voltage",
+        "ZMPT101B Active Single-Phase AC Mains Voltage Sensor Module",
+        "Generic",
+        "ZMPT101B",
+        "Power & Current Sensing",
+        "analog_sensor",
+        "Miniature precision voltage transformer + op-amp module that outputs a mid-rail biased sine wave proportional to AC mains voltage (120V/240VAC). Power at 3.3V so output stays safely within 0–3.3V for Pico ADC.",
+        "3.3V DC (Pico Pin 36) + Isolated AC Mains Input",
+        "Power VCC from Pico 3V3 (Pin 36) and GND to AGND (Pin 33) so the output waveform stays strictly within 0–3.3V! Wire OUT → GP26 (adc_ac_rms mode) and tune the onboard trimpot so sine wave doesn't clip.",
+        "V_ac_rms = V_adc_rms × calibration_scale (calibrate against a known multimeter reading)",
+        "adc_ac_rms",
+        [make_pin_req("adc", "AC Voltage Sense (ADC RMS)", "adc_ac_rms", 26, ADC_GPIOS)],
+        make_config("V", scale=250.0, offset=0.0, min_value=0.0, max_value=260.0),
+        [make_inline("inl_zmpt_cap", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", "VCC/GND bypass capacitor close to ZMPT101B.", catalog_id="passive_cap_100nf", pin_role="power")],
+    )
+
+    add_mod(
+        "pzem_004t_v3",
+        "PZEM-004T v3.0 AC Energy, Voltage, Current & Power Meter (Modbus UART)",
+        "Peacefair",
+        "PZEM-004T-V3",
+        "Power & Current Sensing",
+        "analog_sensor",
+        "All-in-one AC mains meter (80–260VAC, 100A CT included) measuring V, A, W, kWh, Hz, and Power Factor over isolated TTL UART. Uses 5V UART optocouplers — needs a 3.3V↔5V level shifter for Pico UART.",
+        "5V TTL Side + Isolated AC Mains",
+        "Connect 5V & GND to PZEM TTL header and interface TX/RX through a 4-Ch BSS138 3.3V↔5V level shifter to Pico UART0 (GP0 TX / GP1 RX) @ 9600 baud.",
+        "Modbus-RTU over 9600-8N1 UART",
+        "uart_modbus",
+        [
+            make_pin_req("tx", "UART TX (via 3.3V↔5V Shifter)", "digital_out", 0, UART_TX_GPIOS),
+            make_pin_req("rx", "UART RX (via 3.3V↔5V Shifter)", "digital_in", 1, UART_RX_GPIOS),
+        ],
+        make_config("W", min_value=0.0, max_value=24000.0),
+        [make_inline("inl_pzem_lvl", "4-Channel I2C-Safe Bidirectional Logic Level Converter (BSS138)", "level_shifter", "3.3V ↔ 5V", "level_shift", "Translates PZEM 5V UART TX/RX safely to Pico 3.3V UART0.", catalog_id="passive_basic_bss138_4ch", pin_role="rx", purchase_url="https://www.adafruit.com/product/757", vendor="Adafruit")],
+    )
+
+    for mq_num, gas_desc in (("2", "LPG / Smoke / Methane / Hydrogen"), ("4", "Methane / Natural Gas"), ("7", "Carbon Monoxide (CO)"), ("135", "Air Quality / NH3 / Benzene / Smoke")):
+        add_mod(
+            f"mq{mq_num}_gas_module",
+            f"MQ-{mq_num} {gas_desc} Analog Gas Sensor Module",
+            "Winsen / Generic",
+            f"MQ-{mq_num}",
+            "Gas & Air Quality",
+            "analog_sensor",
+            f"Heated SnO2 semiconductor gas sensor for {gas_desc}. Runs on 5V (~150 mA heater) and outputs 0–5V on AOUT — route AOUT through a 2.2 kΩ + 3.3 kΩ voltage divider into Pico ADC.",
+            "5V DC (~150 mA heater) — 5V AOUT needs divider!",
+            "Power VCC from 5V (external 5V recommended for multiple MQ sensors) and GND to Pin 38. Route AOUT through 2.2 kΩ + 3.3 kΩ divider into GP26 (ADC0).",
+            "Scaled analog concentration index (allow 24h burn-in & 2 min warm-up)",
+            "adc_generic",
+            [make_pin_req("adc", "AOUT via 5V→3V Divider", "adc", 26, ADC_GPIOS)],
+            make_config("ppm", scale=333.0, offset=0.0, min_value=0.0, max_value=1000.0),
+            recipe_5v_to_3v3_divider("adc"),
+        )
+
+    other_mods = [
+        ("dht22_am2302", "DHT22 / AM2302 Digital Temperature & Humidity Sensor", "Aosong", "DHT22 / AM2302", "Temperature & Climate", "temperature_sensor", "Low-cost digital single-bus temperature (-40 to 80°C) and humidity (0–100% RH) sensor. Requires a 4.7 kΩ–10 kΩ pull-up resistor on DATA.", "3.3V–5V DC", "VCC → 3V3 (Pin 36), GND → Pin 38, DATA → GP6 with a 4.7 kΩ pull-up resistor between DATA and 3V3.", "Single-wire digital (°C → °F = C×1.8+32)", "dht22", [make_pin_req("data", "DHT22 Data", "onewire", 6, ALL_GPIOS)], make_config("°F", scale=1.8, offset=32.0), [make_inline("inl_dht_pu", "4.7 kΩ 1/4W 1% Metal Film Resistor", "resistor", "4.7 kΩ", "pull_up", "Data-line pull-up between DHT22 DATA and 3V3.", catalog_id="passive_res_4_7k", pin_role="data")], "%RH"),
+        ("dht11_sensor", "DHT11 Basic Temperature & Humidity Sensor Module", "Aosong", "DHT11", "Temperature & Climate", "temperature_sensor", "Entry-level digital temp (0–50°C) & humidity (20–80% RH) sensor.", "3.3V–5V DC", "VCC → 3V3, GND → Pin 38, DATA → GP6 with 4.7 kΩ pull-up resistor.", "Single-wire digital", "dht11", [make_pin_req("data", "DHT11 Data", "onewire", 6, ALL_GPIOS)], make_config("°F", scale=1.8, offset=32.0), [make_inline("inl_dht11_pu", "4.7 kΩ 1/4W 1% Metal Film Resistor", "resistor", "4.7 kΩ", "pull_up", "Data pull-up to 3V3 (omit if PCB module has onboard resistor).", catalog_id="passive_res_4_7k", pin_role="data")], "%RH"),
+        ("l298n_dual_hbridge", "L298N Dual H-Bridge DC / Stepper Motor Driver Board (2A/ch)", "STMicroelectronics / Generic", "L298N-MOD", "Motors, Servos & Actuators", "pwm_output", "Classic dual H-bridge driver for 5V–35V DC motors, pumps, or bipolar steppers. Works directly with 3.3V Pico PWM/DIR logic.", "5V–35V Motor Supply + 3.3V Pico Logic", "Wire motor supply to 12V/GND (tie GND to Pico Pin 38). Remove ENA jumper and connect ENA → GP12 (PWM), IN1 → GP13, IN2 → GP14.", "PWM Duty 0–100% @ 1 kHz", "pwm_motor", [make_pin_req("ena", "ENA PWM Speed", "pwm", 12, ALL_GPIOS), make_pin_req("in1", "IN1 Direction", "digital_out", 13, ALL_GPIOS), make_pin_req("in2", "IN2 Direction", "digital_out", 14, ALL_GPIOS, required=False)], make_config("%", min_value=0.0, max_value=100.0, pwm_freq_hz=1000), [make_inline("inl_l298_cap", "470 µF 25V Electrolytic Capacitor", "capacitor", "470 µF 25V", "decoupling", "Bulk decoupling cap across motor supply VMOT & GND.", catalog_id="passive_cap_470uf_elec", pin_role="power")], None),
+        ("bts7960_ibt2", "BTS7960 (IBT-2) 43A High-Current H-Bridge Motor Driver", "Infineon / Generic", "BTS7960 / IBT-2", "Motors, Servos & Actuators", "pwm_output", "Heavy-duty 43A 6V–27V H-bridge for linear actuators, high-torque DC motors, and large blowers with 3.3V–5V logic inputs.", "6V–27V Motor Rail + 3.3V Logic (VCC → Pico 3V3)", "Tie R_EN & L_EN to Pico 3V3 (or a GPIO enable), RPWM → GP12, LPWM → GP13, VCC → 3V3, GND → Pin 38.", "PWM Duty 0–100% @ 20 kHz", "pwm_motor", [make_pin_req("rpwm", "RPWM Forward", "pwm", 12, ALL_GPIOS), make_pin_req("lpwm", "LPWM Reverse", "pwm", 13, ALL_GPIOS, required=False)], make_config("%", min_value=0.0, max_value=100.0, pwm_freq_hz=20000), [make_inline("inl_bts_cap", "1000 µF 16V–25V Electrolytic Capacitor", "capacitor", "1000 µF", "decoupling", "Heavy supply reservoir across B+ and B- motor terminals.", catalog_id="passive_cap_1000uf_elec", pin_role="power")], None),
+        ("xymos_aod4184_pwm", "XY-MOS / AOD4184 Dual-MOSFET 15A 400W PWM Trigger Switch", "Generic", "XY-MOS / AOD4184", "Lighting & PWM", "pwm_output", "Compact dual-MOSFET 5V–36V 15A PWM switch board for LED strips, 12V/24V fans, heaters, and solenoid valves; accepts 3.3V Pico PWM directly.", "5V–36V Load Supply + 3.3V Pico PWM", "Wire DC+/DC- to external 12V/24V supply, OUT+/OUT- to load, PWM → Pico GP12, GND → Pico Pin 38. Add a 1N4007 flyback diode across inductive loads!", "PWM Duty 0–100% (up to 20 kHz)", "pwm_output", [make_pin_req("pwm", "PWM Trigger", "pwm", 12, ALL_GPIOS)], make_config("%", min_value=0.0, max_value=100.0, pwm_freq_hz=2000), [make_inline("inl_xymos_fly", "1N4007 Rectifier / Flyback Diode (1000V 1A)", "diode", "1N4007", "flyback", "Recommended anti-parallel across inductive loads (fans, pumps, solenoids) connected to OUT+/OUT-.", catalog_id="passive_diode_1n4007", pin_role="power")], None),
+        ("hx711_loadcell", "HX711 24-Bit Load Cell / Strain Gauge Bridge Amplifier", "Avia Semiconductor", "HX711", "Greenhouse & Power", "analog_sensor", "24-bit differential ADC module for 1 kg – 50 kg strain gauge load cells (scales, keg/tank weight monitoring). Runs directly on 3.3V.", "3.3V DC (Pico Pin 36)", "VCC → 3V3 (Pin 36), GND → Pin 38, DT (DOUT) → GP14, SCK → GP15.", "24-bit raw counts × scale + tare offset", "hx711", [make_pin_req("dt", "HX711 Data (DT)", "digital_in", 14, ALL_GPIOS), make_pin_req("sck", "HX711 Clock (SCK)", "digital_out", 15, ALL_GPIOS)], make_config("g", min_value=0.0, max_value=5000.0), [make_inline("inl_hx_cap", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", "Reduces supply ripple on HX711 VCC/GND for steadier 24-bit readings.", catalog_id="passive_cap_100nf", pin_role="power")], None),
+        ("max6675_thermocouple", "MAX6675 K-Type Thermocouple SPI Amplifier Module (0–1024°C)", "Analog Devices / Maxim", "MAX6675", "Temperature & Climate", "temperature_sensor", "Cold-junction-compensated K-type thermocouple digitizer (0.25°C resolution up to 1024°C) for kilns, smokers, exhaust ducts, and heaters.", "3.3V DC (Pico Pin 36)", "VCC → 3V3, GND → Pin 38, SCK → GP18, SO (MISO) → GP16, CS → GP17.", "12-bit SPI × 0.25°C (→ °F = C×1.8+32)", "spi_temp", [make_pin_req("sck", "SPI SCK", "digital_out", 18, SPI_SCK_GPIOS), make_pin_req("miso", "SPI SO (MISO)", "digital_in", 16, SPI_RX_GPIOS), make_pin_req("cs", "SPI CS", "digital_out", 17, ALL_GPIOS)], make_config("°F", scale=1.8, offset=32.0, min_value=32.0, max_value=1800.0), [make_inline("inl_6675_cap", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", "Place across MAX6675 VCC & GND to reduce thermocouple noise.", catalog_id="passive_cap_100nf", pin_role="power")], None),
+        ("hc_sr501_pir", "HC-SR501 Adjustable PIR Motion Sensor Module", "Generic", "HC-SR501", "Security & Inputs", "digital_input", "Adjustable sensitivity/hold-time passive infrared motion detector. Needs 5V VCC (VBUS) but outputs a safe 3.3V logic HIGH on motion!", "5V DC (VBUS Pin 40) · 3.3V Safe OUT", "VCC → 5V (Pin 40), GND → Pin 38, OUT → GP16 directly (onboard 3.3V regulator keeps OUT at 3.3V).", "Digital Input (HIGH = Motion)", "digital_in", [make_pin_req("out", "Motion OUT (3.3V)", "digital_in", 16, ALL_GPIOS)], make_config("state", min_value=0.0, max_value=1.0), [make_inline("inl_pir_cap", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", "Across VCC/GND to prevent Wi-Fi RF false triggers on HC-SR501.", catalog_id="passive_cap_100nf", pin_role="power")], None),
+        ("rcwl_0516_radar", "RCWL-0516 Microwave Doppler Radar Motion Sensor", "Generic", "RCWL-0516", "Security & Inputs", "digital_input", "3.2 GHz Doppler radar motion detector that senses through plastic/drywall enclosures. Power at 5V VBUS; OUT is safe 3.3V.", "4V–28V DC (VBUS Pin 40) · 3.3V Safe OUT", "VIN → 5V (Pin 40), GND → Pin 38, OUT → GP16.", "Digital Input (HIGH = Motion)", "digital_in", [make_pin_req("out", "Radar OUT (3.3V)", "digital_in", 16, ALL_GPIOS)], make_config("state", min_value=0.0, max_value=1.0), [make_inline("inl_rcwl_cap", "100 µF 25V Electrolytic Capacitor", "capacitor", "100 µF 25V", "decoupling", "Reduces false motion triggers from 5V USB supply ripple.", catalog_id="passive_cap_100uf_elec", pin_role="power")], None),
+        ("cap_soil_v1_2", "Capacitive Soil Moisture Sensor v1.2 (Corrosion-Resistant Analog)", "DFRobot / Generic", "SEN0193 / v1.2", "Greenhouse & Power", "analog_sensor", "Corrosion-resistant capacitive soil moisture probe outputting ~2.6V (dry) down to ~1.2V (wet) on 3.3V power.", "3.3V DC (Pico Pin 36)", "VCC → 3V3 (Pin 36), GND → AGND (Pin 33), AOUT → GP26 (ADC0). Use Lookup Table calibration for dry/wet %.", "Dry ≈ 2.6V (0%), Wet ≈ 1.2V (100%)", "adc_generic", [make_pin_req("adc", "AOUT (ADC)", "adc", 26, ADC_GPIOS)], make_config("%", scale=-71.4, offset=185.7, min_value=0.0, max_value=100.0), [make_inline("inl_soil_cap", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", "Smooths analog probe jitter between AOUT/VCC and GND.", catalog_id="passive_cap_100nf", pin_role="power")], None),
+        ("ky040_rotary_encoder", "KY-040 Rotary Encoder Module with Pushbutton", "Keyes / Generic", "KY-040", "Security & Inputs", "digital_input", "Incremental quadrature rotary encoder with detents and integrated push switch for manual local dimming/menu control.", "3.3V DC (Pico Pin 36)", "+ → 3V3 (Pin 36), GND → Pin 38, CLK → GP14, DT → GP15, SW → GP16.", "Quadrature A/B + Switch", "rotary_encoder", [make_pin_req("clk", "CLK (A)", "digital_in", 14, ALL_GPIOS), make_pin_req("dt", "DT (B)", "digital_in", 15, ALL_GPIOS), make_pin_req("sw", "Push Switch", "digital_in", 16, ALL_GPIOS, required=False)], make_config("steps", min_value=0.0, max_value=100.0), [make_inline("inl_enc_cap", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", "Optional debounce caps on CLK & DT to GND.", catalog_id="passive_cap_100nf", pin_role="clk", quantity=2)], None),
+        ("ky018_ldr_photoresistor", "KY-018 Photoresistor (LDR) Light Sensor Module", "Keyes / Generic", "KY-018", "Optical & Light", "analog_sensor", "Simple CdS photoresistor + onboard 10 kΩ divider outputting an analog voltage proportional to ambient light.", "3.3V DC (Pico Pin 36)", "Middle VCC → 3V3, (-) → GND, S → GP26 (ADC0).", "Analog 0–3.3V", "adc_generic", [make_pin_req("adc", "Light Signal (ADC)", "adc", 26, ADC_GPIOS)], make_config("%", scale=30.303, offset=0.0, min_value=0.0, max_value=100.0), [], None),
+        ("mfrc522_rfid", "MFRC522 (RC522) 13.56 MHz RFID / NFC Reader Module (SPI)", "NXP / Generic", "MFRC522 / RC522", "RF, GPS & Communications", "digital_input", "Popular 3.3V 13.56 MHz MIFARE RFID reader/writer communicating over SPI (strictly 3.3V — never connect to 5V!).", "3.3V DC ONLY (Pico Pin 36)", "3.3V → Pin 36, GND → Pin 38, SCK → GP18, MOSI → GP19, MISO → GP16, SDA(CS) → GP17, RST → GP20.", "SPI 13.56 MHz RFID", "spi_rfid", [make_pin_req("sck", "SPI SCK", "digital_out", 18, SPI_SCK_GPIOS), make_pin_req("mosi", "SPI MOSI", "digital_out", 19, SPI_TX_GPIOS), make_pin_req("miso", "SPI MISO", "digital_in", 16, SPI_RX_GPIOS), make_pin_req("cs", "SDA / CS", "digital_out", 17, ALL_GPIOS)], make_config("state", min_value=0.0, max_value=1.0), [], None),
+    ]
+    for tup in other_mods:
+        add_mod(*tup[:14], secondary_unit=tup[14])
+
+    return items
+
+
+# ============================================================================
+# 7. FRITZING CORE PARTS HARVESTER (fritzing/fritzing-parts)
+# ============================================================================
+FRITZING_SKIP_WORDS = (
+    "breadboard", "perfboard", "stripboard", "pcb", "logo", "icon", "mystery",
+    "schematic", "wire", "jumper", "header", "pinhead", "screwterminal", "screw_terminal",
+    "pad", "hole", "via", "silkscreen", "text", "ruler", "copper", "note",
+    "arduino uno", "arduino mega", "arduino nano", "arduino pro", "raspberry pi",
+    "beaglebone", "teensy", "esp8266", "esp32", "feather", "flora", "gemma", "trinket",
+    "lilypad", "netduino", "spark core", "photon", "pinoccio", "galileo", "edison",
+    "atmega", "attiny", "pic16", "pic18", "msp430", "stm32", "battery", "power plug",
+    "barrel jack", "usb", "rj45", "db9", "dsub", "audio jack", "din-", "molex", "jst",
+    "generic ic", "generic_ic", "74hc", "74ls", "cd40", "hef40", "sn74", "crystal", "resonator",
+    "resistor", "capacitor", "inductor", "fuse",
+)
+
+FRITZING_KEEP_HINTS = (
+    "sensor", "temp", "humid", "pressure", "baro", "accel", "gyro", "imu", "magnet",
+    "compass", "gas", "mq-", "co2", "light", "lux", "color", "photo", "ir ", "infrared",
+    "pir", "motion", "ultrasonic", "sonar", "range", "distance", "tof", "proximity",
+    "relay", "motor", "servo", "stepper", "driver", "h-bridge", "solenoid", "pump", "fan",
+    "display", "oled", "lcd", "tft", "7-segment", "matrix", "neopixel", "ws2812", "led",
+    "gps", "gnss", "rfid", "nfc", "lora", "xbee", "nrf24", "rf ", "bluetooth", "gsm",
+    "current", "acs712", "ina219", "voltage", "power", "adc", "dac", "expander", "rtc",
+    "touch", "keypad", "joystick", "encoder", "rotary", "buzzer", "speaker", "mic", "sound",
+    "soil", "moisture", "water", "flow", "ph ", "load cell", "force", "flex", "piezo",
+    "hall", "reed", "tilt", "vibration", "flame", "mosfet", "transistor", "optocoupler",
+    "level shifter", "regulator", "buck", "boost", "breakout", "grove", "qwiic", "sparkfun",
+)
+
+
+def strip_html(raw: str) -> str:
+    txt = html.unescape(re.sub(r"<[^>]+>", " ", raw or ""))
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def build_fritzing_catalog(addr_map: dict[str, list[str]], existing_norms: set[str]) -> list[dict[str, Any]]:
+    repo_dir = CACHE_DIR / "fritzing-parts"
+    if not (repo_dir / ".git").exists():
+        print("  [git] sparse-cloning fritzing/fritzing-parts (core/)...")
+        run_git([
+            "clone", "--depth", "1", "--filter=blob:none", "--sparse",
+            "https://github.com/fritzing/fritzing-parts.git",
+            str(repo_dir),
+        ])
+        run_git(["sparse-checkout", "set", "core"], cwd=repo_dir)
+
+    core_dir = repo_dir / "core"
+    if not core_dir.exists():
+        return []
+
+    results: list[dict[str, Any]] = []
+    seen_titles: set[str] = set()
+
+    for fzp in sorted(core_dir.glob("*.fzp")):
+        try:
+            root = ET.fromstring(fzp.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            continue
+
+        title = (root.findtext("title") or "").strip()
+        if not title or len(title) < 4:
+            continue
+        desc = strip_html(root.findtext("description") or "")
+        tags = [(t.text or "").strip() for t in root.findall("./tags/tag") if t.text]
+        props = {
+            (p.attrib.get("name") or "").lower(): (p.text or "").strip()
+            for p in root.findall("./properties/property")
+        }
+        url = (root.findtext("url") or "").strip()
+        if not url.startswith("http"):
+            url = None
+
+        blob = f"{title} {desc} {' '.join(tags)} {props.get('family', '')}".lower()
+        if any(sk in title.lower() or sk in props.get("family", "").lower() for sk in FRITZING_SKIP_WORDS):
+            continue
+        if not any(hk in blob for hk in FRITZING_KEEP_HINTS):
+            continue
+
+        pn = props.get("part number") or props.get("mpn") or title.split()[0]
+        norm_title = re.sub(r"[^a-z0-9]", "", title.lower())
+        norm_pn = re.sub(r"[^A-Z0-9]", "", pn.upper())
+        if norm_title in seen_titles or (len(norm_pn) >= 5 and norm_pn in existing_norms):
+            continue
+        seen_titles.add(norm_title)
+        if len(norm_pn) >= 5:
+            existing_norms.add(norm_pn)
+
+        pin_names = [
+            (c.attrib.get("name") or "").strip()
+            for c in root.findall("./connectors/connector")
+            if (c.attrib.get("name") or "").strip()
+        ]
+        i2c_addrs = lookup_i2c_addrs(f"{title} {desc}", pn, addr_map)
+        cat_label, kind, pin_reqs, default_cfg, is_inline, sec_unit, hint = classify_adafruit_product(
+            f"{title} {' '.join(tags)}", tags, i2c_addrs
+        )
+
+        # Smart auto-attached inline passives for 5V / relay / bare LED Fritzing modules
+        default_inline: list[dict[str, Any]] = []
+        if cat_label == "Switching & Relays" and ("5v" in blob or "coil" in blob):
+            default_inline = recipe_5v_relay_module(pin_reqs[0]["role"] if pin_reqs else "signal")
+        elif "hc-sr04" in blob or ("5v" in blob and ("echo" in blob or "analog" in blob) and "3.3v" not in blob):
+            default_inline = recipe_5v_to_3v3_divider(pin_reqs[-1]["role"] if pin_reqs else "signal")
+        elif "ct" in tags or "current transformer" in blob or "sct-013" in blob:
+            default_inline = recipe_ac_ct_current("adc")
+
+        mfr = props.get("manufacturer") or ("SparkFun" if "sparkfun" in blob else ("Seeed Studio" if "grove" in blob or "seeed" in blob else ("Pololu" if "pololu" in blob else ("Adafruit" if "adafruit" in blob else "Community / Generic"))))
+        short_desc = desc[:340] if desc else f"{title} ({', '.join(tags[:5])})."
+        pin_str = ", ".join(pin_names[:10]) + ("…" if len(pin_names) > 10 else "")
+        wiring = f"Module pins: {pin_str}." if pin_str else "Consult module pinout."
+        if pin_reqs:
+            wiring += " Pico mapping: " + ", ".join(f"{pr['label']} → GP{pr['recommended_gpio']}" for pr in pin_reqs) + "."
+
+        results.append({
+            "id": f"fz_{slugify(fzp.stem)}",
+            "name": title[:96],
+            "manufacturer": mfr,
+            "part_number": pn[:48],
+            "category": cat_label,
+            "kind": kind,
+            "description": short_desc,
+            "supply_voltage": props.get("voltage") or ("5V / 3.3V" if "5v" in blob else "3.3V Logic"),
+            "wiring_notes": wiring,
+            "formula_description": f"Interface: {hint}" + (f" · I2C {', '.join(i2c_addrs)}" if i2c_addrs else ""),
+            "driver_hint": hint,
+            "purchase_url": url,
+            "vendor": mfr if url else None,
+            "datasheet_url": None,
+            "image_url": None,
+            "i2c_addresses": i2c_addrs,
+            "source": "Fritzing",
+            "electrical_value": props.get("resistance") or props.get("capacitance") or None,
+            "is_inline_part": is_inline,
+            "pin_requirements": pin_reqs,
+            "companion_hardware": [],
+            "default_inline_components": default_inline,
+            "default_config": default_cfg,
+            "secondary_unit": sec_unit,
+            "custom": False,
+        })
+
+    return results
+
+
+# ============================================================================
+# 8. ESPHOME HARDWARE COMPONENT DOCS HARVESTER (esphome/esphome-docs)
+# ============================================================================
+ESPHOME_VIRTUAL_SLUGS = {
+    "index", "template", "homeassistant", "mqtt_subscribe", "uptime", "wifi_signal",
+    "wifi_info", "copy", "debug", "integration", "total_daily_energy", "combination",
+    "duty_cycle", "duty_time", "pulse_counter", "pulse_meter", "pulse_width", "resistance",
+    "ntc", "internal_temperature", "version", "status", "restart", "shutdown", "safe_mode",
+    "factory_reset", "ble_rssi", "ble_presence", "sun", "pid", "thermostat", "bang_bang",
+    "gpio", "ledc", "esp8266_pwm", "rp2040_pio", "slow_pwm", "sigma_delta_output",
+    "binary", "monochromatic", "rgb", "rgbw", "rgbww", "cwww", "color_temperature",
+    "partition", "status_led", "esp32_rmt_led_strip", "fastled", "neopixelbus",
+    "speed", "hbridge", "forced", "proportion", "adc", "analog_threshold",
+}
+
+
+def build_esphome_catalog(addr_map: dict[str, list[str]], existing_norms: set[str]) -> list[dict[str, Any]]:
+    repo_dir = CACHE_DIR / "esphome-docs"
+    if not (repo_dir / ".git").exists():
+        print("  [git] sparse-cloning esphome/esphome-docs (components/)...")
+        run_git([
+            "clone", "--depth", "1", "--filter=blob:none", "--sparse",
+            "https://github.com/esphome/esphome-docs.git",
+            str(repo_dir),
+        ])
+        run_git([
+            "sparse-checkout", "set",
+            "src/content/docs/components/sensor",
+            "src/content/docs/components/binary_sensor",
+            "src/content/docs/components/switch",
+            "src/content/docs/components/output",
+            "src/content/docs/components/display",
+            "src/content/docs/components/light",
+            "src/content/docs/components/fan",
+        ], cwd=repo_dir)
+
+    base = repo_dir / "src" / "content" / "docs" / "components"
+    if not base.exists():
+        return []
+
+    results: list[dict[str, Any]] = []
+    fm_title_re = re.compile(r'^title:\s*["\']?(.+?)["\']?\s*$', re.M)
+    fm_desc_re = re.compile(r'^description:\s*["\']?(.+?)["\']?\s*$', re.M)
+
+    for sub in ("sensor", "binary_sensor", "switch", "output", "display", "light", "fan"):
+        d = base / sub
+        if not d.exists():
+            continue
+        for mdx in sorted(d.glob("*.mdx")):
+            slug = mdx.stem.lower()
+            if slug in ESPHOME_VIRTUAL_SLUGS or slug.startswith("_"):
+                continue
+            text = mdx.read_text(encoding="utf-8", errors="ignore")
+            m_t = fm_title_re.search(text[:1000])
+            if not m_t:
+                continue
+            title = m_t.group(1).strip()
+            m_d = fm_desc_re.search(text[:1000])
+            fm_desc = m_d.group(1).strip() if m_d else ""
+
+            # Grab first non-import/non-heading body paragraph for richer description
+            body = re.sub(r"^---.*?---\s*", "", text, count=1, flags=re.S)
+            paras = []
+            for line in body.splitlines():
+                ls = line.strip()
+                if not ls or ls.startswith(("import ", "<", "#", "```", ":::", "|", "!")):
+                    continue
+                cleaned = re.sub(r"\[([^\]]+)\]\([^\)]+\)", r"\1", ls).replace("`", "")
+                if len(cleaned) > 25:
+                    paras.append(cleaned)
+                    if len(" ".join(paras)) > 240:
+                        break
+            desc = " ".join(paras)[:340] or fm_desc or f"{title} hardware integration."
+
+            pn = slug.upper().replace("_", "-")
+            norm = re.sub(r"[^A-Z0-9]", "", pn)
+            if norm in existing_norms:
+                continue
+            existing_norms.add(norm)
+
+            i2c_addrs = lookup_i2c_addrs(f"{title} {desc}", pn, addr_map)
+            cat_label, kind, pin_reqs, default_cfg, is_inline, sec_unit, hint = classify_adafruit_product(
+                f"{title} {desc}", [sub], i2c_addrs
+            )
+
+            default_inline: list[dict[str, Any]] = []
+            if slug == "ct_clamp":
+                pin_reqs = [make_pin_req("adc", "AC CT Sense (ADC RMS)", "adc_ac_rms", 26, ADC_GPIOS)]
+                default_cfg = make_config("A", scale=30.0, min_value=0.0, max_value=100.0)
+                default_inline = recipe_ac_ct_current("adc")
+            elif "i2c" in desc.lower() or i2c_addrs:
+                default_inline = [
+                    make_inline("inl_esp_pu", "4.7 kΩ 1/4W 1% Metal Film Resistor", "resistor", "4.7 kΩ", "pull_up", "I2C pull-ups on SDA & SCL to 3V3 (omit if breakout includes them).", catalog_id="passive_res_4_7k", pin_role="sda", quantity=2),
+                ]
+
+            doc_url = f"https://esphome.io/components/{sub}/{slug}.html"
+            wiring = f"Interface: {hint}."
+            if pin_reqs:
+                wiring += " Pico mapping: " + ", ".join(f"{pr['label']} → GP{pr['recommended_gpio']}" for pr in pin_reqs) + "."
+            if i2c_addrs:
+                wiring += f" I2C addr: {', '.join(i2c_addrs)}."
+
+            results.append({
+                "id": f"esph_{sub}_{slugify(slug)}",
+                "name": title[:96],
+                "manufacturer": "ESPHome Supported Hardware",
+                "part_number": pn[:40],
+                "category": cat_label,
+                "kind": kind,
+                "description": desc,
+                "supply_voltage": "3.3V / 5V (see hardware docs)",
+                "wiring_notes": wiring,
+                "formula_description": f"Interface: {hint}" + (f" · I2C {', '.join(i2c_addrs)}" if i2c_addrs else ""),
+                "driver_hint": hint,
+                "purchase_url": None,
+                "vendor": None,
+                "datasheet_url": doc_url,
+                "image_url": None,
+                "i2c_addresses": i2c_addrs,
+                "source": "ESPHome",
+                "electrical_value": None,
+                "is_inline_part": is_inline,
+                "pin_requirements": pin_reqs,
+                "companion_hardware": [],
+                "default_inline_components": default_inline,
+                "default_config": default_cfg,
+                "secondary_unit": sec_unit,
+                "custom": False,
+            })
+
+    return results
+
+
 def main() -> None:
     print("==> Building MCUHive Multi-Source Hardware Catalog...")
     addr_map, pid_addr_map = load_i2c_address_map()
     print(f"    Loaded I2C address map for {len(addr_map)} chips and {len(pid_addr_map)} Adafruit PIDs.")
 
     basics = build_basic_passive_catalog()
-    print(f"    [1/4] Curated Basic & Passive Electronics: {len(basics)} parts")
+    print(f"    [1/7] Curated Basic & Passive Electronics: {len(basics)} parts")
+
+    commodity = build_commodity_modules_catalog()
+    print(f"    [2/7] Curated Commodity Maker Modules:     {len(commodity)} parts")
 
     adafruit = build_adafruit_catalog(addr_map, pid_addr_map)
-    print(f"    [2/4] Adafruit Public Product API:         {len(adafruit)} parts")
+    print(f"    [3/7] Adafruit Public Product API:         {len(adafruit)} parts")
 
     kicad = build_kicad_catalog(addr_map)
-    print(f"    [3/4] Official KiCad Symbol Libraries:     {len(kicad)} parts")
+    print(f"    [4/7] Official KiCad Symbol Libraries:     {len(kicad)} parts")
 
     existing_pns = {
         re.sub(r"[^A-Z0-9]", "", str(item["part_number"]).upper())
-        for item in (basics + adafruit + kicad)
+        for item in (basics + commodity + adafruit + kicad)
     }
     sparkfun = build_sparkfun_catalog(addr_map, existing_pns)
-    print(f"    [4/4] SparkFun KiCad Libraries:            {len(sparkfun)} parts")
+    print(f"    [5/7] SparkFun KiCad Libraries:            {len(sparkfun)} parts")
+
+    existing_pns.update(re.sub(r"[^A-Z0-9]", "", str(item["part_number"]).upper()) for item in sparkfun)
+    fritzing = build_fritzing_catalog(addr_map, existing_pns)
+    print(f"    [6/7] Fritzing Core Parts Library:         {len(fritzing)} parts")
+
+    esphome = build_esphome_catalog(addr_map, existing_pns)
+    print(f"    [7/7] ESPHome Hardware Components:         {len(esphome)} parts")
 
     # Merge & enforce unique IDs
     all_items: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    for item in (basics + adafruit + kicad + sparkfun):
+    for item in (basics + commodity + adafruit + kicad + sparkfun + fritzing + esphome):
         cid = item["id"]
         if cid in seen_ids:
             continue

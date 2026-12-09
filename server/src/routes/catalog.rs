@@ -1,7 +1,8 @@
 use crate::auth::{AuthUser, OwnerUser};
 use crate::calibration::apply_calibration;
 use crate::catalog::{
-    find_catalog_item, lookup_catalog_items, recommend_pins, search_catalog, CatalogSearchParams,
+    find_catalog_item, interfacing_recipes, lookup_catalog_items, recommend_pins, search_catalog,
+    CatalogSearchParams,
 };
 use crate::models::{
     adc_pico_w_gpios, valid_pico_w_gpios, CatalogHardware, ComponentConfig,
@@ -68,6 +69,12 @@ pub async fn list_catalog(
         "offset": params.offset,
         "valid_gpios": valid_pico_w_gpios(),
         "adc_gpios": adc_pico_w_gpios(),
+    }))
+}
+
+pub async fn list_interfacing_recipes() -> Json<Value> {
+    Json(json!({
+        "recipes": interfacing_recipes(),
     }))
 }
 

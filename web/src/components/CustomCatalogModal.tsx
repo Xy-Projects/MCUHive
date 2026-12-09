@@ -105,7 +105,7 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
         source: 'Custom',
         pin_requirements: pins.map((p) => ({
           ...p,
-          allowed_gpios: p.mode === 'adc' ? [26, 27, 28] : validGpios,
+          allowed_gpios: p.mode === 'adc' || p.mode === 'adc_ac_rms' ? [26, 27, 28] : validGpios,
         })),
         companion_hardware: companions
           .filter((c) => c.name.trim())
@@ -302,7 +302,7 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
                     value={p.recommended_gpio}
                     onChange={(e) => setPins((prev) => prev.map((x, i) => (i === idx ? { ...x, recommended_gpio: Number(e.target.value) } : x)))}
                   >
-                    {(p.mode === 'adc' ? [26, 27, 28] : validGpios).map((g) => (
+                    {(p.mode === 'adc' || p.mode === 'adc_ac_rms' ? [26, 27, 28] : validGpios).map((g) => (
                       <option key={g} value={g}>GP{g}</option>
                     ))}
                   </select>
@@ -316,7 +316,10 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
                             ? {
                                 ...x,
                                 mode: e.target.value,
-                                recommended_gpio: e.target.value === 'adc' ? 26 : x.recommended_gpio,
+                                recommended_gpio:
+                                  e.target.value === 'adc' || e.target.value === 'adc_ac_rms'
+                                    ? 26
+                                    : x.recommended_gpio,
                               }
                             : x,
                         ),
@@ -324,6 +327,7 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
                     }
                   >
                     <option value="adc">adc</option>
+                    <option value="adc_ac_rms">adc_ac_rms</option>
                     <option value="pwm">pwm</option>
                     <option value="digital_out">digital_out</option>
                     <option value="digital_in">digital_in</option>

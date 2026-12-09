@@ -177,8 +177,9 @@ async fn main() {
         .route("/api/devices/{id}/scan-i2c", post(routes::hw_tools::scan_i2c))
         .route("/api/devices/{id}/pin-test", post(routes::hw_tools::pin_test))
         .route("/api/devices/{id}/ota", post(routes::hw_tools::push_ota_update))
-        // Hardware Catalog (Built-in + 4,700+ Indexed Parts + Extensible Custom Packs), Calibration & Telemetry
+        // Hardware Catalog (Built-in + 5,000+ Indexed Parts + Interfacing Recipes + Custom Packs), Calibration & Telemetry
         .route("/api/catalog", get(routes::catalog::list_catalog))
+        .route("/api/catalog/recipes", get(routes::catalog::list_interfacing_recipes))
         .route("/api/catalog/lookup", get(routes::catalog::lookup_catalog_batch))
         .route("/api/catalog/item/{id}", get(routes::catalog::get_catalog_item))
         .route(

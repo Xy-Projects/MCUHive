@@ -16,6 +16,18 @@ pub struct CatalogFacet {
     pub count: usize,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct InterfacingRecipe {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub summary: String,
+    pub when_to_use: String,
+    pub wiring_diagram: String,
+    pub pin_mode_hint: Option<String>,
+    pub components: Vec<InlineComponent>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CatalogSearchParams {
     pub q: Option<String>,
@@ -2009,6 +2021,212 @@ pub fn recommend_pins(item: &CatalogHardware, used_gpios: &HashSet<u8>) -> Vec<P
     result
 }
 
+/// Helper that resolves an inline component from the loaded catalog by ID (preserving
+/// real buy links, vendor, and exact name) with a safe fallback if the ID isn't present.
+fn recipe_part_from_catalog(
+    id: &str,
+    catalog_id: &str,
+    fallback_name: &str,
+    part_type: &str,
+    value: &str,
+    placement: &str,
+    pin_role: Option<&str>,
+    quantity: u32,
+    notes: &str,
+) -> InlineComponent {
+    let idx = catalog_index();
+    let cat_item = idx.by_id.get(catalog_id).and_then(|&i| idx.items.get(i));
+    InlineComponent {
+        id: id.to_string(),
+        catalog_id: Some(catalog_id.to_string()),
+        name: cat_item
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| fallback_name.to_string()),
+        part_type: part_type.to_string(),
+        value: value.to_string(),
+        placement: placement.to_string(),
+        gpio: None,
+        pin_role: pin_role.map(String::from),
+        quantity,
+        notes: notes.to_string(),
+        purchase_url: cat_item.and_then(|c| c.purchase_url.clone()),
+        vendor: cat_item.and_then(|c| c.vendor.clone()),
+    }
+}
+
+/// Curated Raspberry Pi Pico (3.3V) interfacing circuit recipes that auto-populate
+/// real intermediate resistors, capacitors, diodes, transistors, and level shifters from the catalog.
+pub fn interfacing_recipes() -> Vec<InterfacingRecipe> {
+    vec![
+        InterfacingRecipe {
+            id: "ac_ct_current".into(),
+            name: "AC Current Transformer w/ Burden + 1.65V Bias (SCT-013-000)".into(),
+            category: "AC Power & Energy".into(),
+            summary: "Converts 0–50 mA AC current output into a 0.1–3.2V mid-rail biased waveform for Pico ADC RMS sampling.".into(),
+            when_to_use: "Use for current-output CTs like YHDC SCT-013-000 (100A:50mA) that do NOT have an internal burden resistor.".into(),
+            wiring_diagram: "3V3 ─[10kΩ]─┬─[10µF]─ GND\n            ├─ CT Sleeve ─[22Ω Burden]─ CT Tip ─[1kΩ]─▶ Pico GP26 (adc_ac_rms)\nGND ─[10kΩ]─┘".into(),
+            pin_mode_hint: Some("adc_ac_rms".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_ct_burden", "passive_res_22_ohm", "22 Ω 1/4W 1% Metal Film Resistor", "resistor", "22 Ω", "inline_series", Some("adc"), 1, "Burden resistor across CT Tip & Sleeve (22 Ω = up to ~100A; swap for 33 Ω for higher resolution up to ~65A). NEVER leave CT open-circuit on live mains!"),
+                recipe_part_from_catalog("rec_ct_bias", "passive_res_10k", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "voltage_divider", Some("power"), 2, "Two equal 10 kΩ resistors (3V3 → mid-point ← GND) forming the 1.65V virtual ground."),
+                recipe_part_from_catalog("rec_ct_cap", "passive_cap_10uf_elec", "10 µF 50V Electrolytic Capacitor", "capacitor", "10 µF", "decoupling", Some("power"), 1, "Connect (+) to 1.65V virtual ground node and (-) to GND for low-impedance AC return."),
+                recipe_part_from_catalog("rec_ct_prot", "passive_res_1k", "1 kΩ 1/4W 1% Metal Film Resistor", "resistor", "1 kΩ", "inline_series", Some("adc"), 1, "Series protection resistor into Pico GP26–GP28 ADC pin."),
+                recipe_part_from_catalog("rec_ct_jack", "passive_basic_trs_jack_3_5mm", "3.5mm TRS Stereo Audio Jack Breakout", "other", "3.5mm TRS", "custom", Some("adc"), 1, "Optional breadboard breakout for SCT-013 3.5mm plug (Tip & Sleeve)."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "ac_ct_voltage".into(),
+            name: "AC Voltage-Output CT w/ 1.65V Bias (SCT-013-030 / -050 / -100)".into(),
+            category: "AC Power & Energy".into(),
+            summary: "Adds a 1.65V mid-rail DC bias so a 1Vrms voltage-output CT clamp stays safely inside 0–3.3V on Pico ADC.".into(),
+            when_to_use: "Use for SCT-013-030, SCT-013-050, or SCT-013-100 which already have an internal burden resistor (1Vrms output).".into(),
+            wiring_diagram: "3V3 ─[10kΩ]─┬─[10µF]─ GND\n            ├─ CT Sleeve  ...  CT Tip ─[1kΩ]─▶ Pico GP26 (adc_ac_rms)\nGND ─[10kΩ]─┘".into(),
+            pin_mode_hint: Some("adc_ac_rms".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_ctv_bias", "passive_res_10k", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "voltage_divider", Some("power"), 2, "Two equal 10 kΩ resistors (3V3 → mid-point ← GND) creating the 1.65V virtual ground."),
+                recipe_part_from_catalog("rec_ctv_cap", "passive_cap_10uf_elec", "10 µF 50V Electrolytic Capacitor", "capacitor", "10 µF", "decoupling", Some("power"), 1, "Connect (+) to 1.65V mid-point node and (-) to GND."),
+                recipe_part_from_catalog("rec_ctv_prot", "passive_res_1k", "1 kΩ 1/4W 1% Metal Film Resistor", "resistor", "1 kΩ", "inline_series", Some("adc"), 1, "Series protection resistor into Pico GP26–GP28 ADC pin."),
+                recipe_part_from_catalog("rec_ctv_jack", "passive_basic_trs_jack_3_5mm", "3.5mm TRS Stereo Audio Jack Breakout", "other", "3.5mm TRS", "custom", Some("adc"), 1, "Optional breadboard breakout for SCT-013 3.5mm plug (Tip & Sleeve)."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "5v_relay_safe_bjt".into(),
+            name: "5V Relay Module Safe Trigger — NPN Transistor (HW-803 / JQC-3F / SRD-05VDC)".into(),
+            category: "Relays & Switching".into(),
+            summary: "Uses a 2N2222A low-side open-collector switch so a 3.3V Pico GPIO reliably triggers 5V optocoupled relay modules with zero 5V back-feed.".into(),
+            when_to_use: "Use for HW-803 (JQC-3F), Songle SRD-05VDC, or Omron G3MB 5V relay boards powered from 5V VBUS / external 5V PSU.".into(),
+            wiring_diagram: "Pico GPIO ─[1kΩ]─▶ Base (2N2222A) | Collector ─▶ Relay Module IN | Emitter ─▶ GND\n5V (VBUS) ─▶ Relay DC+ (with 100µF cap to GND)".into(),
+            pin_mode_hint: Some("digital_out".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_rly_bjt", "passive_trans_2n2222a", "2N2222A NPN BJT Transistor (40V 600mA)", "transistor", "2N2222A", "inline_series", Some("signal"), 1, "Collector → Relay IN, Emitter → GND. Pulls IN cleanly to 0V when Pico GPIO is HIGH without exposing Pico to 5V."),
+                recipe_part_from_catalog("rec_rly_rb", "passive_res_1k", "1 kΩ 1/4W 1% Metal Film Resistor", "resistor", "1 kΩ", "inline_series", Some("signal"), 1, "Base current-limiting resistor between Pico GPIO and 2N2222A Base."),
+                recipe_part_from_catalog("rec_rly_cap", "passive_cap_100uf_elec", "100 µF 25V Electrolytic Capacitor", "capacitor", "100 µF 25V", "decoupling", Some("power"), 1, "Across 5V (DC+) and GND (DC-) near relay board to absorb coil turn-on spikes."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "5v_relay_level_shift".into(),
+            name: "5V Relay / 5V Input Safe Trigger — 3.3V→5V Level Shifter".into(),
+            category: "Relays & Switching".into(),
+            summary: "Translates 3.3V Pico GPIO cleanly up to 5V logic using a 74AHCT125 quad buffer + 5V rail decoupling.".into(),
+            when_to_use: "Use when driving multiple 5V high-level-trigger relay channels, 5V PWM fans, or 5V digital inputs from a Pico.".into(),
+            wiring_diagram: "Pico GPIO ─▶ 74AHCT125 1A | 1Y (5V) ─▶ Module IN (VCC=5V, /OE=GND)".into(),
+            pin_mode_hint: Some("digital_out".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_lvl_74", "passive_basic_74ahct125", "74AHCT125 Quad 3.3V-to-5V High-Speed Level Shifter", "level_shifter", "3.3V → 5V", "level_shift", Some("signal"), 1, "VCC → 5V, /OE & GND → GND; translates 3.3V Pico GPIO cleanly to 5V output."),
+                recipe_part_from_catalog("rec_lvl_cap", "passive_cap_100uf_elec", "100 µF 25V Electrolytic Capacitor", "capacitor", "100 µF 25V", "decoupling", Some("power"), 1, "Bulk decoupling across 5V rail and GND."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "bare_relay_coil".into(),
+            name: "Bare Relay or Solenoid Coil Driver (BJT + Flyback Diode)".into(),
+            category: "Relays & Switching".into(),
+            summary: "Complete low-side driver stage with mandatory flyback diode for driving a bare JQC-3F/SRD relay coil or 5V–12V solenoid.".into(),
+            when_to_use: "Use whenever wiring a bare relay (not on a breakout PCB) or DC solenoid coil to a Pico.".into(),
+            wiring_diagram: "+5V/+12V ─┬─[Coil]─┬─ Collector (2N2222A) ─ Emitter ─ GND\n          └◀[1N4007]┘  |  Base ◀─[1kΩ]─ Pico GPIO".into(),
+            pin_mode_hint: Some("digital_out".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_bcoil_bjt", "passive_trans_2n2222a", "2N2222A NPN BJT Transistor (40V 600mA)", "transistor", "2N2222A", "inline_series", Some("coil"), 1, "Low-side coil switch (for >500 mA solenoids, swap for IRLZ44N logic MOSFET)."),
+                recipe_part_from_catalog("rec_bcoil_rb", "passive_res_1k", "1 kΩ 1/4W 1% Metal Film Resistor", "resistor", "1 kΩ", "inline_series", Some("coil"), 1, "Base resistor between Pico GPIO and transistor base."),
+                recipe_part_from_catalog("rec_bcoil_fly", "passive_diode_1n4007", "1N4007 Rectifier / Flyback Diode (1000V 1A)", "diode", "1N4007", "flyback", Some("power"), 1, "Mandatory flyback diode anti-parallel across coil (cathode band to +V) to clamp inductive kickback."),
+                recipe_part_from_catalog("rec_bcoil_cap", "passive_cap_100uf_elec", "100 µF 25V Electrolytic Capacitor", "capacitor", "100 µF 25V", "decoupling", Some("power"), 1, "Decoupling cap across coil power rail and GND."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "5v_to_3v3_divider".into(),
+            name: "5V Sensor Output → 3.3V Pico Voltage Divider (HC-SR04 / ACS712 / MQ Gas)".into(),
+            category: "Level Shifting & ADC".into(),
+            summary: "Scales a 0–5V sensor signal cleanly down to 0–3.00V (×0.60) so it never exceeds RP2040/RP2350 3.3V pin limits.".into(),
+            when_to_use: "Use on 5V-powered sensors whose output pin swings up to 5V (HC-SR04 Echo, ACS712 OUT, MQ-2/MQ-135 AOUT).".into(),
+            wiring_diagram: "5V Sensor OUT ─[2.2kΩ]─┬─▶ Pico GPIO / ADC (max 3.00V)\n                       [3.3kΩ]\n                         GND".into(),
+            pin_mode_hint: None,
+            components: vec![
+                recipe_part_from_catalog("rec_div_top", "passive_res_2_2k", "2.2 kΩ 1/4W 1% Metal Film Resistor", "resistor", "2.2 kΩ", "voltage_divider", Some("signal"), 1, "Upper divider resistor between 5V sensor OUT and Pico GPIO."),
+                recipe_part_from_catalog("rec_div_bot", "passive_res_3_3k", "3.3 kΩ 1/4W 1% Metal Film Resistor", "resistor", "3.3 kΩ", "voltage_divider", Some("signal"), 1, "Lower divider resistor from Pico GPIO to GND (5.0V × 3.3 / 5.5 = 3.00V)."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "mosfet_12v_load".into(),
+            name: "12V/24V High-Current Load — Logic MOSFET Low-Side PWM Switch".into(),
+            category: "Motors, Fans & Power".into(),
+            summary: "Drives 12V/24V DC fans, heaters, LED strips, pumps, or solenoids up to 10A+ directly from a 3.3V Pico PWM pin.".into(),
+            when_to_use: "Use when building your own discrete MOSFET driver stage for high-current 12V/24V DC loads.".into(),
+            wiring_diagram: "Pico PWM ─[100Ω]─┬─▶ IRLZ44N Gate | Drain ─▶ Load(-) | Source ─▶ GND\n               [10kΩ]─ GND   (+ 1N4007 across inductive loads)".into(),
+            pin_mode_hint: Some("pwm".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_fet_main", "passive_trans_irlz44n", "IRLZ44N Logic-Level N-Channel Power MOSFET (55V 47A)", "mosfet", "IRLZ44N", "inline_series", Some("pwm"), 1, "Low-side logic-level MOSFET switch (turns fully on at 3.3V gate drive)."),
+                recipe_part_from_catalog("rec_fet_rg", "passive_res_100_ohm", "100 Ω 1/4W 1% Metal Film Resistor", "resistor", "100 Ω", "inline_series", Some("pwm"), 1, "Gate series resistor to limit gate-charge inrush and suppress PWM ringing."),
+                recipe_part_from_catalog("rec_fet_pd", "passive_res_10k", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "pull_down", Some("pwm"), 1, "Gate pull-down to GND ensuring the load stays safely OFF while Pico boots/resets."),
+                recipe_part_from_catalog("rec_fet_fly", "passive_diode_1n4007", "1N4007 Rectifier / Flyback Diode (1000V 1A)", "diode", "1N4007", "flyback", Some("power"), 1, "Anti-parallel across inductive loads (fans, motors, pumps, solenoids); omit for purely resistive heaters/LEDs."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "i2c_pullups".into(),
+            name: "3.3V I2C Bus Pull-Ups & Decoupling (Bare I2C ICs / Long Wires)".into(),
+            category: "Buses & Sensors".into(),
+            summary: "Adds external 4.7 kΩ pull-ups on SDA & SCL to 3V3 plus a local 100 nF decoupling cap.".into(),
+            when_to_use: "Required for bare I2C sensor ICs or breakout boards without onboard pull-ups (use 2.2 kΩ for long wires / 400 kHz).".into(),
+            wiring_diagram: "3V3 ─[4.7kΩ]─ SDA (GP4)  |  3V3 ─[4.7kΩ]─ SCL (GP5)  |  3V3 ─[100nF]─ GND".into(),
+            pin_mode_hint: Some("i2c_sda".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_i2c_pu", "passive_res_4_7k", "4.7 kΩ 1/4W 1% Metal Film Resistor", "resistor", "4.7 kΩ", "pull_up", Some("sda"), 2, "One resistor from SDA → 3V3 and one from SCL → 3V3."),
+                recipe_part_from_catalog("rec_i2c_cap", "passive_cap_100nf", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", Some("power"), 1, "Placed right across IC VCC & GND pins."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "onewire_pullup".into(),
+            name: "1-Wire / Single-Bus Pull-Up (DS18B20 / DHT22)".into(),
+            category: "Buses & Sensors".into(),
+            summary: "Adds the mandatory 4.7 kΩ open-drain pull-up resistor between Data (DQ) and 3V3.".into(),
+            when_to_use: "Required for bare waterproof DS18B20 probes and standalone DHT22/DHT11 sensors.".into(),
+            wiring_diagram: "3V3 ─[4.7kΩ]─┬─▶ Pico GP6 (onewire)\n             └─▶ Sensor DQ/DATA".into(),
+            pin_mode_hint: Some("onewire".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_1w_pu", "passive_res_4_7k", "4.7 kΩ 1/4W 1% Metal Film Resistor", "resistor", "4.7 kΩ", "pull_up", Some("data"), 1, "Wired between DQ/DATA pin and Pico 3V3 (Pin 36)."),
+                recipe_part_from_catalog("rec_1w_cap", "passive_cap_100nf", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", Some("power"), 1, "Optional local decoupling across sensor VCC and GND."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "ntc_divider".into(),
+            name: "10K NTC Thermistor Divider (Steinhart-Hart ADC)".into(),
+            category: "Buses & Sensors".into(),
+            summary: "Precision 10 kΩ upper reference resistor + 100 nF ADC filter cap for reading 10K NTC thermistors.".into(),
+            when_to_use: "Use with any 10K NTC epoxy/bead thermistor connected to GP26–GP28 with Steinhart-Hart calibration.".into(),
+            wiring_diagram: "3V3 ─[10kΩ 1%]─┬─▶ Pico GP26 (ADC0)\n               ├─[NTC 10K]─ AGND\n               └─[100nF]─── AGND".into(),
+            pin_mode_hint: Some("adc".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_ntc_r", "passive_res_10k", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ 1%", "voltage_divider", Some("adc"), 1, "Upper divider resistor between 3V3(OUT) (Pin 36) and GP26."),
+                recipe_part_from_catalog("rec_ntc_c", "passive_cap_100nf", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", Some("adc"), 1, "Optional ADC noise filter from GP26 to AGND (Pin 33)."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "led_series".into(),
+            name: "3.3V GPIO Indicator LED Current Limiter".into(),
+            category: "LEDs & Lighting".into(),
+            summary: "Protects Pico GPIO pins when driving a bare 5mm/3mm LED (~6 mA @ 3.3V).".into(),
+            when_to_use: "Always use an inline series resistor when wiring a bare LED directly to a Pico GPIO.".into(),
+            wiring_diagram: "Pico GPIO ─[220Ω]─▶ LED Anode (+) | Cathode (-) ─▶ GND".into(),
+            pin_mode_hint: Some("digital_out".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_led_r", "passive_res_220_ohm", "220 Ω 1/4W 1% Metal Film Resistor", "resistor", "220 Ω", "inline_series", Some("led"), 1, "Limits LED current safely below RP2040 12 mA GPIO spec."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "neopixel_5v".into(),
+            name: "5V Addressable LED / NeoPixel Strip Interface (WS2812B)".into(),
+            category: "LEDs & Lighting".into(),
+            summary: "Adds 3.3V→5V data level shifting, 330 Ω data protection, and 1000 µF 5V bulk capacitance.".into(),
+            when_to_use: "Recommended for reliable, flicker-free 5V WS2812B / SK6812 NeoPixel strips powered by an external 5V PSU.".into(),
+            wiring_diagram: "Pico GPIO ─▶ 74AHCT125 ─[330Ω]─▶ Strip DIN  |  Ext 5V ─[1000µF]─ GND".into(),
+            pin_mode_hint: Some("pwm".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_np_lvl", "passive_basic_74ahct125", "74AHCT125 Quad 3.3V-to-5V High-Speed Level Shifter", "level_shifter", "3.3V → 5V", "level_shift", Some("din"), 1, "Boosts 3.3V Pico data signal to 5V logic."),
+                recipe_part_from_catalog("rec_np_r", "passive_res_330_ohm", "330 Ω 1/4W 1% Metal Film Resistor", "resistor", "330 Ω", "inline_series", Some("din"), 1, "Inline data-line damping & protection resistor close to strip DIN."),
+                recipe_part_from_catalog("rec_np_c", "passive_cap_1000uf_elec", "1000 µF 16V–25V Electrolytic Capacitor", "capacitor", "1000 µF", "decoupling", Some("power"), 1, "Across external 5V and GND at the LED strip power feed."),
+            ],
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2017,8 +2235,8 @@ mod tests {
     fn embedded_catalog_loads_thousands_of_parts_and_passives() {
         let idx = catalog_index();
         assert!(
-            idx.items.len() >= 4000,
-            "Expected >= 4000 catalog items, got {}",
+            idx.items.len() >= 4500,
+            "Expected >= 4500 catalog items, got {}",
             idx.items.len()
         );
         let passives = search_catalog(
@@ -2032,6 +2250,17 @@ mod tests {
         );
         assert!(passives.total >= 1, "Expected 4.7k resistor match");
         assert!(passives.items.iter().any(|i| i.id == "passive_res_4_7k"));
+
+        // Verify SCT-013 & HW-803 commodity entries and auto-filled intermediate parts exist
+        let sct = find_catalog_item("yhdc_sct013_000", &[]).expect("SCT-013-000 present");
+        assert!(sct.default_inline_components.len() >= 4);
+        let hw803 = find_catalog_item("hw803_jqc3f_relay", &[]).expect("HW-803 JQC-3F present");
+        assert!(hw803.default_inline_components.len() >= 3);
+
+        // Verify recipes resolve real catalog items
+        let recipes = interfacing_recipes();
+        assert!(recipes.len() >= 10);
+        assert!(recipes.iter().all(|r| !r.components.is_empty()));
 
         let i2c_76 = match_i2c_address_in_catalog(0x76);
         assert!(!i2c_76.is_empty(), "Expected I2C 0x76 matches (BME280/BMP280)");

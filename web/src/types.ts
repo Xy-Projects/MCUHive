@@ -290,6 +290,17 @@ export interface CatalogRecommendation {
   used_gpios: number[];
 }
 
+export interface InterfacingRecipe {
+  id: string;
+  name: string;
+  category: string;
+  summary: string;
+  when_to_use: string;
+  wiring_diagram: string;
+  pin_mode_hint?: string | null;
+  components: InlineComponent[];
+}
+
 export interface ProvisionPrepareResponse {
   device: Device;
   site_id: string;
