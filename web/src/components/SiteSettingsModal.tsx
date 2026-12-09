@@ -74,7 +74,11 @@ export const SiteSettingsModal: React.FC<SiteSettingsModalProps> = ({
       setWifiPassword('');
       setClearPassword(false);
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      setServerWsUrl(`${proto}//192.168.1.100:8080/ws/device`);
+      const host =
+        window.location.protocol === 'https:'
+          ? window.location.host
+          : `${window.location.hostname}:8080`;
+      setServerWsUrl(`${proto}//${host}/ws/device`);
       setTimezone('America/New_York');
       setTelemetryMs(2000);
       return;

@@ -55,7 +55,7 @@ class WebSocketClient:
                 self._poller = None
 
     @classmethod
-    def connect(cls, url, timeout=8.0, feed_fn=None):
+    def connect(cls, url, timeout=8.0, feed_fn=None, _redirects=2):
         use_tls = False
         if url.startswith("wss://"):
             use_tls = True
@@ -87,6 +87,7 @@ class WebSocketClient:
         raw_sock = socket.socket(addr_info[0], addr_info[1])
         raw_sock.settimeout(timeout)
 
+        redirect_url = None
         try:
             if feed_fn:
                 feed_fn()
@@ -120,9 +121,9 @@ class WebSocketClient:
             status_line = stream.readline()
             if not status_line:
                 raise WebSocketClosed("Connection closed during handshake")
-            if b"101" not in status_line:
-                raise RuntimeError("WebSocket upgrade failed: " + status_line.decode("utf-8", "ignore").strip())
 
+            status_str = status_line.decode("utf-8", "ignore").strip()
+            location = None
             header_lines = 0
             while True:
                 line = stream.readline()
@@ -131,15 +132,38 @@ class WebSocketClient:
                 header_lines += 1
                 if header_lines > 64:
                     raise RuntimeError("Handshake headers too large")
+                if line.lower().startswith(b"location:"):
+                    location = line.split(b":", 1)[1].decode("utf-8", "ignore").strip()
 
-            raw_sock.settimeout(0.15)
-            return cls(raw_sock, stream)
+            if " 101" not in status_str:
+                if _redirects > 0 and location and (
+                    " 301" in status_str or " 302" in status_str or " 307" in status_str or " 308" in status_str
+                ):
+                    if location.startswith("https://"):
+                        redirect_url = "wss://" + location[8:]
+                    elif location.startswith("http://"):
+                        redirect_url = "ws://" + location[7:]
+                    elif location.startswith("wss://") or location.startswith("ws://"):
+                        redirect_url = location
+                if not redirect_url:
+                    raise RuntimeError("WebSocket upgrade failed: " + status_str)
+            else:
+                raw_sock.settimeout(0.15)
+                return cls(raw_sock, stream)
         except Exception:
             try:
                 raw_sock.close()
             except Exception:
                 pass
             raise
+
+        # Cleanly close redirected socket and follow (e.g., ws:// -> wss:// behind Nginx TLS)
+        try:
+            raw_sock.close()
+        except Exception:
+            pass
+        print("WebSocket: following HTTP redirect ->", redirect_url)
+        return cls.connect(redirect_url, timeout=timeout, feed_fn=feed_fn, _redirects=_redirects - 1)
 
     def _send_frame(self, opcode, payload):
         if self.closed:

@@ -408,24 +408,78 @@ class HardwareManager:
         return pin_states, comp_readings
 
 
+_WIFI_STATUS_NAMES = {
+    0: "IDLE (link down)",
+    1: "CONNECTING (joining AP)",
+    2: "NO_IP (associated, waiting for DHCP)",
+    3: "GOT_IP (connected)",
+    -1: "CONNECT_FAIL (check WPA2/WPA3 router setting or signal)",
+    -2: "NO_AP_FOUND (2.4 GHz SSID not found — SSID is case-sensitive, 5 GHz unsupported)",
+    -3: "WRONG_PASSWORD (incorrect Wi-Fi password)",
+}
+
+
+def _describe_wifi_status(st):
+    return _WIFI_STATUS_NAMES.get(st, "UNKNOWN (code={})".format(st))
+
+
 def connect_wifi(ssid, password, hw, wdt=None):
     wlan = network.WLAN(network.STA_IF)
     wlan.active(True)
     if wlan.isconnected():
         return wlan
-    print("MCUHive connecting to Wi-Fi:", ssid)
+    try:
+        wlan.disconnect()
+    except Exception:
+        pass
+    print("Wi-Fi: connecting to '{}'...".format(ssid))
     wlan.connect(ssid, password)
-    for _ in range(40):
+    last_st = None
+    for i in range(40):
         feed_wdt(wdt)
-        if wlan.isconnected():
+        st = wlan.status()
+        if st != last_st:
+            print("Wi-Fi: status {} — {}".format(st, _describe_wifi_status(st)))
+            last_st = st
+        if wlan.isconnected() or st == 3:
             hw.set_status_led(True)
-            print("Wi-Fi connected:", wlan.ifconfig()[0])
+            ip = wlan.ifconfig()[0]
+            try:
+                rssi = wlan.status("rssi")
+                print("Wi-Fi: connected! IP={} RSSI={} dBm".format(ip, rssi))
+            except Exception:
+                print("Wi-Fi: connected! IP={}".format(ip))
             return wlan
-        hw.set_status_led(True)
+        if st < 0:
+            reason = "status={} ({})".format(st, _describe_wifi_status(st))
+            if st == -2:
+                try:
+                    feed_wdt(wdt)
+                    nets = wlan.scan()
+                    feed_wdt(wdt)
+                    near = []
+                    seen = []
+                    for n in sorted(nets, key=lambda x: -x[3]):
+                        ap_ssid = n[0].decode("utf-8", "ignore")
+                        if not ap_ssid:
+                            continue
+                        if ap_ssid not in seen and len(seen) < 6:
+                            seen.append("{} ({} dBm)".format(ap_ssid, n[3]))
+                        if ap_ssid.lower() == ssid.lower() and ap_ssid != ssid and ap_ssid not in near:
+                            near.append(ap_ssid)
+                    if near:
+                        print("Wi-Fi: HINT — found case-different 2.4 GHz SSID: {} (SSIDs are case-sensitive!)".format(", ".join(near)))
+                    if seen:
+                        print("Wi-Fi: visible 2.4 GHz networks: " + ", ".join(seen))
+                except Exception as scan_err:
+                    print("Wi-Fi: scan error:", scan_err)
+            raise RuntimeError("Wi-Fi failed: " + reason)
+        hw.set_status_led((i % 2) == 0)
         time.sleep(0.25)
         hw.set_status_led(False)
         time.sleep(0.25)
-    raise RuntimeError("Wi-Fi connection timed out")
+    final_st = wlan.status()
+    raise RuntimeError("Wi-Fi timed out: status={} ({})".format(final_st, _describe_wifi_status(final_st)))
 
 
 def apply_offline_failsafes(hw, safety_cfg):
@@ -492,6 +546,11 @@ def run():
     wifi_password = cfg["wifi_password"]
     board_type = cfg.get("board_type") or detect_board_type()
     telemetry_ms = int(cfg.get("telemetry_interval_ms", 2000))
+    print(
+        "MCUHive Agent {} booting (device={}, site={}, board={}, reset={}, boot=#{})".format(
+            FIRMWARE_VERSION, device_id, site_id, board_type, reset_reason, boot_count
+        )
+    )
 
     # Restore saved components & safety config from flash immediately so offline cold-boots remain safe
     safety_cfg = {"watchdog_enabled": True, "watchdog_timeout_ms": 8000, "offline_timeout_s": 30, "fallbacks": []}
@@ -533,7 +592,7 @@ def run():
             except Exception:
                 rssi = -55
 
-            print("Connecting to MCUHive hub:", server_url, "site:", site_id)
+            print("Hub: connecting to {} (site={})...".format(server_url, site_id))
             ws = WebSocketClient.connect(server_url, feed_fn=lambda: feed_wdt(wdt))
             uptime_s = max(0, time.ticks_diff(time.ticks_ms(), boot_ms) // 1000)
             ws.send_text(json.dumps({
@@ -550,6 +609,7 @@ def run():
                 "reset_reason": reset_reason,
                 "free_mem_bytes": gc.mem_free(),
             }))
+            print("Hub: WebSocket connected! Sent hello as '{}' (free RAM: {} B)".format(device_id, gc.mem_free()))
             last_server_comm_ms = time.ticks_ms()
             failsafe_active = False
 
@@ -567,6 +627,7 @@ def run():
                         if "safety" in data and data["safety"]:
                             safety_cfg = data["safety"]
                         save_local_failsafe(comps, safety_cfg)
+                        print("Hub: synced {} component(s) from server.".format(len(comps)))
                     elif mtype == "command":
                         cid = data.get("component_id")
                         action = data.get("action")
@@ -651,7 +712,7 @@ def run():
                         "components": comp_readings,
                     }))
         except (WebSocketClosed, Exception) as e:
-            print("MCUHive connection interrupted:", e)
+            print("MCUHive connection interrupted ({}): {}".format(type(e).__name__, e))
             hw.set_status_led(False)
             if ws:
                 ws.close()

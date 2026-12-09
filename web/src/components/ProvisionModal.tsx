@@ -8,6 +8,10 @@ import {
   FolderOutput,
   HardDrive,
   RefreshCw,
+  RotateCw,
+  Square,
+  Terminal,
+  Trash2,
   Usb,
   Wifi,
   X,
@@ -103,6 +107,18 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const [scanningUsb, setScanningUsb] = useState(false);
   const [patchingUf2, setPatchingUf2] = useState(false);
 
+  // Live USB Serial Monitor state (for viewing Pico boot, Wi-Fi, and WebSocket logs)
+  const [monitorOpen, setMonitorOpen] = useState(false);
+  const [monitorConnected, setMonitorConnected] = useState(false);
+  const [monitorText, setMonitorText] = useState('');
+  const [monitorError, setMonitorError] = useState<string | null>(null);
+  const monitorPortRef = useRef<WebSerialPort | null>(null);
+  const monitorReaderRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
+  const monitorWriterRef = useRef<WritableStreamDefaultWriter<Uint8Array> | null>(null);
+  const monitorLoopRef = useRef<Promise<void> | null>(null);
+  const serialLogRef = useRef<HTMLDivElement | null>(null);
+  const deployLogRef = useRef<HTMLDivElement | null>(null);
+
   const hasWebSerial =
     typeof navigator !== 'undefined' && Boolean((navigator as NavigatorWithSerial).serial);
   const hasFsApi =
@@ -115,6 +131,172 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
 
   const replaceLastLog = (line: string) => {
     setDeployLogs((prev) => (prev.length === 0 ? [line] : [...prev.slice(0, -1), line]));
+  };
+
+  const appendMonitorText = (raw: string) => {
+    const cleaned = raw
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n')
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '');
+    if (!cleaned) return;
+    setMonitorText((prev) => {
+      const next = prev + cleaned;
+      return next.length > 24000 ? next.slice(-20000) : next;
+    });
+  };
+
+  const stopSerialMonitor = async () => {
+    const reader = monitorReaderRef.current;
+    const writer = monitorWriterRef.current;
+    const port = monitorPortRef.current;
+    const loop = monitorLoopRef.current;
+    monitorReaderRef.current = null;
+    monitorWriterRef.current = null;
+    monitorPortRef.current = null;
+    monitorLoopRef.current = null;
+
+    if (reader) {
+      try {
+        await reader.cancel();
+      } catch {
+        // ignore
+      }
+      if (loop) {
+        await loop.catch(() => {});
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore
+      }
+    }
+    if (writer) {
+      try {
+        writer.releaseLock();
+      } catch {
+        // ignore
+      }
+    }
+    if (port) {
+      try {
+        await port.close();
+      } catch {
+        // ignore
+      }
+    }
+    setMonitorConnected(false);
+  };
+
+  useEffect(() => {
+    if (serialLogRef.current) {
+      serialLogRef.current.scrollTop = serialLogRef.current.scrollHeight;
+    }
+  }, [monitorText]);
+
+  useEffect(() => {
+    if (deployLogRef.current) {
+      deployLogRef.current.scrollTop = deployLogRef.current.scrollHeight;
+    }
+  }, [deployLogs]);
+
+  useEffect(() => {
+    return () => {
+      void stopSerialMonitor();
+    };
+  }, []);
+
+  const handleConnectSerialMonitor = async () => {
+    const nav = navigator as NavigatorWithSerial;
+    if (!nav.serial) {
+      setMonitorError('WebSerial requires Chrome or Edge.');
+      return;
+    }
+    setMonitorError(null);
+    setMonitorOpen(true);
+    await stopSerialMonitor();
+
+    let port: WebSerialPort | null = null;
+    try {
+      port = await nav.serial
+        .requestPort({ filters: [{ usbVendorId: 0x2e8a }] })
+        .catch(() => nav.serial!.requestPort());
+      await port.open({ baudRate: 115200 });
+
+      const reader = port.readable!.getReader();
+      const writer = port.writable!.getWriter();
+      const decoder = new TextDecoder('utf-8', { fatal: false });
+
+      monitorPortRef.current = port;
+      monitorReaderRef.current = reader;
+      monitorWriterRef.current = writer;
+      setMonitorConnected(true);
+      appendMonitorText('\n--- Connected to Pico USB Serial @ 115200 baud ---\n');
+
+      monitorLoopRef.current = (async () => {
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value && value.length > 0) {
+              appendMonitorText(decoder.decode(value, { stream: true }));
+            }
+          }
+        } catch {
+          // Disconnect or manual cancel
+        } finally {
+          if (monitorPortRef.current === port) {
+            setMonitorConnected(false);
+            appendMonitorText('\n--- Serial monitor disconnected ---\n');
+            monitorReaderRef.current = null;
+            monitorWriterRef.current = null;
+            monitorPortRef.current = null;
+            monitorLoopRef.current = null;
+            try {
+              reader.releaseLock();
+            } catch {
+              // ignore
+            }
+            try {
+              writer.releaseLock();
+            } catch {
+              // ignore
+            }
+            try {
+              await port?.close();
+            } catch {
+              // ignore
+            }
+          }
+        }
+      })();
+    } catch (err) {
+      if ((err as Error)?.name !== 'NotFoundError') {
+        setMonitorError(err instanceof Error ? err.message : 'Failed to open USB serial monitor');
+      }
+      if (port && monitorPortRef.current !== port) {
+        try {
+          await port.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+
+  const handleMonitorSoftReboot = async () => {
+    const writer = monitorWriterRef.current;
+    if (!writer) return;
+    setMonitorError(null);
+    try {
+      appendMonitorText('\n--- Sending Soft Reboot (Ctrl-C, Ctrl-B, Ctrl-D) ---\n');
+      await writer.write(new Uint8Array([0x03, 0x03]));
+      await new Promise((r) => setTimeout(r, 120));
+      await writer.write(new Uint8Array([0x02]));
+      await new Promise((r) => setTimeout(r, 120));
+      await writer.write(new Uint8Array([0x04]));
+    } catch (err) {
+      setMonitorError(err instanceof Error ? err.message : 'Failed to send reboot command');
+    }
   };
 
   const refreshLocalUsb = async () => {
@@ -306,6 +488,8 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
     }
 
     setError(null);
+    setMonitorError(null);
+    await stopSerialMonitor();
     setDeploying(true);
     setDeployedOk(false);
     setDeployLogs(['Requesting USB Serial port (select Raspberry Pi Pico / MicroPython CDC)…']);
@@ -314,6 +498,8 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     let writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
     let readLoopDone: Promise<void> | null = null;
+    let handedOffToMonitor = false;
+    const streamState: { mode: 'deploy' | 'monitor' } = { mode: 'deploy' };
     let rxBuf = '';
     let readClosed = false;
     const waiters: Array<() => void> = [];
@@ -393,32 +579,61 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       appendLog('Serial port opened @ 115200 baud.');
 
       const encoder = new TextEncoder();
+      const utf8Decoder = new TextDecoder('utf-8', { fatal: false });
       writer = port.writable!.getWriter();
       reader = port.readable!.getReader();
 
-      // Continuously drain USB CDC IN so the Pico's TinyUSB TX buffer never stalls
+      // Continuously drain USB CDC IN so the Pico's TinyUSB TX buffer never stalls;
+      // seamlessly transitions into Live Serial Monitor mode after soft reboot.
       readLoopDone = (async () => {
         try {
           while (true) {
             const { value, done } = await reader!.read();
             if (done) break;
             if (value && value.length > 0) {
-              let s = '';
-              for (let i = 0; i < value.length; i++) {
-                s += String.fromCharCode(value[i]);
+              if (streamState.mode === 'deploy') {
+                let s = '';
+                for (let i = 0; i < value.length; i++) {
+                  s += String.fromCharCode(value[i]);
+                }
+                rxBuf += s;
+                if (rxBuf.length > 16384) {
+                  rxBuf = rxBuf.slice(-8192);
+                }
+                notifyWaiters();
+              } else {
+                appendMonitorText(utf8Decoder.decode(value, { stream: true }));
               }
-              rxBuf += s;
-              if (rxBuf.length > 16384) {
-                rxBuf = rxBuf.slice(-8192);
-              }
-              notifyWaiters();
             }
           }
         } catch {
-          // Expected when reader.cancel() is called during teardown
+          // Expected when reader.cancel() is called or USB disconnects
         } finally {
           readClosed = true;
           notifyWaiters();
+          if (streamState.mode === 'monitor' && monitorPortRef.current === port) {
+            setMonitorConnected(false);
+            appendMonitorText('\n--- Serial monitor disconnected ---\n');
+            monitorReaderRef.current = null;
+            monitorWriterRef.current = null;
+            monitorPortRef.current = null;
+            monitorLoopRef.current = null;
+            try {
+              reader?.releaseLock();
+            } catch {
+              // ignore
+            }
+            try {
+              writer?.releaseLock();
+            } catch {
+              // ignore
+            }
+            try {
+              await port?.close();
+            } catch {
+              // ignore
+            }
+          }
         }
       })();
 
@@ -546,15 +761,28 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         replaceLastLog(`✓ Deployed ${fname} (${total} bytes verified)`);
       }
 
-      appendLog('Rebooting Pico into MCUHive Agent v0.6.0…');
+      appendLog('Rebooting Pico into MCUHive Agent v0.6.0 & streaming live boot logs…');
       rxBuf = '';
       await writeRaw(new Uint8Array([0x02])); // Ctrl-B: exit Raw REPL -> Friendly REPL
       await waitFor(() => rxBuf.includes('>>>'), 800, 'REPL prompt').catch(() => {});
+
+      // Switch the active serial reader straight into Live Serial Monitor mode before reboot
+      // so every boot, Wi-Fi, and WebSocket log line appears with zero extra USB prompts.
+      setMonitorText('--- Pico rebooting (Live USB Serial Monitor @ 115200 baud) ---\n');
+      setMonitorOpen(true);
+      setMonitorConnected(true);
+      streamState.mode = 'monitor';
+      monitorPortRef.current = port;
+      monitorReaderRef.current = reader;
+      monitorWriterRef.current = writer;
+      monitorLoopRef.current = readLoopDone;
+      handedOffToMonitor = true;
+
       await writeRaw(new Uint8Array([0x04])); // Ctrl-D: soft reset -> boots main.py
-      await sleep(150);
+      await sleep(100);
 
       appendLog(
-        `Done! '${prepared.device.name}' is rebooting to connect to site '${prepared.site_name}' and will restore all ${prepared.restored_components} hardware module(s) automatically.`,
+        `Done! '${prepared.device.name}' is rebooting — watch the Live Serial Monitor below to verify Wi-Fi and hub connection.`,
       );
       setDeployedOk(true);
       onDeviceFlashed?.(prepared.device.id);
@@ -565,38 +793,136 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         appendLog(`ERROR: ${msg}`);
       }
     } finally {
-      if (reader) {
-        try {
-          await reader.cancel();
-        } catch {
-          // ignore
+      if (!handedOffToMonitor) {
+        if (reader) {
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore
+          }
+          if (readLoopDone) {
+            await readLoopDone.catch(() => {});
+          }
+          try {
+            reader.releaseLock();
+          } catch {
+            // ignore
+          }
         }
-        if (readLoopDone) {
-          await readLoopDone.catch(() => {});
+        if (writer) {
+          try {
+            writer.releaseLock();
+          } catch {
+            // ignore
+          }
         }
-        try {
-          reader.releaseLock();
-        } catch {
-          // ignore
-        }
-      }
-      if (writer) {
-        try {
-          writer.releaseLock();
-        } catch {
-          // ignore
-        }
-      }
-      if (port) {
-        try {
-          await port.close();
-        } catch {
-          // ignore
+        if (port) {
+          try {
+            await port.close();
+          } catch {
+            // ignore
+          }
         }
       }
       setDeploying(false);
     }
   };
+
+  const renderSerialMonitorCard = () => (
+    <div className="comp-card">
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 8,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Terminal size={14} color="var(--accent)" />
+          <strong style={{ fontSize: 13 }}>Live Pico USB Serial Logs</strong>
+          <span
+            style={{
+              fontSize: 11,
+              fontWeight: 600,
+              padding: '2px 7px',
+              borderRadius: 999,
+              background: monitorConnected ? 'rgba(16, 185, 129, 0.16)' : 'var(--bg-subtle)',
+              color: monitorConnected ? 'var(--emerald)' : 'var(--text-secondary)',
+            }}
+          >
+            {monitorConnected ? '● Connected @ 115200' : 'Disconnected'}
+          </span>
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {monitorConnected ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleMonitorSoftReboot}
+                title="Interrupt and soft-reboot the Pico to watch boot logs from the start"
+              >
+                <RotateCw size={12} /> Soft Reboot
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void stopSerialMonitor()}
+              >
+                <Square size={11} /> Disconnect
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!hasWebSerial || deploying}
+              onClick={handleConnectSerialMonitor}
+            >
+              <Terminal size={12} /> Connect Serial Monitor
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={!monitorText}
+            onClick={() => copyText('serial', monitorText)}
+          >
+            <Copy size={11} /> {copiedKey === 'serial' ? 'Copied!' : 'Copy'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            disabled={!monitorText}
+            onClick={() => setMonitorText('')}
+            title="Clear serial console"
+          >
+            <Trash2 size={12} />
+          </button>
+        </div>
+      </div>
+
+      {monitorError && <div className="callout error" style={{ padding: '7px 10px', fontSize: 12 }}>{monitorError}</div>}
+
+      <div
+        ref={serialLogRef}
+        className="terminal-log"
+        style={{ maxHeight: 220, minHeight: 96 }}
+      >
+        {monitorText ||
+          (monitorConnected
+            ? 'Listening for MicroPython output… Click "Soft Reboot" to watch Wi-Fi & Hub startup from the beginning.'
+            : 'Click "Connect Serial Monitor" and pick your Raspberry Pi Pico USB port to inspect live Wi-Fi, IP, and WebSocket logs.')}
+      </div>
+
+      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+        Troubleshooting tips: Pico W / Pico 2 W only supports <strong>2.4 GHz</strong> Wi-Fi (SSIDs are{' '}
+        <strong>case-sensitive</strong>) and HTTPS hubs require <code className="mono">wss://…/ws/device</code>.
+      </div>
+    </div>
+  );
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -608,9 +934,28 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
               ? `Replace / Re-Flash: ${replaceDevice.name}`
               : 'Adopt & Provision Raspberry Pi Pico'}
           </h2>
-          <button className="btn btn-icon btn-ghost" onClick={onClose}>
-            <X size={16} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {hasWebSerial && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  if (monitorOpen) {
+                    setMonitorOpen(false);
+                  } else {
+                    setMonitorOpen(true);
+                  }
+                }}
+                title="View live USB serial logs from a connected Pico"
+              >
+                <Terminal size={13} />
+                {monitorConnected ? 'Serial Logs ●' : 'Serial Logs'}
+              </button>
+            )}
+            <button className="btn btn-icon btn-ghost" onClick={onClose}>
+              <X size={16} />
+            </button>
+          </div>
         </div>
 
         {!prepared ? (
@@ -690,6 +1035,8 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
               )}
 
               {error && <div className="callout error">{error}</div>}
+
+              {monitorOpen && renderSerialMonitorCard()}
 
               <div className="form-grid">
                 <div className="field">
@@ -919,6 +1266,17 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                         ? 'Deployed! Flash Again'
                         : 'Connect Pico via WebSerial & Deploy'}
                   </button>
+                  {hasWebSerial && !monitorConnected && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={handleConnectSerialMonitor}
+                      disabled={deploying}
+                    >
+                      <Terminal size={14} />
+                      Read Pico Serial Logs
+                    </button>
+                  )}
                   {!hasWebSerial && (
                     <span style={{ fontSize: 11.5, color: 'var(--amber-text)' }}>
                       WebSerial requires Chrome or Edge — use manual downloads below.
@@ -934,15 +1292,17 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                         color: 'var(--emerald)',
                       }}
                     >
-                      <CheckCircle2 size={15} /> Flashed & rebooting!
+                      <CheckCircle2 size={15} /> Flashed & streaming logs!
                     </span>
                   )}
                 </div>
 
                 {deployLogs.length > 0 && (
-                  <div className="terminal-log">{deployLogs.join('\n')}</div>
+                  <div ref={deployLogRef} className="terminal-log">{deployLogs.join('\n')}</div>
                 )}
               </div>
+
+              {(monitorOpen || deployedOk || monitorText) && renderSerialMonitorCard()}
 
               {/* Manual fallback downloads */}
               <div className="comp-card">
