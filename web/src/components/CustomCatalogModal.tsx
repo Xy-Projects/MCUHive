@@ -335,6 +335,8 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
                     <option value="i2c_sda">i2c_sda</option>
                     <option value="i2c_scl">i2c_scl</option>
                     <option value="onewire">onewire</option>
+                    <option value="ultrasonic_1pin">ultrasonic_1pin</option>
+                    <option value="ultrasonic_echo">ultrasonic_echo</option>
                   </select>
                   <button
                     type="button"

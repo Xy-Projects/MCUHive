@@ -12,6 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import { PinWiringGuide } from './PinWiringGuide';
 import type { CatalogFacet, CatalogHardware, Device } from '../types';
 
 interface CatalogViewProps {
@@ -125,8 +126,9 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           </h2>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
             Sensors, controllers, relays, motor drivers, displays, and{' '}
-            <strong>{inlineCount.toLocaleString()} basic/inline passives</strong> (resistors, capacitors,
-            diodes, MOSFETs, level shifters) indexed from Curated, Adafruit, KiCad, SparkFun, Fritzing &amp; ESPHome.
+            <strong>{inlineCount.toLocaleString()} basic/inline passives</strong> with Pin-by-Pin Pico wiring
+            guides indexed from Curated, KiCad, Adafruit, Pimoroni, The Pi Hut, Fritzing, M5Stack, SparkFun,
+            ESPHome, DFRobot, RadioShack &amp; Seeed Studio.
           </p>
         </div>
 
@@ -144,7 +146,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             <input
               className="input"
               style={{ width: 310, paddingLeft: 30 }}
-              placeholder="Search SCT-013, HW-803, BME680, 4.7kΩ, 100nF, MOSFET, 0x76…"
+              placeholder="Search L3G4200D, 02A14, SCT-013, HW-803, BME680, 4.7kΩ, 0x68…"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
             />
@@ -406,6 +408,10 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   </div>
                 )}
               </div>
+
+              {item.pin_guide && item.pin_guide.length > 0 && (
+                <PinWiringGuide guide={item.pin_guide} defaultOpen={false} compact={true} />
+              )}
 
               {inlineDefaults.length > 0 && (
                 <div className="companion-box">

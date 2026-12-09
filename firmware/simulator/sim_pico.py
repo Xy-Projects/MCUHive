@@ -258,6 +258,11 @@ class VirtualPico:
                     entry["secondary_value"] = round(12.04 + random.uniform(-0.04, 0.04), 2)
                     for p in pins:
                         pin_states[str(p["gpio"])] = {"mode": p["mode"], "value": ma}
+                elif any(p["mode"] in ("ultrasonic_1pin", "ultrasonic_echo") for p in pins):
+                    dist_cm = round(48.0 + math.sin(self.tick * 0.1) * 14.0 + random.uniform(-0.6, 0.6), 1)
+                    entry["raw_value"] = dist_cm
+                    for p in pins:
+                        pin_states[str(p["gpio"])] = {"mode": p["mode"], "value": dist_cm}
                 elif any(p["mode"] == "adc_ac_rms" for p in pins):
                     v_rms = round(0.18 + math.sin(self.tick * 0.12) * 0.06 + random.uniform(-0.004, 0.004), 4)
                     entry["raw_value"] = v_rms
@@ -294,7 +299,7 @@ class VirtualPico:
                     "device_id": self.device_id,
                     "token": self.token,
                     "board_type": self.board_type,
-                    "firmware_version": "0.6.1-sim",
+                    "firmware_version": "0.6.2-sim",
                     "ip_address": self.ip,
                     "rssi": -54,
                     "uptime_s": int(time.time() - boot_ts),

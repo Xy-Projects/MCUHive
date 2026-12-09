@@ -238,6 +238,14 @@ export interface CompanionHardware {
   vendor?: string | null;
 }
 
+export interface ModulePinGuide {
+  pin: string;
+  target: string;
+  category: 'gpio' | 'power' | 'ground' | 'tie' | 'external' | 'optional' | 'nc' | string;
+  pin_role?: string | null;
+  notes: string;
+}
+
 export interface CatalogFacet {
   name: string;
   count: number;
@@ -264,6 +272,7 @@ export interface CatalogHardware {
   electrical_value?: string | null;
   is_inline_part?: boolean;
   pin_requirements: PinRequirement[];
+  pin_guide?: ModulePinGuide[];
   companion_hardware: CompanionHardware[];
   default_inline_components?: InlineComponent[];
   default_config: ComponentConfig;

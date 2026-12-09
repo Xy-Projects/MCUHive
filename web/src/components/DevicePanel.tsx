@@ -39,6 +39,7 @@ import type {
   TelemetryPoint,
 } from '../types';
 import { PicoPinout } from './PicoPinout';
+import { PinWiringGuide } from './PinWiringGuide';
 import { TrendChart } from './TrendChart';
 
 interface DevicePanelProps {
@@ -702,6 +703,17 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                               );
                             })}
                           </div>
+                          {catItem?.pin_guide && catItem.pin_guide.length > 0 && (
+                            <div style={{ marginTop: 4 }}>
+                              <PinWiringGuide
+                                guide={catItem.pin_guide}
+                                activePins={comp.pins}
+                                defaultOpen={false}
+                                compact={true}
+                                title="Module Pinout, Straps & External Connections"
+                              />
+                            </div>
+                          )}
                           {inlineParts.length > 0 && (
                             <div className="companion-box" style={{ marginTop: 4 }}>
                               <div className="companion-header">

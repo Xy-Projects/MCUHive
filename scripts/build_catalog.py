@@ -29,8 +29,21 @@ import subprocess
 import sys
 import urllib.request
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from pin_intelligence import (
+    KNOWN_I2C_ADDRESSES,
+    analyze_raw_pinout,
+    format_wiring_summary,
+    make_guide_row,
+    synthesize_pin_guide_from_item,
+)
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = ROOT_DIR / "scripts" / ".cache"
@@ -533,6 +546,9 @@ def load_i2c_address_map() -> tuple[dict[str, list[str]], dict[str, list[str]]]:
                             for a in addrs:
                                 addr_map.setdefault(key, set()).add("0x" + a[2:].upper())
 
+    for chip_key, addrs in KNOWN_I2C_ADDRESSES.items():
+        addr_map.setdefault(chip_key, set()).update(addrs)
+
     return (
         {k: sorted(v)[:6] for k, v in addr_map.items()},
         {k: sorted(v)[:6] for k, v in pid_map.items()},
@@ -542,12 +558,12 @@ def load_i2c_address_map() -> tuple[dict[str, list[str]], dict[str, list[str]]]:
 def lookup_i2c_addrs(name: str, part_number: str, addr_map: dict[str, list[str]]) -> list[str]:
     text = f"{part_number} {name}".upper()
     found: set[str] = set()
-    for tok in re.findall(r"\b[A-Z]{2,6}[-_]?[0-9]{2,5}[A-Z0-9]*\b", text):
+    for tok in re.findall(r"\b[A-Z][A-Z0-9]{0,5}[-_]?[0-9]{2,5}[A-Z0-9]*\b", text):
         norm = re.sub(r"[^A-Z0-9]", "", tok)
         if norm in addr_map:
             found.update(addr_map[norm])
         # Try stripping trailing package letters (e.g., SHT31DIS -> SHT31)
-        m = re.match(r"^([A-Z]{2,5}[0-9]{2,5})", norm)
+        m = re.match(r"^([A-Z][A-Z0-9]{0,4}[0-9]{2,5})", norm)
         if m and m.group(1) in addr_map:
             found.update(addr_map[m.group(1)])
     return sorted(found)[:6]
@@ -1211,22 +1227,22 @@ def build_kicad_catalog(addr_map: dict[str, list[str]], max_per_passive_lib: int
                 continue
 
             i2c_addrs = lookup_i2c_addrs(desc, sname, addr_map)
-            kind, pin_reqs, default_cfg, hint, default_inline = infer_pins_from_kicad(
+            analyzed = analyze_raw_pinout(
                 sname, desc, pins, mcuhive_cat, default_kind, is_inline, i2c_addrs
             )
+            kind = analyzed["kind"]
+            pin_reqs = analyzed["pin_requirements"]
+            default_cfg = analyzed["default_config"]
+            hint = analyzed["driver_hint"]
+            default_inline = analyzed["default_inline"]
+            pin_guide = analyzed["pin_guide"]
+            wiring = analyzed["wiring_notes"]
             mfr = guess_manufacturer_from_datasheet(ds or "", desc)
             # Clean title: "BMP280 — Absolute Barometric Pressure Sensor"
             short_desc = desc.split(",")[0].strip()
             display_name = f"{sname} — {short_desc}" if short_desc and short_desc.lower() != sname.lower() else sname
             if len(display_name) > 96:
                 display_name = display_name[:93].rstrip() + "…"
-
-            pin_list_str = ", ".join(pins[:12]) + ("…" if len(pins) > 12 else "")
-            wiring = f"IC pins: {pin_list_str}." if pin_list_str else "Consult manufacturer datasheet for pinout."
-            if pin_reqs:
-                wiring += " Pico mapping: " + ", ".join(f"{pr['label']} → GP{pr['recommended_gpio']}" for pr in pin_reqs) + "."
-            if i2c_addrs:
-                wiring += f" I2C addr: {', '.join(i2c_addrs)}."
 
             # Extract compact electrical value for inline/passive ICs
             elec_val = None
@@ -1242,7 +1258,7 @@ def build_kicad_catalog(addr_map: dict[str, list[str]], max_per_passive_lib: int
                 "category": mcuhive_cat,
                 "kind": kind,
                 "description": desc,
-                "supply_voltage": "See datasheet (typically 3.3V / 5V)" if not is_inline else (elec_val or "See datasheet"),
+                "supply_voltage": analyzed["supply_voltage"] if not is_inline else (elec_val or "See datasheet"),
                 "wiring_notes": wiring,
                 "formula_description": f"Interface: {hint}" + (f" · I2C {', '.join(i2c_addrs)}" if i2c_addrs else ""),
                 "driver_hint": hint,
@@ -1255,6 +1271,7 @@ def build_kicad_catalog(addr_map: dict[str, list[str]], max_per_passive_lib: int
                 "electrical_value": elec_val,
                 "is_inline_part": is_inline,
                 "pin_requirements": pin_reqs,
+                "pin_guide": pin_guide,
                 "companion_hardware": [],
                 "default_inline_components": default_inline,
                 "default_config": default_cfg,
@@ -1329,19 +1346,21 @@ def build_sparkfun_catalog(addr_map: dict[str, list[str]], existing_pns: set[str
             elif "motor" in dl or "servo" in dl or "stepper" in dl or "solenoid" in dl:
                 cat = "Motors, Servos & Actuators"
 
-            kind, pin_reqs, default_cfg, hint, default_inline = infer_pins_from_kicad(
-                clean_pn, desc, s["pins"], cat, default_kind, is_inline, i2c_addrs
+            analyzed = analyze_raw_pinout(
+                clean_pn, desc, s["pins"], cat, default_kind, is_inline, i2c_addrs, "3.3V Logic (Qwiic / SparkFun)"
             )
+            kind = analyzed["kind"]
+            pin_reqs = analyzed["pin_requirements"]
+            default_cfg = analyzed["default_config"]
+            hint = analyzed["driver_hint"]
+            default_inline = analyzed["default_inline"]
+            pin_guide = analyzed["pin_guide"]
+            wiring = analyzed["wiring_notes"]
             ds = s["datasheet"] if s["datasheet"].startswith("http") else None
             short_desc = desc.split(".")[0].split("\n")[0].strip()
             display_name = f"SparkFun {clean_pn} — {short_desc}" if short_desc and clean_pn.lower() not in short_desc.lower() else f"SparkFun {clean_pn}"
             if len(display_name) > 96:
                 display_name = display_name[:93].rstrip() + "…"
-
-            pin_list = ", ".join(s["pins"][:10])
-            wiring = f"Pins: {pin_list}." if pin_list else "See SparkFun schematic/datasheet."
-            if pin_reqs:
-                wiring += " Pico mapping: " + ", ".join(f"{pr['label']} → GP{pr['recommended_gpio']}" for pr in pin_reqs) + "."
 
             results.append({
                 "id": f"sf_{slugify(rel_path.split('/')[-1].replace('.kicad_sym', ''))}_{slugify(sname)}",
@@ -1351,7 +1370,7 @@ def build_sparkfun_catalog(addr_map: dict[str, list[str]], existing_pns: set[str
                 "category": cat,
                 "kind": kind,
                 "description": desc[:400],
-                "supply_voltage": "3.3V Logic (Qwiic / SparkFun)",
+                "supply_voltage": analyzed["supply_voltage"],
                 "wiring_notes": wiring,
                 "formula_description": f"Interface: {hint}" + (f" · I2C {', '.join(i2c_addrs)}" if i2c_addrs else ""),
                 "driver_hint": hint,
@@ -1364,6 +1383,7 @@ def build_sparkfun_catalog(addr_map: dict[str, list[str]], existing_pns: set[str
                 "electrical_value": None,
                 "is_inline_part": is_inline,
                 "pin_requirements": pin_reqs,
+                "pin_guide": pin_guide,
                 "companion_hardware": [],
                 "default_inline_components": default_inline,
                 "default_config": default_cfg,
@@ -1408,6 +1428,13 @@ def recipe_5v_to_3v3_divider(pin_role: str = "signal") -> list[dict[str, Any]]:
     return [
         make_inline("inl_div_top", "2.2 kΩ 1/4W 1% Metal Film Resistor", "resistor", "2.2 kΩ", "voltage_divider", "Upper voltage-divider resistor wired inline from 5V sensor output to Pico GPIO (paired with 3.3 kΩ to GND → 5.0V × 3.3/5.5 = 3.00V safe!).", catalog_id="passive_res_2_2k", pin_role=pin_role, purchase_url="https://www.adafruit.com/product/4293", vendor="Adafruit"),
         make_inline("inl_div_bot", "3.3 kΩ 1/4W 1% Metal Film Resistor", "resistor", "3.3 kΩ", "voltage_divider", "Lower voltage-divider resistor from Pico GPIO to GND (scales 5V output cleanly to 3.0V max).", catalog_id="passive_res_3_3k", pin_role=pin_role, purchase_url="https://www.adafruit.com/product/4293", vendor="Adafruit"),
+    ]
+
+
+def recipe_5v_bidir_shifter(pin_role: str = "sig") -> list[dict[str, Any]]:
+    return [
+        make_inline("inl_bidir_lvl", "4-Channel I2C-Safe Bidirectional Logic Level Converter (BSS138)", "level_shifter", "3.3V ↔ 5V", "level_shift", "Translates the bidirectional 5V single-wire SIG pin safely to 3.3V Pico GPIO (LV→3V3, HV→5V, A1↔Pico GPIO, B1↔Sensor SIG).", catalog_id="passive_basic_bss138_4ch", pin_role=pin_role, purchase_url="https://www.adafruit.com/product/757", vendor="Adafruit"),
+        make_inline("inl_bidir_cap", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", "Across sensor 5V & GND to stabilize 40 kHz ultrasonic burst current.", catalog_id="passive_cap_100nf", pin_role="power", purchase_url="https://www.adafruit.com/product/753", vendor="Adafruit"),
     ]
 
 
@@ -1589,13 +1616,65 @@ def build_commodity_modules_catalog() -> list[dict[str, Any]]:
         "5V DC (VBUS Pin 40) — 5V Echo requires divider!",
         "Wire VCC → 5V (Pin 40), GND → Pin 38, TRIG → GP14 directly, and route ECHO through a 2.2 kΩ + 3.3 kΩ voltage divider (5V → 3.0V) into GP15.",
         "Distance (cm) = echo_pulse_us / 58.0",
-        "ultrasonic",
+        "ultrasonic_2pin",
         [
             make_pin_req("trig", "Trigger Pulse", "digital_out", 14, ALL_GPIOS),
-            make_pin_req("echo", "Echo Return (via 5V→3V Divider!)", "digital_in", 15, ALL_GPIOS),
+            make_pin_req("echo", "Echo Return (via 5V→3V Divider!)", "ultrasonic_echo", 15, ALL_GPIOS),
         ],
         make_config("cm", min_value=2.0, max_value=400.0),
         recipe_5v_to_3v3_divider("echo"),
+    )
+
+    add_mod(
+        "radioshack_2760342_ultrasonic",
+        "RadioShack Ultrasonic Range Sensor (Cat. No. 276-0342 / Date Code 02A14)",
+        "RadioShack / Seeed Studio OEM",
+        "276-0342 / 02A14",
+        "Distance & Proximity",
+        "analog_sensor",
+        "3-pin single-wire 40 kHz ultrasonic distance sensor (2 cm – 400 cm / 1 – 157 in) sold by RadioShack (SKU 276-0342, often stamped with manufacturing date codes like 02A14 = Feb 2014). OEM-built by Seeed Studio with Parallax PING))) single-pin SIG protocol. Runs on 5V and uses a bidirectional 5V SIG pin — route SIG through a BSS138 bidirectional level shifter into Pico GPIO!",
+        "5V DC (VBUS Pin 40) — Bidirectional 5V SIG requires level shifter!",
+        "Power: 5V → Pico VBUS (Pin 40), GND → Pico GND (Pin 38). Route bidirectional SIG through a BSS138 3.3V↔5V level shifter (LV→3V3, HV→5V, A1↔Pico GP14, B1↔Sensor SIG) in ultrasonic_1pin mode.",
+        "Distance (cm) = echo_pulse_us / 58.0 (or inches = echo_pulse_us / 148.0)",
+        "ultrasonic_1pin",
+        [make_pin_req("sig", "Bidirectional SIG (via BSS138 Shifter!)", "ultrasonic_1pin", 14, ALL_GPIOS)],
+        make_config("cm", min_value=2.0, max_value=400.0),
+        recipe_5v_bidir_shifter("sig"),
+        datasheet_url="https://github.com/RadioShackCorp/2760342-Range-Sensor/blob/master/2760342_PM_EN.pdf",
+    )
+
+    add_mod(
+        "parallax_ping_28015",
+        "Parallax PING))) 3-Pin Ultrasonic Distance Sensor (28015)",
+        "Parallax",
+        "28015",
+        "Distance & Proximity",
+        "analog_sensor",
+        "Classic 3-pin single-wire ultrasonic distance sensor (2 cm – 3 m). Uses a single bidirectional 5V SIG pin (5 µs trigger pulse followed by echo pulse). Route SIG through a BSS138 3.3V↔5V bidirectional level shifter for Raspberry Pi Pico.",
+        "5V DC (VBUS Pin 40) — Bidirectional 5V SIG",
+        "Power: 5V → Pico VBUS (Pin 40), GND → Pico GND (Pin 38). Route SIG through a BSS138 bidirectional level shifter to Pico GP14 in ultrasonic_1pin mode.",
+        "Distance (cm) = echo_pulse_us / 58.0",
+        "ultrasonic_1pin",
+        [make_pin_req("sig", "Bidirectional SIG (via BSS138 Shifter!)", "ultrasonic_1pin", 14, ALL_GPIOS)],
+        make_config("cm", min_value=2.0, max_value=300.0),
+        recipe_5v_bidir_shifter("sig"),
+    )
+
+    add_mod(
+        "seeed_grove_ultrasonic",
+        "Seeed Studio Grove Ultrasonic Ranger v2.0 (101020010)",
+        "Seeed Studio",
+        "101020010",
+        "Distance & Proximity",
+        "analog_sensor",
+        "3.3V / 5V compatible single-wire Grove ultrasonic distance sensor (3 cm – 350 cm). v2.0 works directly at 3.3V on Pico; older v1.0 (5V only) requires a BSS138 bidirectional level shifter on SIG.",
+        "3.3V–5V DC (v2.0 safe at 3.3V; v1.0 needs 5V + shifter)",
+        "Power: VCC → Pico 3V3 (Pin 36 for v2.0), GND → Pico GND (Pin 38), SIG → Pico GP14 (ultrasonic_1pin mode); NC pin left unconnected.",
+        "Distance (cm) = echo_pulse_us / 58.0",
+        "ultrasonic_1pin",
+        [make_pin_req("sig", "Single-Wire SIG", "ultrasonic_1pin", 14, ALL_GPIOS)],
+        make_config("cm", min_value=3.0, max_value=350.0),
+        [make_inline("inl_grv_cap", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", "Optional local decoupling across VCC & GND.", catalog_id="passive_cap_100nf", pin_role="power")],
     )
 
     for rating, mv_per_a in ((5, 185.0), (20, 100.0), (30, 66.0)):
@@ -1730,39 +1809,73 @@ def strip_html(raw: str) -> str:
     return re.sub(r"\s+", " ", txt).strip()
 
 
-def build_fritzing_catalog(addr_map: dict[str, list[str]], existing_norms: set[str]) -> list[dict[str, Any]]:
-    repo_dir = CACHE_DIR / "fritzing-parts"
-    if not (repo_dir / ".git").exists():
-        print("  [git] sparse-cloning fritzing/fritzing-parts (core/)...")
-        run_git([
-            "clone", "--depth", "1", "--filter=blob:none", "--sparse",
-            "https://github.com/fritzing/fritzing-parts.git",
-            str(repo_dir),
-        ])
-        run_git(["sparse-checkout", "set", "core"], cwd=repo_dir)
+FRITZING_JUNK_TITLES = {
+    "package:", "package", "schematic", "part", "module", "board", "breakout",
+    "sensor", "component", "untitled", "mystery part", "sparkfun", "seeed", "dfrobot",
+}
 
-    core_dir = repo_dir / "core"
-    if not core_dir.exists():
-        return []
 
-    results: list[dict[str, Any]] = []
-    seen_titles: set[str] = set()
-
-    for fzp in sorted(core_dir.glob("*.fzp")):
+def _iter_fzp_xml_from_path(base_dir: Path) -> list[tuple[str, str]]:
+    """Yield (stem, xml_text) from standalone .fzp files and .fzpz / .fzbz ZIP archives."""
+    found: list[tuple[str, str]] = []
+    for fzp in sorted(base_dir.rglob("*.fzp")):
         try:
-            root = ET.fromstring(fzp.read_text(encoding="utf-8", errors="ignore"))
+            found.append((fzp.stem, fzp.read_text(encoding="utf-8", errors="ignore")))
+        except Exception:
+            continue
+    for archive in sorted(list(base_dir.rglob("*.fzpz")) + list(base_dir.rglob("*.fzbz"))):
+        try:
+            with zipfile.ZipFile(archive, "r") as zf:
+                for member in zf.namelist():
+                    if member.lower().endswith(".fzp"):
+                        xml_txt = zf.read(member).decode("utf-8", errors="ignore")
+                        stem = Path(member).stem if member.lower().endswith(".fzp") else archive.stem
+                        if stem.startswith("part."):
+                            stem = stem[5:]
+                        if len(stem) < 4 or re.fullmatch(r"[0-9a-f_]{20,}", stem):
+                            stem = archive.stem
+                        found.append((stem, xml_txt))
+        except Exception:
+            continue
+    return found
+
+
+def _parse_fzp_collection(
+    fzp_entries: list[tuple[str, str]],
+    source_name: str,
+    id_prefix: str,
+    default_mfr: str,
+    addr_map: dict[str, list[str]],
+    existing_norms: set[str],
+    seen_titles: set[str],
+) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    for stem, xml_txt in fzp_entries:
+        try:
+            root = ET.fromstring(xml_txt)
         except Exception:
             continue
 
-        title = (root.findtext("title") or "").strip()
-        if not title or len(title) < 4:
-            continue
+        raw_title = (root.findtext("title") or "").strip()
         desc = strip_html(root.findtext("description") or "")
         tags = [(t.text or "").strip() for t in root.findall("./tags/tag") if t.text]
         props = {
             (p.attrib.get("name") or "").lower(): (p.text or "").strip()
             for p in root.findall("./properties/property")
         }
+
+        # Recover clean title when .fzp uses junk headers like "Package:" or empty title
+        title = raw_title
+        if not title or len(title) < 4 or title.lower().strip() in FRITZING_JUNK_TITLES or title.endswith(":"):
+            cand = (props.get("family") or "").strip()
+            if not cand or cand.lower() in FRITZING_JUNK_TITLES or len(cand) < 4:
+                first_clause = desc.split(".")[0].split("Features:")[0].strip() if desc else ""
+                cand = first_clause[:72] if len(first_clause) >= 5 else re.sub(r"[_-]+", " ", stem).strip()
+            title = cand
+        title = re.sub(r"\s+", " ", title).strip()
+        if not title or len(title) < 4 or title.lower() in FRITZING_JUNK_TITLES:
+            continue
+
         url = (root.findtext("url") or "").strip()
         if not url.startswith("http"):
             url = None
@@ -1773,7 +1886,11 @@ def build_fritzing_catalog(addr_map: dict[str, list[str]], existing_norms: set[s
         if not any(hk in blob for hk in FRITZING_KEEP_HINTS):
             continue
 
-        pn = props.get("part number") or props.get("mpn") or title.split()[0]
+        # Extract a clean part number (avoid generic words like "Tri-Axis" or "Package:")
+        pn = props.get("part number") or props.get("mpn") or props.get("sku") or ""
+        if not pn or pn.lower() in FRITZING_JUNK_TITLES:
+            m_chip = re.search(r"\b([A-Z]{2,6}[-_]?\d{2,5}[A-Z0-9-]*)\b", f"{title} {desc[:120]}")
+            pn = m_chip.group(1) if m_chip else title.split()[0]
         norm_title = re.sub(r"[^a-z0-9]", "", title.lower())
         norm_pn = re.sub(r"[^A-Z0-9]", "", pn.upper())
         if norm_title in seen_titles or (len(norm_pn) >= 5 and norm_pn in existing_norms):
@@ -1788,35 +1905,68 @@ def build_fritzing_catalog(addr_map: dict[str, list[str]], existing_norms: set[s
             if (c.attrib.get("name") or "").strip()
         ]
         i2c_addrs = lookup_i2c_addrs(f"{title} {desc}", pn, addr_map)
-        cat_label, kind, pin_reqs, default_cfg, is_inline, sec_unit, hint = classify_adafruit_product(
+        cat_label, base_kind, base_pins, base_cfg, is_inline, sec_unit, base_hint = classify_adafruit_product(
             f"{title} {' '.join(tags)}", tags, i2c_addrs
         )
 
-        # Smart auto-attached inline passives for 5V / relay / bare LED Fritzing modules
-        default_inline: list[dict[str, Any]] = []
-        if cat_label == "Switching & Relays" and ("5v" in blob or "coil" in blob):
-            default_inline = recipe_5v_relay_module(pin_reqs[0]["role"] if pin_reqs else "signal")
-        elif "hc-sr04" in blob or ("5v" in blob and ("echo" in blob or "analog" in blob) and "3.3v" not in blob):
-            default_inline = recipe_5v_to_3v3_divider(pin_reqs[-1]["role"] if pin_reqs else "signal")
-        elif "ct" in tags or "current transformer" in blob or "sct-013" in blob:
+        # Pin-first intelligence! If Fritzing provides real module pins, ALWAYS analyze them!
+        supply_prop = props.get("voltage") or ""
+        if pin_names:
+            analyzed = analyze_raw_pinout(
+                title,
+                f"{desc} {' '.join(tags)}",
+                pin_names,
+                cat_label,
+                base_kind,
+                is_inline,
+                i2c_addrs,
+                supply_prop,
+            )
+            kind = analyzed["kind"]
+            pin_reqs = analyzed["pin_requirements"]
+            default_cfg = analyzed["default_config"]
+            hint = analyzed["driver_hint"]
+            default_inline = analyzed["default_inline"]
+            pin_guide = analyzed["pin_guide"]
+            wiring = analyzed["wiring_notes"]
+            supply_v = analyzed["supply_voltage"]
+        else:
+            kind = base_kind
+            pin_reqs = base_pins
+            default_cfg = base_cfg
+            hint = base_hint
+            default_inline = []
+            pin_guide = []
+            supply_v = supply_prop or ("5V / 3.3V" if "5v" in blob else "3.3V Logic")
+            wiring = "Pico mapping: " + ", ".join(f"{pr['label']} → GP{pr['recommended_gpio']}" for pr in pin_reqs) + "." if pin_reqs else "Consult module pinout."
+
+        if "ct" in tags or "current transformer" in blob or "sct-013" in blob:
             default_inline = recipe_ac_ct_current("adc")
 
-        mfr = props.get("manufacturer") or ("SparkFun" if "sparkfun" in blob else ("Seeed Studio" if "grove" in blob or "seeed" in blob else ("Pololu" if "pololu" in blob else ("Adafruit" if "adafruit" in blob else "Community / Generic"))))
+        mfr = props.get("manufacturer") or (
+            "SparkFun" if "sparkfun" in blob else (
+                "Seeed Studio" if "grove" in blob or "seeed" in blob else (
+                    "DFRobot" if "dfrobot" in blob else (
+                        "Waveshare" if "waveshare" in blob else (
+                            "Pololu" if "pololu" in blob else (
+                                "Adafruit" if "adafruit" in blob else default_mfr
+                            )
+                        )
+                    )
+                )
+            )
+        )
         short_desc = desc[:340] if desc else f"{title} ({', '.join(tags[:5])})."
-        pin_str = ", ".join(pin_names[:10]) + ("…" if len(pin_names) > 10 else "")
-        wiring = f"Module pins: {pin_str}." if pin_str else "Consult module pinout."
-        if pin_reqs:
-            wiring += " Pico mapping: " + ", ".join(f"{pr['label']} → GP{pr['recommended_gpio']}" for pr in pin_reqs) + "."
 
         results.append({
-            "id": f"fz_{slugify(fzp.stem)}",
+            "id": f"{id_prefix}_{slugify(stem)}",
             "name": title[:96],
             "manufacturer": mfr,
             "part_number": pn[:48],
             "category": cat_label,
             "kind": kind,
             "description": short_desc,
-            "supply_voltage": props.get("voltage") or ("5V / 3.3V" if "5v" in blob else "3.3V Logic"),
+            "supply_voltage": supply_v,
             "wiring_notes": wiring,
             "formula_description": f"Interface: {hint}" + (f" · I2C {', '.join(i2c_addrs)}" if i2c_addrs else ""),
             "driver_hint": hint,
@@ -1825,18 +1975,67 @@ def build_fritzing_catalog(addr_map: dict[str, list[str]], existing_norms: set[s
             "datasheet_url": None,
             "image_url": None,
             "i2c_addresses": i2c_addrs,
-            "source": "Fritzing",
+            "source": source_name,
             "electrical_value": props.get("resistance") or props.get("capacitance") or None,
             "is_inline_part": is_inline,
             "pin_requirements": pin_reqs,
+            "pin_guide": pin_guide,
             "companion_hardware": [],
             "default_inline_components": default_inline,
             "default_config": default_cfg,
             "secondary_unit": sec_unit,
             "custom": False,
         })
-
     return results
+
+
+def build_fritzing_catalog(addr_map: dict[str, list[str]], existing_norms: set[str]) -> list[dict[str, Any]]:
+    """Harvest Fritzing core parts + official vendor Fritzing libraries (Seeed, DFRobot, SparkFun, Waveshare, Johnny-Five)."""
+    seen_titles: set[str] = set()
+    all_results: list[dict[str, Any]] = []
+
+    # 1. Core Fritzing parts (sparse checkout core/)
+    core_repo = CACHE_DIR / "fritzing-parts"
+    if not (core_repo / ".git").exists():
+        print("  [git] sparse-cloning fritzing/fritzing-parts (core/)...")
+        run_git([
+            "clone", "--depth", "1", "--filter=blob:none", "--sparse",
+            "https://github.com/fritzing/fritzing-parts.git",
+            str(core_repo),
+        ])
+        run_git(["sparse-checkout", "set", "core"], cwd=core_repo)
+    if (core_repo / "core").exists():
+        all_results.extend(_parse_fzp_collection(
+            _iter_fzp_xml_from_path(core_repo / "core"),
+            "Fritzing", "fz", "Community / Generic", addr_map, existing_norms, seen_titles,
+        ))
+
+    # 2. Official Vendor Fritzing Repositories (.fzp / .fzpz / .fzbz)
+    vendor_repos: list[tuple[str, str, list[str] | None, str, str, str]] = [
+        ("seeed-fritzing", "https://github.com/Seeed-Studio/fritzing_parts.git", None, "Seeed Studio", "fz_seeed", "Seeed Studio"),
+        ("dfrobot-fritzing", "https://github.com/DFRobot/Fritzing-library.git", None, "DFRobot", "fz_dfr", "DFRobot"),
+        ("waveshare-fritzing", "https://github.com/waveshareteam/Fritzing-Parts.git", ["parts"], "Waveshare", "fz_ws", "Waveshare"),
+        ("johnny5-fritzing", "https://github.com/rwaldron/fritzing-components.git", ["components"], "Fritzing", "fz_j5", "Community / Generic"),
+        ("sparkfun-fritzing", "https://github.com/sparkfun/Fritzing_Parts.git", ["products", "parts"], "SparkFun", "fz_sf", "SparkFun Electronics"),
+    ]
+    for folder, git_url, sparse_dirs, source_name, prefix, default_mfr in vendor_repos:
+        rdir = CACHE_DIR / folder
+        try:
+            if not (rdir / ".git").exists():
+                print(f"  [git] cloning {git_url.split('github.com/')[-1]}...")
+                if sparse_dirs:
+                    run_git(["clone", "--depth", "1", "--filter=blob:none", "--sparse", git_url, str(rdir)])
+                    run_git(["sparse-checkout", "set", *sparse_dirs], cwd=rdir)
+                else:
+                    run_git(["clone", "--depth", "1", git_url, str(rdir)])
+            entries = _iter_fzp_xml_from_path(rdir)
+            added = _parse_fzp_collection(entries, source_name, prefix, default_mfr, addr_map, existing_norms, seen_titles)
+            print(f"      -> {source_name} ({folder}): {len(added)} parts from {len(entries)} .fzp definitions")
+            all_results.extend(added)
+        except Exception as exc:
+            print(f"      [warn] skipping {folder}: {exc}")
+
+    return all_results
 
 
 # ============================================================================
@@ -1962,6 +2161,7 @@ def build_esphome_catalog(addr_map: dict[str, list[str]], existing_norms: set[st
                 "electrical_value": None,
                 "is_inline_part": is_inline,
                 "pin_requirements": pin_reqs,
+                "pin_guide": [],
                 "companion_hardware": [],
                 "default_inline_components": default_inline,
                 "default_config": default_cfg,
@@ -1972,45 +2172,323 @@ def build_esphome_catalog(addr_map: dict[str, list[str]], existing_norms: set[st
     return results
 
 
+# ============================================================================
+# 9. LEGACY OFFICIAL GITHUB HARDWARE ORGS (RadioShackCorp)
+# ============================================================================
+def build_radioshack_catalog(addr_map: dict[str, list[str]], existing_norms: set[str]) -> list[dict[str, Any]]:
+    """Harvests legacy official RadioShack sensor/module repositories from github.com/RadioShackCorp."""
+    try:
+        path = fetch_cached("radioshack_repos.json", "https://api.github.com/orgs/RadioShackCorp/repos?per_page=100")
+        repos = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    except Exception as exc:
+        print(f"  [warn] RadioShackCorp fetch skipped: {exc}")
+        return []
+
+    results: list[dict[str, Any]] = []
+    for r in repos:
+        rname = str(r.get("name") or "").strip()
+        rdesc = str(r.get("description") or "").strip()
+        html_url = str(r.get("html_url") or "").strip()
+        # Skip 2760342 (already curated with full 02A14 date code & ultrasonic_1pin details) and software-only repos
+        if "2760342" in rname or "infinitymirror" in rname.lower() or "clock-kit" in rname.lower():
+            continue
+        m_sku = re.search(r"(\d{7})", rname)
+        if not m_sku:
+            continue
+        sku = m_sku.group(1)
+        formatted_sku = f"{sku[:3]}-{sku[3:]}"
+        norm = re.sub(r"[^A-Z0-9]", "", sku)
+        if norm in existing_norms:
+            continue
+        existing_norms.add(norm)
+
+        human_name = re.sub(r"^\d{7}[-_]+", "", rname).replace("-", " ").replace("_", " ").strip()
+        title = f"RadioShack {human_name} (Cat. No. {formatted_sku})"
+        desc = rdesc or f"Legacy RadioShack maker module ({formatted_sku}) with official documentation and example code on GitHub."
+        i2c_addrs = lookup_i2c_addrs(f"{title} {desc}", formatted_sku, addr_map)
+        cat_label, kind, pin_reqs, default_cfg, is_inline, sec_unit, hint = classify_adafruit_product(
+            f"{title} {desc}", ["radioshack"], i2c_addrs
+        )
+        is_5v = any(k in desc.lower() or k in title.lower() for k in ("5v", "lcd", "led strip", "motor", "camera", "pir"))
+        default_inline: list[dict[str, Any]] = []
+        if "pir" in title.lower() or "light" in title.lower():
+            default_inline = [make_inline("inl_rs_cap", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", "VCC/GND bypass capacitor.", catalog_id="passive_cap_100nf", pin_role="power")]
+        elif "led strip" in title.lower() or "tricolor" in title.lower():
+            default_inline = [make_inline("inl_rs_lvl", "74AHCT125 Quad 3.3V-to-5V High-Speed Level Shifter", "level_shifter", "3.3V → 5V", "level_shift", "Boosts 3.3V Pico data signal to 5V for legacy RadioShack LED strips.", catalog_id="passive_basic_74ahct125", pin_role=pin_reqs[0]["role"] if pin_reqs else "din")]
+
+        results.append({
+            "id": f"rs_{sku}",
+            "name": title[:96],
+            "manufacturer": "RadioShack",
+            "part_number": formatted_sku,
+            "category": cat_label,
+            "kind": kind,
+            "description": desc[:340],
+            "supply_voltage": "5V DC (VBUS Pin 40) — check 3.3V logic safety" if is_5v else "3.3V–5V DC",
+            "wiring_notes": "Official RadioShack docs & sketches archived on GitHub. " + (
+                "Pico mapping: " + ", ".join(f"{pr['label']} → GP{pr['recommended_gpio']}" for pr in pin_reqs) + "." if pin_reqs else ""
+            ),
+            "formula_description": f"Interface: {hint}",
+            "driver_hint": hint,
+            "purchase_url": None,
+            "vendor": None,
+            "datasheet_url": html_url or None,
+            "image_url": None,
+            "i2c_addresses": i2c_addrs,
+            "source": "RadioShack",
+            "electrical_value": None,
+            "is_inline_part": is_inline,
+            "pin_requirements": pin_reqs,
+            "pin_guide": [],
+            "companion_hardware": [],
+            "default_inline_components": default_inline,
+            "default_config": default_cfg,
+            "secondary_unit": sec_unit,
+            "custom": False,
+        })
+
+    return results
+
+
+# ============================================================================
+# 10. PUBLIC MAKER STORE JSON FEEDS (Pimoroni, M5Stack, The Pi Hut)
+# ============================================================================
+SHOPIFY_KEEP_KEYWORDS = (
+    "sensor", "breakout", "hat", "bonnet", "phat", "unit", "module", "relay",
+    "mosfet", "motor", "servo", "stepper", "driver", "fan", "temp", "humid",
+    "pressure", "baromet", "co2", "voc", "gas", "air quality", "accel", "gyro",
+    "imu", "magnetometer", "compass", "tof", "time of flight", "ultrasonic",
+    "lidar", "distance", "proximity", "pir", "radar", "light", "lux", "color",
+    "uv ", "spectral", "thermal", "infrared", "current", "voltage", "power monitor",
+    "ina2", "adc", "dac", "expander", "multiplexer", "rtc", "soil", "moisture",
+    "load cell", "hx711", "thermocouple", "oled", "lcd", "e-ink", "eink", "epaper",
+    "tft", "display", "matrix", "neopixel", "ws2812", "led strip", "led ring",
+    "buzzer", "amplifier", "microphone", "i2s", "gps", "gnss", "lora", "rfid",
+    "nfc", "can bus", "rs485", "rotary encoder", "joystick", "keypad", "touch",
+    "resistor", "capacitor", "diode", "transistor", "level shifter", "regulator",
+    "buck", "boost", "grove", "qwiic", "stemma", "gravity", "breakout garden",
+)
+
+SHOPIFY_EXCLUDE_KEYWORDS = ADAFRUIT_EXCLUDE_KEYWORDS + (
+    "raspberry pi 5", "raspberry pi 4", "raspberry pi 3", "raspberry pi zero",
+    "compute module", "starter kit", "essentials kit", "desktop kit", "media centre",
+    "gift voucher", "voucher", "t-shirt", "mug", "bag", "lanyard", "badge", "hat for",
+    "ssd", "nvme", "microsd", "sd card", "camera lens", "tripod", "keyboard", "mouse",
+    "power supply uk", "power supply eu", "power supply us", "official power supply",
+    "cooling case", "aluminium case", "argon", "flirc", "pimoroni pibow", "pibow",
+    "coupe", "frame", "mount", "stand", "desk", "solderless breadboard", "jumper",
+    "hook-up wire", "silicone wire", "dupont", "pin header", "female header",
+    "male header", "soldering iron", "solder tip", "flux", "braid", "helping hand",
+    "magnifying", "storage", "parts box", "bin", "label", "book", "magpi", "hackspace",
+    "clearance", "bundle", "pack of 100 screws", "spacers", "nuts", "bolts",
+)
+
+
+def build_shopify_vendor_catalog(
+    source_name: str,
+    base_url: str,
+    cache_prefix: str,
+    id_prefix: str,
+    addr_map: dict[str, list[str]],
+    existing_norms: set[str],
+    seen_global_titles: set[str],
+    max_pages: int = 8,
+) -> list[dict[str, Any]]:
+    """Politely harvests & caches public Shopify /products.json feeds for Pimoroni, M5Stack, and The Pi Hut."""
+    results: list[dict[str, Any]] = []
+    for page in range(1, max_pages + 1):
+        url = f"{base_url.rstrip('/')}/products.json?limit=250&page={page}"
+        try:
+            cache_path = fetch_cached(f"{cache_prefix}_p{page}.json", url)
+            data = json.loads(cache_path.read_text(encoding="utf-8", errors="ignore"))
+        except Exception as exc:
+            print(f"      [warn] {source_name} page {page} stopped: {exc}")
+            break
+        prods = data.get("products") or []
+        if not prods:
+            break
+
+        for p in prods:
+            title = re.sub(r"\s+", " ", str(p.get("title") or "").strip())
+            if not title or len(title) < 4:
+                continue
+            low = title.lower()
+            if any(bad in low for bad in SHOPIFY_EXCLUDE_KEYWORDS):
+                continue
+
+            ptype = str(p.get("product_type") or "").strip()
+            tags_raw = p.get("tags") or []
+            tags = tags_raw if isinstance(tags_raw, list) else [t.strip() for t in str(tags_raw).split(",")]
+            body_txt = strip_html(str(p.get("body_html") or ""))
+            blob = f"{title} {ptype} {' '.join(tags)} {body_txt[:220]}".lower()
+
+            if not any(hk in blob for hk in SHOPIFY_KEEP_KEYWORDS):
+                continue
+
+            variants = p.get("variants") or []
+            sku = ""
+            if variants and isinstance(variants[0], dict):
+                sku = str(variants[0].get("sku") or "").strip()
+            if not sku:
+                sku = f"{id_prefix.upper()}-{p.get('id', '')}"
+
+            norm_title = re.sub(r"[^a-z0-9]", "", low)
+            norm_sku = re.sub(r"[^A-Z0-9]", "", sku.upper())
+            if norm_title in seen_global_titles:
+                continue
+            if len(norm_sku) >= 5 and norm_sku in existing_norms:
+                continue
+            seen_global_titles.add(norm_title)
+            if len(norm_sku) >= 5:
+                existing_norms.add(norm_sku)
+
+            vendor = str(p.get("vendor") or source_name).strip() or source_name
+            handle = str(p.get("handle") or "").strip()
+            buy_url = f"{base_url.rstrip('/')}/products/{handle}" if handle else None
+            images = p.get("images") or []
+            img_url = str(images[0].get("src") or "").strip() if images and isinstance(images[0], dict) else None
+
+            i2c_addrs = lookup_i2c_addrs(f"{title} {body_txt[:250]}", sku, addr_map)
+            cat_label, kind, pin_reqs, default_cfg, is_inline, sec_unit, hint = classify_adafruit_product(
+                f"{title} {ptype} {' '.join(tags[:6])}", [ptype, *tags[:6]], i2c_addrs
+            )
+
+            is_qwiic = any(k in blob for k in ("qwiic", "stemma qt", "breakout garden", "grove"))
+            supply_v = (
+                "3.3V–5V DC (Qwiic / Grove / Breakout Garden)" if is_qwiic else (
+                    "5V–12V External + 3.3V Logic" if cat_label in ("Motors, Servos & Actuators", "Switching & Relays", "Cooling & Fans")
+                    else "3.3V Logic (Pico 3V3 Pin 36)"
+                )
+            )
+
+            default_inline: list[dict[str, Any]] = []
+            if "neopixel" in low or "ws2812" in low:
+                default_inline = [
+                    make_inline("inl_sh_np_r", "330 Ω 1/4W 1% Metal Film Resistor", "resistor", "330 Ω", "inline_series", "Data-line protection resistor on DIN.", catalog_id="passive_res_330_ohm", pin_role="din"),
+                    make_inline("inl_sh_np_c", "1000 µF 16V–25V Electrolytic Capacitor", "capacitor", "1000 µF", "decoupling", "5V bulk supply capacitor.", catalog_id="passive_cap_1000uf_elec", pin_role="power"),
+                ]
+            elif "hc-sr04" in low:
+                default_inline = recipe_5v_to_3v3_divider("echo")
+            elif cat_label == "Switching & Relays" and "5v" in low and not i2c_addrs and not is_qwiic:
+                default_inline = recipe_5v_relay_module(pin_reqs[0]["role"] if pin_reqs else "signal")
+
+            desc = body_txt[:340] if len(body_txt) >= 16 else f"{title} ({vendor} · {ptype or cat_label})."
+            if i2c_addrs and "0x" not in desc.lower():
+                desc = f"{desc[:290]} I2C: {', '.join(i2c_addrs)}."
+
+            pin_summary = ", ".join(f"{pr['label']} → GP{pr['recommended_gpio']}" for pr in pin_reqs)
+            wiring = f"Power: {supply_v} with shared Pico GND (Pin 38)."
+            if pin_summary:
+                wiring += f" Pico: {pin_summary}."
+            if i2c_addrs:
+                wiring += f" I2C: {', '.join(i2c_addrs)}."
+
+            results.append({
+                "id": f"{id_prefix}_{p.get('id', slugify(title))}",
+                "name": title[:96],
+                "manufacturer": vendor,
+                "part_number": sku[:48],
+                "category": cat_label,
+                "kind": kind,
+                "description": desc,
+                "supply_voltage": supply_v,
+                "wiring_notes": wiring,
+                "formula_description": f"Interface: {hint}" + (f" · I2C {', '.join(i2c_addrs)}" if i2c_addrs else ""),
+                "driver_hint": hint,
+                "purchase_url": buy_url,
+                "vendor": source_name,
+                "datasheet_url": None,
+                "image_url": img_url,
+                "i2c_addresses": i2c_addrs,
+                "source": source_name,
+                "electrical_value": None,
+                "is_inline_part": is_inline,
+                "pin_requirements": pin_reqs,
+                "pin_guide": [],
+                "companion_hardware": [],
+                "default_inline_components": default_inline,
+                "default_config": default_cfg,
+                "secondary_unit": sec_unit,
+                "custom": False,
+            })
+
+        if len(prods) < 250:
+            break
+
+    return results
+
+
 def main() -> None:
     print("==> Building MCUHive Multi-Source Hardware Catalog...")
     addr_map, pid_addr_map = load_i2c_address_map()
     print(f"    Loaded I2C address map for {len(addr_map)} chips and {len(pid_addr_map)} Adafruit PIDs.")
 
     basics = build_basic_passive_catalog()
-    print(f"    [1/7] Curated Basic & Passive Electronics: {len(basics)} parts")
+    print(f"    [1/11] Curated Basic & Passive Electronics: {len(basics)} parts")
 
     commodity = build_commodity_modules_catalog()
-    print(f"    [2/7] Curated Commodity Maker Modules:     {len(commodity)} parts")
+    print(f"    [2/11] Curated Commodity Maker Modules:     {len(commodity)} parts")
 
     adafruit = build_adafruit_catalog(addr_map, pid_addr_map)
-    print(f"    [3/7] Adafruit Public Product API:         {len(adafruit)} parts")
+    print(f"    [3/11] Adafruit Public Product API:         {len(adafruit)} parts")
 
     kicad = build_kicad_catalog(addr_map)
-    print(f"    [4/7] Official KiCad Symbol Libraries:     {len(kicad)} parts")
+    print(f"    [4/11] Official KiCad Symbol Libraries:     {len(kicad)} parts")
 
     existing_pns = {
         re.sub(r"[^A-Z0-9]", "", str(item["part_number"]).upper())
         for item in (basics + commodity + adafruit + kicad)
     }
-    sparkfun = build_sparkfun_catalog(addr_map, existing_pns)
-    print(f"    [5/7] SparkFun KiCad Libraries:            {len(sparkfun)} parts")
+    seen_titles = {
+        re.sub(r"[^a-z0-9]", "", str(item["name"]).lower())
+        for item in (basics + commodity + adafruit + kicad)
+    }
 
+    sparkfun = build_sparkfun_catalog(addr_map, existing_pns)
+    print(f"    [5/11] SparkFun KiCad Libraries:            {len(sparkfun)} parts")
     existing_pns.update(re.sub(r"[^A-Z0-9]", "", str(item["part_number"]).upper()) for item in sparkfun)
+
     fritzing = build_fritzing_catalog(addr_map, existing_pns)
-    print(f"    [6/7] Fritzing Core Parts Library:         {len(fritzing)} parts")
+    print(f"    [6/11] Fritzing + Vendor Libraries Total:   {len(fritzing)} parts")
+    seen_titles.update(re.sub(r"[^a-z0-9]", "", str(item["name"]).lower()) for item in fritzing)
 
     esphome = build_esphome_catalog(addr_map, existing_pns)
-    print(f"    [7/7] ESPHome Hardware Components:         {len(esphome)} parts")
+    print(f"    [7/11] ESPHome Hardware Components:         {len(esphome)} parts")
 
-    # Merge & enforce unique IDs
+    radioshack = build_radioshack_catalog(addr_map, existing_pns)
+    print(f"    [8/11] RadioShackCorp Legacy GitHub Org:    {len(radioshack)} parts")
+
+    pimoroni = build_shopify_vendor_catalog(
+        "Pimoroni", "https://shop.pimoroni.com", "pimoroni", "pim",
+        addr_map, existing_pns, seen_titles, max_pages=10,
+    )
+    print(f"    [9/11] Pimoroni Public JSON Catalog:        {len(pimoroni)} parts")
+
+    m5stack = build_shopify_vendor_catalog(
+        "M5Stack", "https://shop.m5stack.com", "m5stack", "m5",
+        addr_map, existing_pns, seen_titles, max_pages=5,
+    )
+    print(f"    [10/11] M5Stack Public JSON Catalog:        {len(m5stack)} parts")
+
+    pihut = build_shopify_vendor_catalog(
+        "The Pi Hut", "https://thepihut.com", "thepihut", "pihut",
+        addr_map, existing_pns, seen_titles, max_pages=12,
+    )
+    print(f"    [11/11] The Pi Hut Public JSON Catalog:     {len(pihut)} parts")
+
+    # Merge, enforce unique IDs, and ensure 100% of items have a Pin-by-Pin Wiring Guide
     all_items: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    for item in (basics + commodity + adafruit + kicad + sparkfun + fritzing + esphome):
+    pin_guided_cnt = 0
+    for item in (basics + commodity + adafruit + kicad + sparkfun + fritzing + esphome + radioshack + pimoroni + m5stack + pihut):
         cid = item["id"]
         if cid in seen_ids:
             continue
         seen_ids.add(cid)
+        guide = synthesize_pin_guide_from_item(item)
+        item["pin_guide"] = guide
+        if guide:
+            pin_guided_cnt += 1
         all_items.append(item)
 
     OUT_GZ.parent.mkdir(parents=True, exist_ok=True)
@@ -2033,7 +2511,7 @@ def main() -> None:
 
     print(f"\n==> Wrote {len(all_items):,} catalog parts to {OUT_GZ.relative_to(ROOT_DIR)}")
     print(f"    Raw JSON: {len(raw_json)/1024:.1f} KB | Gzipped: {OUT_GZ.stat().st_size/1024:.1f} KB")
-    print(f"    Inline/Passive parts: {inline_cnt:,} | Parts with I2C addresses: {i2c_cnt:,}")
+    print(f"    Inline/Passive parts: {inline_cnt:,} | I2C-addressed: {i2c_cnt:,} | With Pin-by-Pin Guide: {pin_guided_cnt:,}")
     print("    By Source:", dict(sorted(by_src.items(), key=lambda x: -x[1])))
     print("    By Category:")
     for k, v in sorted(by_cat.items(), key=lambda x: -x[1]):

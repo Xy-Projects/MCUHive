@@ -19,7 +19,7 @@ use uuid::Uuid;
 const PICO_MAIN_PY: &str = include_str!("../../../firmware/pico-micropython/main.py");
 const PICO_WS_CLIENT_PY: &str = include_str!("../../../firmware/pico-micropython/ws_client.py");
 const PICO_DRIVERS_PY: &str = include_str!("../../../firmware/pico-micropython/drivers.py");
-const AGENT_VERSION: &str = "0.6.1-mpy";
+const AGENT_VERSION: &str = "0.6.2-mpy";
 
 fn match_i2c_address(addr: u8) -> Vec<String> {
     let matches = crate::catalog::match_i2c_address_in_catalog(addr);

@@ -1,6 +1,6 @@
 use crate::models::{
     adc_pico_w_gpios, valid_pico_w_gpios, CalibrationCurve, CatalogHardware, CompanionHardware,
-    ComponentConfig, ComponentKind, InlineComponent, PinBinding, PinRequirement,
+    ComponentConfig, ComponentKind, InlineComponent, ModulePinGuide, PinBinding, PinRequirement,
 };
 use flate2::read::GzDecoder;
 use serde::Serialize;
@@ -259,6 +259,75 @@ fn enrich_flagship_item(item: &mut CatalogHardware) {
         }
         _ => {}
     }
+
+    // Auto-populate structured pin_guide for flagship catalog items so every card has a Pin-by-Pin Wiring Guide
+    if item.pin_guide.is_empty() {
+        let phys_pin = |g: u8| -> Option<u8> {
+            match g {
+                0 => Some(1), 1 => Some(2), 2 => Some(4), 3 => Some(5), 4 => Some(6),
+                5 => Some(7), 6 => Some(9), 7 => Some(10), 8 => Some(11), 9 => Some(12),
+                10 => Some(14), 11 => Some(15), 12 => Some(16), 13 => Some(17),
+                14 => Some(19), 15 => Some(20), 16 => Some(21), 17 => Some(22),
+                18 => Some(24), 19 => Some(25), 20 => Some(26), 21 => Some(27),
+                22 => Some(29), 26 => Some(31), 27 => Some(32), 28 => Some(34),
+                _ => None,
+            }
+        };
+        let low_sv = item.supply_voltage.to_lowercase();
+        let is_5v = (low_sv.contains("5v") || low_sv.contains("vbus")) && !low_sv.contains("3.3v");
+        let is_ext = low_sv.contains("12v") || low_sv.contains("24v") || low_sv.contains("external");
+        let is_adc = !item.pin_requirements.is_empty()
+            && item.pin_requirements.iter().all(|p| p.mode == "adc" || p.mode == "adc_ac_rms");
+
+        if is_ext {
+            item.pin_guide.push(ModulePinGuide {
+                pin: "V+ / VMOT".into(),
+                target: "External Power Supply (+)".into(),
+                category: "external".into(),
+                pin_role: None,
+                notes: format!("External power rail ({}) — do not feed directly from Pico 3V3.", item.supply_voltage),
+            });
+        }
+        item.pin_guide.push(ModulePinGuide {
+            pin: if is_5v { "VCC / 5V".into() } else { "VCC / 3V3".into() },
+            target: if is_5v { "Pico VBUS 5V (Pin 40) or Ext 5V".into() } else { "Pico 3V3 (Pin 36)".into() },
+            category: "power".into(),
+            pin_role: None,
+            notes: format!("Logic/board supply ({}).", item.supply_voltage),
+        });
+        item.pin_guide.push(ModulePinGuide {
+            pin: "GND".into(),
+            target: if is_adc { "Pico AGND (Pin 33)".into() } else { "Pico GND (Pin 38)".into() },
+            category: "ground".into(),
+            pin_role: None,
+            notes: if is_adc {
+                "Analog ground reference for cleaner ADC readings.".into()
+            } else {
+                "Common ground shared with Pico and any external PSU.".into()
+            },
+        });
+        for pr in &item.pin_requirements {
+            let p_str = phys_pin(pr.recommended_gpio)
+                .map(|p| format!("Pico GP{} (Pin {})", pr.recommended_gpio, p))
+                .unwrap_or_else(|| format!("Pico GP{}", pr.recommended_gpio));
+            item.pin_guide.push(ModulePinGuide {
+                pin: pr.role.to_uppercase(),
+                target: p_str,
+                category: "gpio".into(),
+                pin_role: Some(pr.role.clone()),
+                notes: format!("{} ({}).", pr.label, pr.mode),
+            });
+        }
+        if item.kind == ComponentKind::RelaySwitch {
+            item.pin_guide.push(ModulePinGuide {
+                pin: "COM / NO / NC".into(),
+                target: "External Switched Load".into(),
+                category: "external".into(),
+                pin_role: None,
+                notes: "Isolated relay output contacts — connect your external AC/DC load here, NOT to Pico.".into(),
+            });
+        }
+    }
 }
 
 pub fn catalog_index() -> &'static CatalogIndex {
@@ -440,6 +509,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -516,6 +586,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -583,6 +654,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -645,6 +717,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
 
@@ -705,6 +778,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -763,6 +837,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -821,6 +896,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -879,6 +955,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -937,6 +1014,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -986,6 +1064,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1051,6 +1130,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
 
@@ -1101,6 +1181,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1152,6 +1233,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1203,6 +1285,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1261,6 +1344,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
 
@@ -1317,6 +1401,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1374,6 +1459,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1435,6 +1521,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
 
@@ -1495,6 +1582,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1553,6 +1641,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1601,6 +1690,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1649,6 +1739,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1704,6 +1795,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
         CatalogHardware {
@@ -1761,6 +1853,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
             electrical_value: None,
             is_inline_part: false,
             default_inline_components: vec![],
+            pin_guide: vec![],
             custom: false,
         },
     ]
@@ -2132,6 +2225,19 @@ pub fn interfacing_recipes() -> Vec<InterfacingRecipe> {
             ],
         },
         InterfacingRecipe {
+            id: "5v_bidir_singlewire".into(),
+            name: "5V Bidirectional Single-Wire Sensor ↔ 3.3V Pico (RadioShack 276-0342 / PING))) / Grove)".into(),
+            category: "Level Shifting & ADC".into(),
+            summary: "Safely translates a 5V bidirectional single-wire SIG pin (output trigger + input echo) to 3.3V Pico GPIO using a BSS138 MOSFET level shifter.".into(),
+            when_to_use: "Required for 3-pin 5V single-wire ultrasonic rangers like RadioShack 276-0342 (date code 02A14), Parallax PING))), and Grove Ultrasonic v1.0 where a one-way resistor divider won't cleanly pass bidirectional pulses.".into(),
+            wiring_diagram: "Pico 3V3 ─▶ BSS138 LV  |  Pico GP14 (ultrasonic_1pin) ◀─▶ A1  |  B1 ◀─▶ Sensor SIG\n5V VBUS ──▶ BSS138 HV & Sensor 5V (+ 100nF cap to GND)  |  GND ─▶ Shared GND".into(),
+            pin_mode_hint: Some("ultrasonic_1pin".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_bidir_lvl", "passive_basic_bss138_4ch", "4-Channel I2C-Safe Bidirectional Logic Level Converter (BSS138)", "level_shifter", "3.3V ↔ 5V", "level_shift", Some("sig"), 1, "LV → Pico 3V3 (Pin 36), HV → 5V (Pin 40), A1 ↔ Pico GPIO, B1 ↔ Sensor SIG, GND → shared GND."),
+                recipe_part_from_catalog("rec_bidir_cap", "passive_cap_100nf", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", Some("power"), 1, "Placed across Sensor 5V and GND to smooth 40 kHz ultrasonic TX pulse current."),
+            ],
+        },
+        InterfacingRecipe {
             id: "5v_to_3v3_divider".into(),
             name: "5V Sensor Output → 3.3V Pico Voltage Divider (HC-SR04 / ACS712 / MQ Gas)".into(),
             category: "Level Shifting & ADC".into(),
@@ -2235,8 +2341,8 @@ mod tests {
     fn embedded_catalog_loads_thousands_of_parts_and_passives() {
         let idx = catalog_index();
         assert!(
-            idx.items.len() >= 4500,
-            "Expected >= 4500 catalog items, got {}",
+            idx.items.len() >= 8500,
+            "Expected >= 8500 catalog items, got {}",
             idx.items.len()
         );
         let passives = search_catalog(
@@ -2251,15 +2357,28 @@ mod tests {
         assert!(passives.total >= 1, "Expected 4.7k resistor match");
         assert!(passives.items.iter().any(|i| i.id == "passive_res_4_7k"));
 
-        // Verify SCT-013 & HW-803 commodity entries and auto-filled intermediate parts exist
+        // Verify SCT-013, HW-803, and RadioShack 276-0342 (02A14) commodity entries
         let sct = find_catalog_item("yhdc_sct013_000", &[]).expect("SCT-013-000 present");
         assert!(sct.default_inline_components.len() >= 4);
+        assert!(!sct.pin_guide.is_empty());
         let hw803 = find_catalog_item("hw803_jqc3f_relay", &[]).expect("HW-803 JQC-3F present");
         assert!(hw803.default_inline_components.len() >= 3);
+        let rs_us = find_catalog_item("radioshack_2760342_ultrasonic", &[])
+            .expect("RadioShack 276-0342 / 02A14 present");
+        assert_eq!(rs_us.pin_requirements[0].mode, "ultrasonic_1pin");
+        assert!(rs_us.default_inline_components.len() >= 2);
+        assert!(rs_us.pin_guide.len() >= 3);
+
+        // Verify L3G4200D Fritzing entry now resolves to I2C with complete pin-by-pin guide
+        let l3g = find_catalog_item("fz_l3g4200d_breakout_v10", &[]).expect("L3G4200D present");
+        assert!(l3g.pin_requirements.iter().any(|p| p.mode == "i2c_sda"));
+        assert!(l3g.i2c_addresses.contains(&"0x68".to_string()));
+        assert!(l3g.pin_guide.iter().any(|g| g.pin == "CS" && g.category == "tie"));
+        assert!(l3g.pin_guide.iter().any(|g| g.pin == "SDO" && g.category == "tie"));
 
         // Verify recipes resolve real catalog items
         let recipes = interfacing_recipes();
-        assert!(recipes.len() >= 10);
+        assert!(recipes.len() >= 13);
         assert!(recipes.iter().all(|r| !r.components.is_empty()));
 
         let i2c_76 = match_i2c_address_in_catalog(0x76);

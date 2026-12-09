@@ -21,7 +21,7 @@ try:
 except ImportError:
     drivers = None
 
-FIRMWARE_VERSION = "0.6.1-mpy"
+FIRMWARE_VERSION = "0.6.2-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -235,6 +235,8 @@ class HardwareManager:
                         scl_gpio = gpio
                     elif mode == "onewire":
                         comp_handles[role] = gpio
+                    elif mode in ("ultrasonic_1pin", "ultrasonic_echo"):
+                        comp_handles[role] = machine.Pin(gpio, machine.Pin.IN)
                     else:
                         comp_handles[role] = machine.Pin(gpio, machine.Pin.IN)
                 except Exception as e:
@@ -407,6 +409,40 @@ class HardwareManager:
                         rpm = round((pulses / 2.0) * (60000.0 / elapsed), 1)
                     pin_states[str(gpio)] = {"mode": "pulse_in", "value": rpm}
                     sec_val = rpm
+                elif mode == "ultrasonic_1pin":
+                    # 3-pin single-wire ultrasonic ranger (RadioShack 276-0342 / 02A14, Parallax PING))), Grove)
+                    try:
+                        handle.init(machine.Pin.OUT)
+                        handle.value(0)
+                        time.sleep_us(2)
+                        handle.value(1)
+                        time.sleep_us(5)
+                        handle.value(0)
+                        handle.init(machine.Pin.IN)
+                        dur_us = machine.time_pulse_us(handle, 1, 30000)
+                        if dur_us > 0:
+                            dist_cm = round(dur_us / 58.0, 1)
+                            pin_states[str(gpio)] = {"mode": "ultrasonic_1pin", "value": dist_cm}
+                            raw_val = dist_cm
+                    except Exception:
+                        pass
+                elif mode == "ultrasonic_echo":
+                    # 4-pin ultrasonic ranger (HC-SR04, US-100, JSN-SR04T)
+                    try:
+                        trig_h = comp_handles.get("trig") or comp_handles.get("trigger")
+                        if trig_h is not None:
+                            trig_h.value(0)
+                            time.sleep_us(2)
+                            trig_h.value(1)
+                            time.sleep_us(10)
+                            trig_h.value(0)
+                        dur_us = machine.time_pulse_us(handle, 1, 30000)
+                        if dur_us > 0:
+                            dist_cm = round(dur_us / 58.0, 1)
+                            pin_states[str(gpio)] = {"mode": "ultrasonic_echo", "value": dist_cm}
+                            raw_val = dist_cm
+                    except Exception:
+                        pass
 
             if kind == "temperature_sensor" and raw_val is None:
                 try:

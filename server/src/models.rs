@@ -400,6 +400,18 @@ pub struct CompanionHardware {
     pub vendor: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModulePinGuide {
+    pub pin: String,
+    pub target: String,
+    /// "gpio" | "power" | "ground" | "tie" | "external" | "optional" | "nc"
+    pub category: String,
+    #[serde(default)]
+    pub pin_role: Option<String>,
+    #[serde(default)]
+    pub notes: String,
+}
+
 fn default_catalog_source() -> String {
     "Curated".to_string()
 }
@@ -432,6 +444,8 @@ pub struct CatalogHardware {
     #[serde(default)]
     pub is_inline_part: bool,
     pub pin_requirements: Vec<PinRequirement>,
+    #[serde(default)]
+    pub pin_guide: Vec<ModulePinGuide>,
     #[serde(default)]
     pub companion_hardware: Vec<CompanionHardware>,
     #[serde(default)]

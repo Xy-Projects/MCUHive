@@ -14,6 +14,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import { PinWiringGuide } from './PinWiringGuide';
 import type {
   CalibrationCurve,
   CatalogFacet,
@@ -191,6 +192,9 @@ function suggestRecipeId(item: CatalogHardware | null): string | null {
   if (hay.includes('hw-803') || hay.includes('hw803') || hay.includes('jqc-3f') || hay.includes('srd-05') || hay.includes('relay')) {
     return '5v_relay_safe_bjt';
   }
+  if (hay.includes('276-0342') || hay.includes('2760342') || hay.includes('02a14') || hay.includes('ping)))') || hay.includes('grove ultrasonic')) {
+    return '5v_bidir_singlewire';
+  }
   if (hay.includes('hc-sr04') || hay.includes('acs712') || hay.includes('mq-')) return '5v_to_3v3_divider';
   if (hay.includes('ds18b20') || hay.includes('dht22') || hay.includes('dht11')) return 'onewire_pullup';
   if (hay.includes('ntc') || hay.includes('thermistor')) return 'ntc_divider';
@@ -214,7 +218,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   const [pickCategory, setPickCategory] = useState('All');
   const [pickInlineOnly, setPickInlineOnly] = useState(false);
 
-  // Server-backed search results for Step 1 (all 5,700+ catalog parts)
+  // Server-backed search results for Step 1 (all 9,200+ catalog parts)
   const [pickItems, setPickItems] = useState<CatalogHardware[]>(catalog);
   const [pickTotal, setPickTotal] = useState(catalog.length);
   const [pickCatalogTotal, setPickCatalogTotal] = useState(catalog.length);
@@ -574,6 +578,9 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
         return { ...p, mode: 'adc_ac_rms', gpio: nextGpio };
       });
       setPins(effectivePins);
+    } else if (recipe.pin_mode_hint === 'ultrasonic_1pin' && pins.length > 0) {
+      effectivePins = pins.map((p, i) => (i === 0 ? { ...p, mode: 'ultrasonic_1pin' } : p));
+      setPins(effectivePins);
     }
 
     const mapped: InlineComponent[] = recipe.components.map((rc) => {
@@ -744,7 +751,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 <input
                   className="input"
                   style={{ paddingLeft: 30, width: '100%' }}
-                  placeholder="Search 5,700+ parts (SCT-013, HW-803, JQC-3F, BME680, HC-SR04, 4.7kΩ, 0x76)…"
+                  placeholder="Search 9,200+ parts (L3G4200D, 02A14, SCT-013, HW-803, BME680, 4.7kΩ, 0x68)…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   autoFocus
@@ -909,6 +916,15 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {selectedCatalog.pin_guide && selectedCatalog.pin_guide.length > 0 && (
+                    <PinWiringGuide
+                      guide={selectedCatalog.pin_guide}
+                      activePins={pins}
+                      defaultOpen={true}
+                      title="Pin-by-Pin Wiring Guide (Live Pico Pins, Straps & External Connections)"
+                    />
+                  )}
 
                   {selectedCatalog.companion_hardware.length > 0 && (
                     <div className="companion-box">
@@ -1096,6 +1112,8 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                         <option value="i2c_sda">i2c_sda</option>
                         <option value="i2c_scl">i2c_scl</option>
                         <option value="onewire">onewire</option>
+                        <option value="ultrasonic_1pin">ultrasonic_1pin (3-pin SIG)</option>
+                        <option value="ultrasonic_echo">ultrasonic_echo (4-pin ECHO)</option>
                       </select>
                       <button
                         type="button"
@@ -1140,14 +1158,14 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                       className={`btn btn-sm ${recipePanelOpen ? 'btn-primary' : ''}`}
                       onClick={() => setRecipePanelOpen((o) => !o)}
                     >
-                      <BookOpen size={12} /> {recipePanelOpen ? 'Hide Circuit Recipes' : `Circuit Recipes (${recipes.length || 12})`}
+                      <BookOpen size={12} /> {recipePanelOpen ? 'Hide Circuit Recipes' : `Circuit Recipes (${recipes.length || 13})`}
                     </button>
                     <button
                       type="button"
                       className="btn btn-sm"
                       onClick={() => setInlinePickerOpen((o) => !o)}
                     >
-                      <Search size={12} /> {inlinePickerOpen ? 'Hide Catalog Picker' : 'Pick from Catalog (1,080+)'}
+                      <Search size={12} /> {inlinePickerOpen ? 'Hide Catalog Picker' : 'Pick from Catalog (1,240+)'}
                     </button>
                     <button type="button" className="btn btn-sm" onClick={addBlankInline}>
                       <Plus size={12} /> Custom Inline Part
