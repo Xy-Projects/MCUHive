@@ -1,0 +1,20 @@
+# Rust
+/server/target/
+*.db
+*.db-shm
+*.db-wal
+
+# Node / Web
+/web/node_modules/
+/web/dist/
+*.log
+
+# Python / Firmware
+__pycache__/
+*.pyc
+.venv/
+firmware/pico-micropython/config.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db

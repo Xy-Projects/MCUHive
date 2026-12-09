@@ -1,0 +1,368 @@
+import React, { useState } from 'react';
+import { BookOpen, Plus, Save, Trash2, X } from 'lucide-react';
+import { api } from '../api';
+import type { CatalogHardware, CompanionHardware, ComponentKind, PinRequirement } from '../types';
+
+interface CustomCatalogModalProps {
+  validGpios: number[];
+  onClose: () => void;
+  onSaved: () => void;
+}
+
+export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
+  validGpios,
+  onClose,
+  onSaved,
+}) => {
+  const [name, setName] = useState('');
+  const [manufacturer, setManufacturer] = useState('');
+  const [partNumber, setPartNumber] = useState('');
+  const [category, setCategory] = useState('Temperature & Climate');
+  const [kind, setKind] = useState<ComponentKind>('temperature_sensor');
+  const [supplyVoltage, setSupplyVoltage] = useState('3.3V (Pico Pin 36)');
+  const [description, setDescription] = useState('');
+  const [wiringNotes, setWiringNotes] = useState('');
+  const [formulaDescription, setFormulaDescription] = useState('scaled = (raw × scale) + offset');
+  const [purchaseUrl, setPurchaseUrl] = useState('');
+  const [vendor, setVendor] = useState('');
+
+  const [unit, setUnit] = useState('°F');
+  const [scale, setScale] = useState(1.0);
+  const [offset, setOffset] = useState(0.0);
+
+  const [pins, setPins] = useState<PinRequirement[]>([
+    {
+      role: 'signal',
+      label: 'Signal Pin',
+      mode: 'adc',
+      recommended_gpio: 26,
+      allowed_gpios: [26, 27, 28],
+      required: true,
+    },
+  ]);
+
+  const [companions, setCompanions] = useState<CompanionHardware[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const addPin = () => {
+    setPins((prev) => [
+      ...prev,
+      {
+        role: `pin_${prev.length + 1}`,
+        label: 'GPIO Pin',
+        mode: 'digital_out',
+        recommended_gpio: 14,
+        allowed_gpios: validGpios,
+        required: true,
+      },
+    ]);
+  };
+
+  const addCompanion = () => {
+    setCompanions((prev) => [
+      ...prev,
+      {
+        name: '',
+        role: 'Secondary Relay Board',
+        required: true,
+        connection: '',
+        purchase_url: '',
+        vendor: '',
+      },
+    ]);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!name.trim()) {
+      setError('Hardware name is required.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const item: CatalogHardware = {
+        id: '',
+        name: name.trim(),
+        manufacturer: manufacturer.trim() || 'Custom',
+        part_number: partNumber.trim() || 'CUSTOM',
+        category,
+        kind,
+        description: description.trim() || 'Custom user-defined hardware entry.',
+        supply_voltage: supplyVoltage.trim() || '3.3V',
+        wiring_notes: wiringNotes.trim() || 'Wire according to manufacturer datasheet.',
+        formula_description: formulaDescription.trim(),
+        driver_hint: 'custom',
+        purchase_url: purchaseUrl.trim() || null,
+        vendor: vendor.trim() || null,
+        pin_requirements: pins.map((p) => ({
+          ...p,
+          allowed_gpios: p.mode === 'adc' ? [26, 27, 28] : validGpios,
+        })),
+        companion_hardware: companions
+          .filter((c) => c.name.trim())
+          .map((c) => ({
+            ...c,
+            purchase_url: c.purchase_url?.trim() || null,
+            vendor: c.vendor?.trim() || null,
+          })),
+        default_config: {
+          unit: unit.trim() || 'unit',
+          scale,
+          offset,
+          min_value: 0,
+          max_value: 100,
+          pwm_freq_hz: kind === 'fan_controller' ? 25000 : kind === 'pwm_output' ? 1000 : null,
+          poll_interval_ms: 2000,
+          invert: false,
+          calibration: null,
+        },
+        secondary_unit: kind === 'fan_controller' ? 'RPM' : null,
+        custom: true,
+      };
+      await api.upsertCustomCatalogItem(item);
+      onSaved();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save custom hardware');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2>
+            <BookOpen size={17} color="var(--accent)" />
+            Add Custom Hardware to Catalog
+          </h2>
+          <button className="btn btn-icon btn-ghost" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+          <div className="modal-body">
+            {error && <div className="callout error">{error}</div>}
+
+            <div className="form-grid">
+              <div className="field">
+                <label>Hardware Name</label>
+                <input
+                  className="input"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g., Atlas Scientific pH Sensor (EZO)"
+                  required
+                  autoFocus
+                />
+              </div>
+              <div className="field">
+                <label>Category</label>
+                <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
+                  <option>Cooling & Fans</option>
+                  <option>Temperature & Climate</option>
+                  <option>Switching & Relays</option>
+                  <option>Lighting & PWM</option>
+                  <option>Greenhouse & Power</option>
+                  <option>Security & Inputs</option>
+                  <option>Custom</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr 1fr' }}>
+              <div className="field">
+                <label>Manufacturer</label>
+                <input className="input" value={manufacturer} onChange={(e) => setManufacturer(e.target.value)} placeholder="e.g., SparkFun" />
+              </div>
+              <div className="field">
+                <label>Part Number / SKU</label>
+                <input className="input mono" value={partNumber} onChange={(e) => setPartNumber(e.target.value)} placeholder="e.g., SEN-16531" />
+              </div>
+              <div className="field">
+                <label>Component Type</label>
+                <select className="select" value={kind} onChange={(e) => setKind(e.target.value as ComponentKind)}>
+                  <option value="temperature_sensor">Temperature Sensor</option>
+                  <option value="fan_controller">Fan Controller</option>
+                  <option value="relay_switch">Relay Switch</option>
+                  <option value="pwm_output">PWM Output</option>
+                  <option value="analog_sensor">Analog Sensor</option>
+                  <option value="digital_input">Digital Input</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="form-grid" style={{ gridTemplateColumns: '1fr 1.5fr 0.8fr' }}>
+              <div className="field">
+                <label>Supply Voltage</label>
+                <input className="input" value={supplyVoltage} onChange={(e) => setSupplyVoltage(e.target.value)} />
+              </div>
+              <div className="field">
+                <label>Purchase URL (optional)</label>
+                <input className="input" value={purchaseUrl} onChange={(e) => setPurchaseUrl(e.target.value)} placeholder="https://..." />
+              </div>
+              <div className="field">
+                <label>Vendor</label>
+                <input className="input" value={vendor} onChange={(e) => setVendor(e.target.value)} placeholder="Adafruit, DigiKey…" />
+              </div>
+            </div>
+
+            <div className="form-grid">
+              <div className="field">
+                <label>Description</label>
+                <input className="input" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Short summary of what this part does" />
+              </div>
+              <div className="field">
+                <label>Wiring Instructions</label>
+                <input className="input" value={wiringNotes} onChange={(e) => setWiringNotes(e.target.value)} placeholder="VCC → 3V3, GND → Pin 38, SIG → GP26" />
+              </div>
+            </div>
+
+            <div className="form-grid" style={{ gridTemplateColumns: '1fr 1fr 1fr 2fr' }}>
+              <div className="field">
+                <label>Unit</label>
+                <input className="input mono" value={unit} onChange={(e) => setUnit(e.target.value)} />
+              </div>
+              <div className="field">
+                <label>Scale</label>
+                <input type="number" step="any" className="input mono" value={scale} onChange={(e) => setScale(Number(e.target.value))} />
+              </div>
+              <div className="field">
+                <label>Offset</label>
+                <input type="number" step="any" className="input mono" value={offset} onChange={(e) => setOffset(Number(e.target.value))} />
+              </div>
+              <div className="field">
+                <label>Formula Note</label>
+                <input className="input mono" value={formulaDescription} onChange={(e) => setFormulaDescription(e.target.value)} />
+              </div>
+            </div>
+
+            {/* Required Pins */}
+            <div className="comp-card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: 12.5 }}>Pin Requirements ({pins.length})</strong>
+                <button type="button" className="btn btn-sm" onClick={addPin}>
+                  <Plus size={12} /> Add Pin
+                </button>
+              </div>
+              {pins.map((p, idx) => (
+                <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1fr 110px 130px 30px', gap: 8 }}>
+                  <input
+                    className="input mono"
+                    value={p.role}
+                    onChange={(e) => setPins((prev) => prev.map((x, i) => (i === idx ? { ...x, role: e.target.value, label: e.target.value } : x)))}
+                    placeholder="role"
+                  />
+                  <select
+                    className="select mono"
+                    value={p.recommended_gpio}
+                    onChange={(e) => setPins((prev) => prev.map((x, i) => (i === idx ? { ...x, recommended_gpio: Number(e.target.value) } : x)))}
+                  >
+                    {(p.mode === 'adc' ? [26, 27, 28] : validGpios).map((g) => (
+                      <option key={g} value={g}>GP{g}</option>
+                    ))}
+                  </select>
+                  <select
+                    className="select mono"
+                    value={p.mode}
+                    onChange={(e) =>
+                      setPins((prev) =>
+                        prev.map((x, i) =>
+                          i === idx
+                            ? {
+                                ...x,
+                                mode: e.target.value,
+                                recommended_gpio: e.target.value === 'adc' ? 26 : x.recommended_gpio,
+                              }
+                            : x,
+                        ),
+                      )
+                    }
+                  >
+                    <option value="adc">adc</option>
+                    <option value="pwm">pwm</option>
+                    <option value="digital_out">digital_out</option>
+                    <option value="digital_in">digital_in</option>
+                    <option value="pulse_in">pulse_in</option>
+                    <option value="i2c_sda">i2c_sda</option>
+                    <option value="i2c_scl">i2c_scl</option>
+                    <option value="onewire">onewire</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-icon btn-ghost"
+                    style={{ color: 'var(--rose)' }}
+                    onClick={() => setPins((prev) => prev.filter((_, i) => i !== idx))}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            {/* Secondary / Companion Boards */}
+            <div className="comp-card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: 12.5 }}>Secondary / Companion Relay or Power Boards ({companions.length})</strong>
+                <button type="button" className="btn btn-sm" onClick={addCompanion}>
+                  <Plus size={12} /> Add Companion Board
+                </button>
+              </div>
+              {companions.map((c, idx) => (
+                <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px dashed var(--border)' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 30px', gap: 6 }}>
+                    <input
+                      className="input"
+                      value={c.name}
+                      onChange={(e) => setCompanions((prev) => prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))}
+                      placeholder="Board name (e.g., 12V 5A PSU or Relay Board)"
+                    />
+                    <input
+                      className="input"
+                      value={c.role}
+                      onChange={(e) => setCompanions((prev) => prev.map((x, i) => (i === idx ? { ...x, role: e.target.value } : x)))}
+                      placeholder="Role"
+                    />
+                    <input
+                      className="input"
+                      value={c.purchase_url ?? ''}
+                      onChange={(e) => setCompanions((prev) => prev.map((x, i) => (i === idx ? { ...x, purchase_url: e.target.value } : x)))}
+                      placeholder="Buy URL (https://...)"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-icon btn-ghost"
+                      style={{ color: 'var(--rose)' }}
+                      onClick={() => setCompanions((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                  <input
+                    className="input"
+                    value={c.connection}
+                    onChange={(e) => setCompanions((prev) => prev.map((x, i) => (i === idx ? { ...x, connection: e.target.value } : x)))}
+                    placeholder="Wiring instructions to Pico pins / external power"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="modal-footer">
+            <button type="button" className="btn" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={saving}>
+              <Save size={14} /> {saving ? 'Saving…' : 'Save to Catalog'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

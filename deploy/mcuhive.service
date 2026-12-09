@@ -1,0 +1,24 @@
+[Unit]
+Description=MCUHive Microcontroller & Raspberry Pi Fleet Hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mcuhive
+Group=mcuhive
+WorkingDirectory=/var/lib/mcuhive
+EnvironmentFile=/etc/mcuhive/mcuhive.env
+ExecStart=/opt/mcuhive/bin/mcuhive-server
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mcuhive
+
+[Install]
+WantedBy=multi-user.target

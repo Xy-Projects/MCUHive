@@ -1,0 +1,1184 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Activity,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  Download,
+  Edit3,
+  ExternalLink,
+  Fan,
+  Gauge,
+  Layers,
+  Lock,
+  Pencil,
+  Plus,
+  Power,
+  Radar,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Sliders,
+  Thermometer,
+  Trash2,
+  UploadCloud,
+  Usb,
+  Wifi,
+  Wrench,
+  Zap,
+} from 'lucide-react';
+import { api } from '../api';
+import type {
+  CatalogHardware,
+  ComponentFallback,
+  DetectedI2cDevice,
+  Device,
+  DeviceComponent,
+  DeviceSafetyConfig,
+  TelemetryPoint,
+} from '../types';
+import { PicoPinout } from './PicoPinout';
+import { TrendChart } from './TrendChart';
+
+interface DevicePanelProps {
+  device: Device | null;
+  catalog: CatalogHardware[];
+  validGpios: number[];
+  telemetry: TelemetryPoint[];
+  trendWindow: string;
+  onTrendWindowChange: (w: string) => void;
+  onSendCommand: (deviceId: string, componentId: string, value: number) => void;
+  onAddComponent: (device: Device) => void;
+  onEditComponent: (device: Device, comp: DeviceComponent) => void;
+  onDeleteComponent: (deviceId: string, componentId: string) => void;
+  onUpdateDeviceMeta: (deviceId: string, name: string, room: string) => void;
+  onDeleteDevice: (deviceId: string) => void;
+  onReplaceDevice: (device: Device) => void;
+  onDeviceUpdated?: (device: Device) => void;
+}
+
+export const DevicePanel: React.FC<DevicePanelProps> = ({
+  device,
+  catalog,
+  validGpios,
+  telemetry,
+  trendWindow,
+  onTrendWindowChange,
+  onSendCommand,
+  onAddComponent,
+  onEditComponent,
+  onDeleteComponent,
+  onUpdateDeviceMeta,
+  onDeleteDevice,
+  onReplaceDevice,
+  onDeviceUpdated,
+}) => {
+  const [tab, setTab] = useState<'controls' | 'trends' | 'tools'>('controls');
+  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [draftName, setDraftName] = useState('');
+  const [draftRoom, setDraftRoom] = useState('');
+  const [sliderDrafts, setSliderDrafts] = useState<Record<string, number>>({});
+
+  // Diagnostics / Hardware tools state
+  const [i2cSda, setI2cSda] = useState(0);
+  const [i2cScl, setI2cScl] = useState(1);
+  const [scanningI2c, setScanningI2c] = useState(false);
+  const [i2cResults, setI2cResults] = useState<DetectedI2cDevice[] | null>(null);
+  const [testGpio, setTestGpio] = useState(2);
+  const [testMode, setTestMode] = useState<'read' | 'pulse' | 'high' | 'low' | 'pwm'>('read');
+  const [testPwmPct, setTestPwmPct] = useState(50);
+  const [testingPin, setTestingPin] = useState(false);
+  const [pinTestLog, setPinTestLog] = useState<string | null>(null);
+  const [pushingOta, setPushingOta] = useState(false);
+  const [toolMsg, setToolMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  // Phase 5: Edge Safety & Watchdog editor state
+  const [safetyDraft, setSafetyDraft] = useState<DeviceSafetyConfig>({
+    watchdog_enabled: true,
+    watchdog_timeout_ms: 8000,
+    offline_timeout_s: 30,
+    offline_alert_enabled: true,
+    offline_alert_delay_s: 45,
+    fallbacks: [],
+  });
+  const [savingSafety, setSavingSafety] = useState(false);
+
+  useEffect(() => {
+    setEditingMeta(false);
+    setSliderDrafts({});
+    setI2cResults(null);
+    setPinTestLog(null);
+    setToolMsg(null);
+    if (device?.safety) {
+      setSafetyDraft(device.safety);
+    } else {
+      setSafetyDraft({
+        watchdog_enabled: true,
+        watchdog_timeout_ms: 8000,
+        offline_timeout_s: 30,
+        offline_alert_enabled: true,
+        offline_alert_delay_s: 45,
+        fallbacks: [],
+      });
+    }
+  }, [device?.id, device?.safety]);
+
+  if (!device) {
+    return (
+      <aside className="side-panel" style={{ justifyContent: 'center', alignItems: 'center', padding: 28 }}>
+        <Cpu size={32} color="#64748b" />
+        <p style={{ color: 'var(--text-secondary)', fontSize: 13.5, textAlign: 'center', marginTop: 12 }}>
+          Select a Raspberry Pi node on the map to inspect its controls, attached hardware, GPIO pinout, and trends.
+        </p>
+      </aside>
+    );
+  }
+
+  const canControl = device.permissions.can_control;
+  const canConfigure = device.permissions.can_configure;
+
+  const startEditMeta = () => {
+    setDraftName(device.name);
+    setDraftRoom(device.room);
+    setEditingMeta(true);
+  };
+
+  const saveEditMeta = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (draftName.trim()) {
+      onUpdateDeviceMeta(device.id, draftName.trim(), draftRoom.trim() || 'Unassigned');
+    }
+    setEditingMeta(false);
+  };
+
+  const formatPinList = (comp: DeviceComponent) =>
+    comp.pins.map((p) => `GP${p.gpio}`).join(', ');
+
+  const handleExportDevice = async () => {
+    try {
+      const bp = await api.exportDevice(device.id);
+      const slug = device.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      const blob = new Blob([JSON.stringify(bp, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `mcuhive-device-${slug || device.id}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setToolMsg({ kind: 'err', text: e instanceof Error ? e.message : 'Export failed' });
+    }
+  };
+
+  const handleRunI2cScan = async () => {
+    setToolMsg(null);
+    setScanningI2c(true);
+    try {
+      const res = await api.scanI2c(device.id, i2cSda, i2cScl);
+      setI2cResults(res.devices);
+      setToolMsg({
+        kind: 'ok',
+        text: `Scanned I2C on GP${res.sda_gpio}/GP${res.scl_gpio}: found ${res.devices.length} device(s).`,
+      });
+    } catch (e) {
+      setToolMsg({ kind: 'err', text: e instanceof Error ? e.message : 'I2C scan failed' });
+    } finally {
+      setScanningI2c(false);
+    }
+  };
+
+  const handleRunPinTest = async () => {
+    setToolMsg(null);
+    setTestingPin(true);
+    try {
+      const res = await api.pinTest(device.id, {
+        gpio: testGpio,
+        mode: testMode,
+        value: testMode === 'pwm' ? testPwmPct : undefined,
+        duration_ms: testMode === 'pulse' ? 500 : undefined,
+      });
+      if (!res.ok) {
+        setToolMsg({ kind: 'err', text: res.error ?? 'Pin test failed' });
+      } else {
+        const valText = res.value != null ? ` → value: ${res.value}` : '';
+        setPinTestLog(`GP${res.gpio} (${res.mode})${valText}`);
+        setToolMsg({ kind: 'ok', text: `Pin test executed on GP${res.gpio} (${res.mode})${valText}` });
+      }
+    } catch (e) {
+      setToolMsg({ kind: 'err', text: e instanceof Error ? e.message : 'Pin test failed' });
+    } finally {
+      setTestingPin(false);
+    }
+  };
+
+  const handlePushOta = async () => {
+    setToolMsg(null);
+    setPushingOta(true);
+    try {
+      const res = await api.pushOta(device.id);
+      setToolMsg({ kind: 'ok', text: `OTA v${res.version}: ${res.message}` });
+    } catch (e) {
+      setToolMsg({ kind: 'err', text: e instanceof Error ? e.message : 'OTA update failed' });
+    } finally {
+      setPushingOta(false);
+    }
+  };
+
+  return (
+    <aside className="side-panel">
+      <div className="panel-header">
+        {editingMeta ? (
+          <form onSubmit={saveEditMeta} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="form-grid">
+              <input
+                className="input"
+                value={draftName}
+                onChange={(e) => setDraftName(e.target.value)}
+                placeholder="Device name"
+                autoFocus
+              />
+              <input
+                className="input"
+                value={draftRoom}
+                onChange={(e) => setDraftRoom(e.target.value)}
+                placeholder="Room"
+              />
+            </div>
+            <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-sm" onClick={() => setEditingMeta(false)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn btn-sm btn-primary">
+                Save
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="panel-header-row">
+            <div style={{ minWidth: 0 }}>
+              <h2 className="panel-title">
+                <span className={`status-dot ${device.online ? 'online' : 'offline'}`} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {device.name}
+                </span>
+              </h2>
+              <div className="panel-submeta" style={{ marginTop: 6 }}>
+                <span className="board-badge">
+                  {device.board_type === 'pico_2_w' ? 'Pico 2 W' : 'Pico W'}
+                </span>
+                <span>{device.room}</span>
+                {device.ip_address && <span className="mono">{device.ip_address}</span>}
+                {device.online && device.rssi != null && (
+                  <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Wifi size={12} color="var(--emerald)" />
+                    {device.rssi} dBm
+                  </span>
+                )}
+                {!canControl && (
+                  <span className="tag" style={{ fontSize: 10 }}>
+                    <Lock size={10} style={{ marginRight: 3 }} /> View Only
+                  </span>
+                )}
+                {canControl && !canConfigure && (
+                  <span className="tag" style={{ fontSize: 10 }}>
+                    Setpoints Only
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {canConfigure && (
+              <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                <button className="btn btn-icon btn-ghost" title="Rename / Room" onClick={startEditMeta}>
+                  <Edit3 size={14} />
+                </button>
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={() => onAddComponent(device)}
+                  title="Assign new hardware or purpose to pins"
+                >
+                  <Plus size={14} />
+                  Add Hardware
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="panel-tabs">
+        <button
+          className={`panel-tab ${tab === 'controls' ? 'active' : ''}`}
+          onClick={() => setTab('controls')}
+        >
+          Controls & Pins ({device.components.length})
+        </button>
+        <button
+          className={`panel-tab ${tab === 'trends' ? 'active' : ''}`}
+          onClick={() => setTab('trends')}
+        >
+          Trends
+        </button>
+        {canConfigure && (
+          <button
+            className={`panel-tab ${tab === 'tools' ? 'active' : ''}`}
+            onClick={() => setTab('tools')}
+          >
+            <Wrench size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+            Tools & Backup
+          </button>
+        )}
+      </div>
+
+      <div className="panel-body">
+        {tab === 'controls' ? (
+          <>
+            {device.components.length === 0 ? (
+              <div className="callout">
+                <strong>No purposes configured yet.</strong> Click <strong>Add Hardware</strong> to
+                assign pins on this Pico to a fan controller (Noctua / EMC2101), temperature sensor
+                (BME280, MCP9808, TMP36, DS18B20), relay board, or custom GPIO.
+              </div>
+            ) : (
+              device.components.map((comp) => {
+                const isFan = comp.kind === 'fan_controller';
+                const isPwm = comp.kind === 'pwm_output';
+                const isTemp = comp.kind === 'temperature_sensor' || comp.kind === 'analog_sensor';
+                const isRelay = comp.kind === 'relay_switch';
+
+                const currentSlider =
+                  sliderDrafts[comp.id] ?? comp.state.setpoint ?? comp.state.value ?? comp.config.min_value;
+
+                return (
+                  <div className="comp-card" key={comp.id}>
+                    <div className="comp-card-head">
+                      <div className="comp-card-name">
+                        <span
+                          className={`comp-icon ${
+                            isFan ? 'fan' : isTemp ? 'temp' : isRelay ? 'relay' : 'generic'
+                          }`}
+                        >
+                          {isFan ? (
+                            <Fan size={15} />
+                          ) : isTemp ? (
+                            <Thermometer size={15} />
+                          ) : isRelay ? (
+                            <Power size={15} />
+                          ) : isPwm ? (
+                            <Sliders size={15} />
+                          ) : (
+                            <Gauge size={15} />
+                          )}
+                        </span>
+                        <div>
+                          <div>{comp.name}</div>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 400 }}>
+                            {comp.hardware_label} · <span className="mono">{formatPinList(comp)}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {canConfigure && (
+                        <button
+                          className="btn btn-icon btn-ghost"
+                          title="Edit pins & calibration"
+                          onClick={() => onEditComponent(device, comp)}
+                        >
+                          <Pencil size={13} />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Fan Controller or PWM Slider */}
+                    {(isFan || isPwm) && (
+                      <>
+                        <div className="big-readout">
+                          <div className="mono">
+                            <span className="big-value">{Math.round(currentSlider)}</span>
+                            <span className="big-unit">{comp.config.unit}</span>
+                          </div>
+                          {comp.state.secondary_value != null && (
+                            <span className="secondary-pill mono">
+                              {Math.round(comp.state.secondary_value)}{' '}
+                              {comp.state.secondary_unit ?? 'RPM'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="slider-row">
+                          <input
+                            type="range"
+                            className="range-slider"
+                            min={comp.config.min_value}
+                            max={comp.config.max_value}
+                            step={1}
+                            disabled={!canControl}
+                            value={currentSlider}
+                            onChange={(e) =>
+                              setSliderDrafts((prev) => ({
+                                ...prev,
+                                [comp.id]: Number(e.target.value),
+                              }))
+                            }
+                            onMouseUp={(e) => {
+                              if (!canControl) return;
+                              const v = Number((e.target as HTMLInputElement).value);
+                              onSendCommand(device.id, comp.id, v);
+                              setSliderDrafts((prev) => {
+                                const next = { ...prev };
+                                delete next[comp.id];
+                                return next;
+                              });
+                            }}
+                            onTouchEnd={(e) => {
+                              if (!canControl) return;
+                              const v = Number((e.target as HTMLInputElement).value);
+                              onSendCommand(device.id, comp.id, v);
+                              setSliderDrafts((prev) => {
+                                const next = { ...prev };
+                                delete next[comp.id];
+                                return next;
+                              });
+                            }}
+                          />
+                          <div className="preset-row">
+                            {[0, 25, 50, 75, 100].map((pct) => (
+                              <button
+                                key={pct}
+                                disabled={!canControl}
+                                className={`preset-btn mono ${
+                                  Math.round(currentSlider) === pct ? 'active' : ''
+                                }`}
+                                onClick={() => onSendCommand(device.id, comp.id, pct)}
+                              >
+                                {pct === 0 ? 'OFF' : `${pct}%`}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    {/* Temperature / Analog Readback */}
+                    {isTemp && (
+                      <>
+                        <div className="big-readout">
+                          <div className="mono" style={{ color: 'var(--amber-text)' }}>
+                            <span className="big-value">
+                              {comp.state.value != null ? comp.state.value.toFixed(1) : '—'}
+                            </span>
+                            <span className="big-unit">{comp.config.unit}</span>
+                          </div>
+                          {comp.state.secondary_value != null && (
+                            <span className="secondary-pill mono">
+                              {comp.state.secondary_value.toFixed(1)}{' '}
+                              {comp.state.secondary_unit ?? ''}
+                            </span>
+                          )}
+                        </div>
+                        <div className="formula-note mono">
+                          <span>
+                            {comp.state.raw_value != null
+                              ? `raw: ${comp.state.raw_value}`
+                              : 'awaiting sample'}
+                          </span>
+                          <span>
+                            ×{comp.config.scale}{' '}
+                            {comp.config.offset >= 0
+                              ? `+ ${comp.config.offset}`
+                              : `- ${Math.abs(comp.config.offset)}`}
+                          </span>
+                        </div>
+                      </>
+                    )}
+
+                    {/* Relay Switch */}
+                    {isRelay && (
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <span
+                          className="mono"
+                          style={{
+                            fontSize: 18,
+                            fontWeight: 700,
+                            color:
+                              (comp.state.setpoint ?? comp.state.value ?? 0) > 0.5
+                                ? 'var(--emerald)'
+                                : 'var(--text-muted)',
+                          }}
+                        >
+                          {(comp.state.setpoint ?? comp.state.value ?? 0) > 0.5 ? 'ACTIVE (ON)' : 'OFF'}
+                        </span>
+                        <button
+                          disabled={!canControl}
+                          className={`btn ${
+                            (comp.state.setpoint ?? comp.state.value ?? 0) > 0.5
+                              ? 'btn-danger'
+                              : 'btn-emerald'
+                          }`}
+                          onClick={() => {
+                            const currentlyOn = (comp.state.setpoint ?? comp.state.value ?? 0) > 0.5;
+                            onSendCommand(device.id, comp.id, currentlyOn ? 0 : 1);
+                          }}
+                        >
+                          <Power size={14} />
+                          {(comp.state.setpoint ?? comp.state.value ?? 0) > 0.5 ? 'Turn Off' : 'Turn On'}
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Digital Input */}
+                    {comp.kind === 'digital_input' && (
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <span className="tag mono">
+                          {(comp.state.value ?? 0) > 0.5 ? 'HIGH / OPEN' : 'LOW / CLOSED'}
+                        </span>
+                        <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                          Live GPIO Input
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+
+            {/* Dropdown Info Panel: Pins in Use & Connected Hardware */}
+            <div className="drawer-box">
+              <button className="drawer-toggle" onClick={() => setDrawerOpen((o) => !o)}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                  {drawerOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                  Hardware & Pins in Use
+                </span>
+                <span className="tag mono">
+                  {device.components.reduce((acc, c) => acc + c.pins.length, 0)} pins mapped
+                </span>
+              </button>
+
+              {drawerOpen && (
+                <div className="drawer-content">
+                  {device.components.length === 0 ? (
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', paddingTop: 10 }}>
+                      All 26 GPIO pins are currently unassigned.
+                    </div>
+                  ) : (
+                    device.components.map((comp) => {
+                      const catItem = comp.catalog_id
+                        ? catalog.find((c) => c.id === comp.catalog_id)
+                        : undefined;
+                      const companions = catItem?.companion_hardware ?? [];
+
+                      return (
+                        <div className="hw-row" key={comp.id}>
+                          <div className="hw-row-top">
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 12.5, fontWeight: 600, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                                <span className="mono" style={{ color: 'var(--accent)' }}>
+                                  Pins {comp.pins.map((p) => p.gpio).join(', ')}
+                                </span>
+                                <span>— {comp.hardware_label}</span>
+                                {catItem?.purchase_url && (
+                                  <a
+                                    href={catItem.purchase_url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="buy-link"
+                                    style={{ fontSize: 10, padding: '1px 6px' }}
+                                  >
+                                    {catItem.vendor ?? 'Buy'} <ExternalLink size={10} />
+                                  </a>
+                                )}
+                              </div>
+                              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                                Purpose: {comp.name}
+                                {catItem ? ` · ${catItem.supply_voltage}` : ''}
+                              </div>
+                            </div>
+                            {canConfigure && (
+                              <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                                <button
+                                  className="btn btn-icon btn-ghost"
+                                  title="Edit hardware"
+                                  onClick={() => onEditComponent(device, comp)}
+                                >
+                                  <Pencil size={12} />
+                                </button>
+                                <button
+                                  className="btn btn-icon btn-ghost"
+                                  title="Remove hardware"
+                                  onClick={() => onDeleteComponent(device.id, comp.id)}
+                                  style={{ color: 'var(--rose)' }}
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          <div className="pin-badges">
+                            {comp.pins.map((p) => {
+                              const live = device.pin_states[String(p.gpio)];
+                              return (
+                                <span key={`${p.role}-${p.gpio}`} className="pin-pill mono">
+                                  GP{p.gpio} ({p.role} · {p.mode})
+                                  {live ? ` = ${live.value}` : ''}
+                                </span>
+                              );
+                            })}
+                          </div>
+                          {companions.length > 0 && (
+                            <div className="companion-box" style={{ marginTop: 4 }}>
+                              <div className="companion-header">
+                                <Layers size={11} />
+                                Secondary / Companion Boards ({companions.length})
+                              </div>
+                              {companions.map((sub, i) => (
+                                <div className="companion-item" key={i}>
+                                  <div className="companion-item-top">
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                      <span className={sub.required ? 'badge-required' : 'badge-optional'}>
+                                        {sub.required ? 'Required' : 'Optional'}
+                                      </span>
+                                      <strong style={{ fontSize: 11.5 }}>{sub.name}</strong>
+                                    </div>
+                                    {sub.purchase_url && (
+                                      <a
+                                        href={sub.purchase_url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="buy-link"
+                                        style={{ fontSize: 10, padding: '1px 6px' }}
+                                      >
+                                        Buy ({sub.vendor ?? 'Store'}) <ExternalLink size={10} />
+                                      </a>
+                                    )}
+                                  </div>
+                                  <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                                    {sub.connection}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+
+                  <PicoPinout
+                    boardType={device.board_type}
+                    components={device.components}
+                    pinStates={device.pin_states}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Footer Device Actions */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                paddingTop: 8,
+                borderTop: 'var(--border-width) solid var(--border)',
+                fontSize: 11.5,
+                color: 'var(--text-muted)',
+                flexWrap: 'wrap',
+                gap: 8,
+              }}
+            >
+              <span className="mono">
+                ID: {device.id}
+                {device.firmware_version ? ` · fw ${device.firmware_version}` : ''}
+              </span>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  className="btn btn-sm"
+                  onClick={handleExportDevice}
+                  title="Export this Pico's pin & hardware config to JSON for backup or replacement"
+                >
+                  <Download size={12} />
+                  Export JSON
+                </button>
+                {canConfigure && (
+                  <>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => onReplaceDevice(device)}
+                      title="Flash a replacement Pico with a fresh token while keeping all pins, hardware, and history"
+                    >
+                      <Usb size={12} />
+                      Replace / Re-Flash
+                    </button>
+                    <button
+                      className="btn btn-sm btn-danger"
+                      onClick={() => {
+                        if (window.confirm(`Remove '${device.name}' and its telemetry history?`)) {
+                          onDeleteDevice(device.id);
+                        }
+                      }}
+                    >
+                      <Trash2 size={12} />
+                      Remove Pi
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </>
+        ) : tab === 'trends' ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <TrendChart
+              device={device}
+              points={telemetry}
+              window={trendWindow}
+              onWindowChange={onTrendWindowChange}
+              height={260}
+            />
+            <div className="callout" style={{ fontSize: 12 }}>
+              <Activity size={13} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+              Click any series pill in the legend to isolate a single temperature probe, fan speed
+              setpoint, or tachometer RPM curve. Hover over the graph to inspect exact values.
+            </div>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {toolMsg && (
+              <div className={`callout ${toolMsg.kind === 'err' ? 'error' : 'success'}`}>
+                {toolMsg.text}
+              </div>
+            )}
+
+            {/* Backup & Hardware Replacement */}
+            <div className="comp-card">
+              <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <RefreshCw size={14} color="var(--accent)" />
+                Backup & Faulty Hardware Replacement
+              </div>
+              <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                Export this Pico's portable hardware & pin blueprint (no secrets included), or
+                re-flash a replacement board with a rotated token while keeping every attached
+                sensor, fan controller, and trend chart.
+              </p>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button className="btn btn-sm" onClick={handleExportDevice}>
+                  <Download size={13} /> Export Device Blueprint JSON
+                </button>
+                <button className="btn btn-sm btn-primary" onClick={() => onReplaceDevice(device)}>
+                  <Usb size={13} /> Replace / Re-Flash This Pico
+                </button>
+              </div>
+            </div>
+
+            {/* Live I2C Bus Scanner */}
+            <div className="comp-card">
+              <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Radar size={14} color="var(--accent)" />
+                Live I2C Bus Scanner & Auto-Detection
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {[
+                  { label: 'GP0 / GP1', sda: 0, scl: 1 },
+                  { label: 'GP4 / GP5', sda: 4, scl: 5 },
+                  { label: 'GP6 / GP7', sda: 6, scl: 7 },
+                ].map((pair) => (
+                  <button
+                    key={pair.label}
+                    type="button"
+                    className={`preset-btn mono ${i2cSda === pair.sda && i2cScl === pair.scl ? 'active' : ''}`}
+                    style={{ flex: 'none', padding: '4px 9px' }}
+                    onClick={() => {
+                      setI2cSda(pair.sda);
+                      setI2cScl(pair.scl);
+                    }}
+                  >
+                    {pair.label}
+                  </button>
+                ))}
+              </div>
+              <div className="form-grid">
+                <div className="field">
+                  <label>SDA GPIO</label>
+                  <select className="select mono" value={i2cSda} onChange={(e) => setI2cSda(Number(e.target.value))}>
+                    {validGpios.map((g) => (
+                      <option key={g} value={g}>GP{g}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label>SCL GPIO</label>
+                  <select className="select mono" value={i2cScl} onChange={(e) => setI2cScl(Number(e.target.value))}>
+                    {validGpios.map((g) => (
+                      <option key={g} value={g}>GP{g}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <button
+                className="btn btn-sm btn-primary"
+                disabled={!device.online || scanningI2c}
+                onClick={handleRunI2cScan}
+              >
+                <Radar size={13} />
+                {scanningI2c ? 'Scanning I2C Bus…' : device.online ? 'Scan I2C Bus' : 'Device Offline'}
+              </button>
+              {i2cResults && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {i2cResults.length === 0 ? (
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      No I2C devices responded on GP{i2cSda} / GP{i2cScl}.
+                    </div>
+                  ) : (
+                    i2cResults.map((hit) => (
+                      <div className="companion-item" key={hit.address}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span className="pin-pill mono">{hit.hex}</span>
+                          <span style={{ fontSize: 12, fontWeight: 600 }}>
+                            {hit.possible_hardware.join(' / ')}
+                          </span>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Interactive Raw Pin Tester */}
+            <div className="comp-card">
+              <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Zap size={14} color="var(--amber)" />
+                Interactive Wiring / Pin-Test Mode
+              </div>
+              <div className="form-grid">
+                <div className="field">
+                  <label>GPIO Pin</label>
+                  <select className="select mono" value={testGpio} onChange={(e) => setTestGpio(Number(e.target.value))}>
+                    {validGpios.map((g) => (
+                      <option key={g} value={g}>
+                        GP{g}{g >= 26 ? ` (ADC${g - 26})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label>Test Action</label>
+                  <select
+                    className="select"
+                    value={testMode}
+                    onChange={(e) => setTestMode(e.target.value as 'read' | 'pulse' | 'high' | 'low' | 'pwm')}
+                  >
+                    <option value="read">Read (Digital / ADC Voltage)</option>
+                    <option value="pulse">Pulse HIGH (500 ms)</option>
+                    <option value="high">Drive HIGH (3.3V)</option>
+                    <option value="low">Drive LOW (0V)</option>
+                    <option value="pwm">Test PWM Output (%)</option>
+                  </select>
+                </div>
+              </div>
+              {testMode === 'pwm' && (
+                <div className="field">
+                  <label>PWM Duty Cycle ({testPwmPct}%)</label>
+                  <input
+                    type="range"
+                    className="range-slider"
+                    min={0}
+                    max={100}
+                    value={testPwmPct}
+                    onChange={(e) => setTestPwmPct(Number(e.target.value))}
+                  />
+                </div>
+              )}
+              <button
+                className="btn btn-sm"
+                disabled={!device.online || testingPin}
+                onClick={handleRunPinTest}
+              >
+                <Zap size={13} />
+                {testingPin ? 'Running Pin Test…' : device.online ? 'Run Live Pin Test' : 'Device Offline'}
+              </button>
+              {pinTestLog && (
+                <div className="mono" style={{ fontSize: 12, color: 'var(--emerald)' }}>
+                  Result: {pinTestLog}
+                </div>
+              )}
+            </div>
+
+            {/* Phase 5: Hardware Watchdog, Crash Diagnostics & Disconnected Edge Failsafes */}
+            <div className="comp-card">
+              <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                {device.diagnostics?.reset_reason === 'watchdog' ? (
+                  <ShieldAlert size={14} color="var(--rose)" />
+                ) : (
+                  <ShieldCheck size={14} color="var(--emerald)" />
+                )}
+                Watchdog, Diagnostics &amp; Edge Failsafes
+              </div>
+              <div
+                className="mono"
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: 6,
+                  fontSize: 11.5,
+                  background: 'var(--bg-elevated)',
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  border: '1px solid var(--border)',
+                }}
+              >
+                <div>
+                  Reset:{' '}
+                  <strong
+                    style={{
+                      color:
+                        device.diagnostics?.reset_reason === 'watchdog'
+                          ? 'var(--rose)'
+                          : 'var(--text-primary)',
+                    }}
+                  >
+                    {device.diagnostics?.reset_reason ?? 'unknown'}
+                  </strong>
+                </div>
+                <div>
+                  Boots: <strong>{device.diagnostics?.boot_count ?? 0}</strong>
+                </div>
+                <div>
+                  Uptime:{' '}
+                  <strong>
+                    {device.diagnostics?.uptime_s != null
+                      ? `${Math.floor(device.diagnostics.uptime_s / 60)}m ${device.diagnostics.uptime_s % 60}s`
+                      : '—'}
+                  </strong>
+                </div>
+                <div>
+                  Free RAM:{' '}
+                  <strong>
+                    {device.diagnostics?.free_mem_bytes != null
+                      ? `${Math.round(device.diagnostics.free_mem_bytes / 1024)} KB`
+                      : '—'}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="form-grid" style={{ marginTop: 4 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={safetyDraft.watchdog_enabled}
+                    onChange={(e) =>
+                      setSafetyDraft((prev) => ({ ...prev, watchdog_enabled: e.target.checked }))
+                    }
+                  />
+                  Hardware WDT
+                </label>
+                <div className="field">
+                  <label>WDT Timeout (ms, max 8300)</label>
+                  <input
+                    type="number"
+                    min={1000}
+                    max={8300}
+                    step={500}
+                    value={safetyDraft.watchdog_timeout_ms}
+                    onChange={(e) =>
+                      setSafetyDraft((prev) => ({
+                        ...prev,
+                        watchdog_timeout_ms: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="form-grid">
+                <div className="field">
+                  <label>Local Failsafe After (sec)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={3600}
+                    value={safetyDraft.offline_timeout_s}
+                    onChange={(e) =>
+                      setSafetyDraft((prev) => ({
+                        ...prev,
+                        offline_timeout_s: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label>Offline Alert Delay (sec)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={3600}
+                    value={safetyDraft.offline_alert_delay_s}
+                    onChange={(e) =>
+                      setSafetyDraft((prev) => ({
+                        ...prev,
+                        offline_alert_delay_s: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Per-actuator disconnected fallback editor */}
+              {device.components
+                .filter(
+                  (c) =>
+                    c.kind === 'fan_controller' ||
+                    c.kind === 'pwm_output' ||
+                    c.kind === 'relay_switch',
+                )
+                .map((act) => {
+                  const fb: ComponentFallback =
+                    safetyDraft.fallbacks.find((f) => f.component_id === act.id) ?? {
+                      component_id: act.id,
+                      mode: 'hold_last',
+                      fixed_value: act.kind === 'relay_switch' ? 0 : 50,
+                      sensor_component_id: null,
+                      curve_points: [
+                        [70, 25],
+                        [85, 100],
+                      ],
+                    };
+                  const localSensors = device.components.filter(
+                    (c) => c.kind === 'temperature_sensor' || c.kind === 'analog_sensor',
+                  );
+                  const upsertFallback = (patch: Partial<ComponentFallback>) => {
+                    const nextFb: ComponentFallback = { ...fb, ...patch };
+                    setSafetyDraft((prev) => ({
+                      ...prev,
+                      fallbacks: [
+                        ...prev.fallbacks.filter((f) => f.component_id !== act.id),
+                        nextFb,
+                      ],
+                    }));
+                  };
+                  return (
+                    <div
+                      key={act.id}
+                      style={{
+                        background: 'var(--bg-elevated)',
+                        border: '1px solid var(--border)',
+                        borderRadius: 8,
+                        padding: 8,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ fontSize: 12, fontWeight: 600 }}>
+                        Offline Fallback: {act.name}
+                      </div>
+                      <select
+                        className="select"
+                        value={fb.mode}
+                        onChange={(e) => upsertFallback({ mode: e.target.value })}
+                      >
+                        <option value="hold_last">Hold Last Commanded Setpoint</option>
+                        <option value="fixed_setpoint">Fixed Safe Setpoint</option>
+                        {localSensors.length > 0 && (
+                          <option value="local_thermostat">Local Failsafe Thermostat Curve</option>
+                        )}
+                      </select>
+                      {fb.mode === 'fixed_setpoint' && (
+                        <div className="field">
+                          <label>Safe Setpoint ({act.config.unit || '0/1'})</label>
+                          <input
+                            type="number"
+                            value={fb.fixed_value ?? 50}
+                            onChange={(e) =>
+                              upsertFallback({ fixed_value: Number(e.target.value) })
+                            }
+                          />
+                        </div>
+                      )}
+                      {fb.mode === 'local_thermostat' && localSensors.length > 0 && (
+                        <div className="field">
+                          <label>Local Sensor on this Pico (70°→25%, 85°→100%)</label>
+                          <select
+                            className="select"
+                            value={fb.sensor_component_id ?? localSensors[0].id}
+                            onChange={(e) =>
+                              upsertFallback({
+                                sensor_component_id: e.target.value,
+                                curve_points: fb.curve_points.length
+                                  ? fb.curve_points
+                                  : [
+                                      [70, 25],
+                                      [85, 100],
+                                    ],
+                              })
+                            }
+                          >
+                            {localSensors.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name} ({s.config.unit})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+              <button
+                className="btn btn-sm btn-primary"
+                disabled={savingSafety}
+                onClick={async () => {
+                  setSavingSafety(true);
+                  setToolMsg(null);
+                  try {
+                    const updated = await api.updateDeviceSafety(device.id, safetyDraft);
+                    onDeviceUpdated?.(updated);
+                    setToolMsg({
+                      kind: 'ok',
+                      text: device.online
+                        ? 'Watchdog & edge failsafes saved and synced to Pico flash!'
+                        : 'Watchdog & edge failsafes saved (will sync on next Pico connect).',
+                    });
+                  } catch (ex) {
+                    setToolMsg({
+                      kind: 'err',
+                      text: ex instanceof Error ? ex.message : 'Failed to save safety config',
+                    });
+                  } finally {
+                    setSavingSafety(false);
+                  }
+                }}
+              >
+                <ShieldCheck size={13} />
+                {savingSafety ? 'Saving Safety Config…' : 'Save & Sync Safety to Pico'}
+              </button>
+            </div>
+
+            {/* OTA MicroPython Agent & Driver Update */}
+            <div className="comp-card">
+              <div style={{ fontWeight: 700, fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <UploadCloud size={14} color="var(--emerald)" />
+                OTA MicroPython Agent & Drivers Update
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                Current reported firmware:{' '}
+                <code className="mono">{device.firmware_version ?? 'unknown'}</code> · Server
+                bundled agent: <code className="mono">0.6.0-mpy</code> (includes{' '}
+                <code className="mono">drivers.py</code>, hardware watchdog &amp; autonomous edge
+                failsafe support).
+              </div>
+              <button
+                className="btn btn-sm btn-emerald"
+                disabled={!device.online || pushingOta}
+                onClick={handlePushOta}
+              >
+                <UploadCloud size={13} />
+                {pushingOta ? 'Pushing OTA Over Wi-Fi…' : device.online ? 'Push OTA Update & Reboot Pico' : 'Device Offline'}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};

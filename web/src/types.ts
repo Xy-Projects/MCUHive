@@ -1,0 +1,421 @@
+export type ThemeMode = 'dark' | 'light' | 'hc-dark' | 'hc-light';
+export type ThemeAccent = 'red' | 'orange' | 'yellow' | 'green' | 'blue' | 'purple';
+
+export interface EffectivePermissions {
+  can_view: boolean;
+  can_control: boolean;
+  can_configure: boolean;
+}
+
+export interface MapZone {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: string;
+}
+
+export interface Site {
+  id: string;
+  name: string;
+  description: string;
+  default_wifi_ssid: string;
+  has_wifi_password: boolean;
+  server_ws_url: string;
+  timezone: string;
+  telemetry_interval_ms: number;
+  floorplan_data_url: string;
+  zones: MapZone[];
+  created_at: string;
+  permissions: EffectivePermissions;
+}
+
+export interface DeviceGroup {
+  id: string;
+  site_id: string;
+  name: string;
+  description: string;
+  device_ids: string[];
+  created_at: string;
+}
+
+export interface User {
+  id: string;
+  username: string;
+  display_name: string;
+  is_owner: boolean;
+  disabled: boolean;
+  theme_mode: ThemeMode;
+  theme_accent: ThemeAccent;
+  created_at: string;
+}
+
+export interface SiteAccessGrant {
+  site_id: string;
+  can_view: boolean;
+  can_control: boolean;
+  can_configure: boolean;
+}
+
+export interface DevicePermissionOverride {
+  device_id: string;
+  can_view: boolean;
+  can_control: boolean;
+  can_configure: boolean;
+}
+
+export interface UserWithPermissions extends User {
+  site_access: SiteAccessGrant[];
+  device_overrides: DevicePermissionOverride[];
+}
+
+export interface AuthStatusResponse {
+  initialized: boolean;
+  user: User | null;
+  sites: Site[];
+}
+
+export type ComponentKind =
+  | 'fan_controller'
+  | 'temperature_sensor'
+  | 'humidity_sensor'
+  | 'relay_switch'
+  | 'pwm_output'
+  | 'analog_sensor'
+  | 'digital_input'
+  | 'status_led';
+
+export interface PinBinding {
+  role: string;
+  gpio: number;
+  mode: string;
+}
+
+export type CalibrationCurve =
+  | { type: 'linear' }
+  | { type: 'polynomial'; coeffs: number[] }
+  | { type: 'lookup_table'; points: [number, number][] }
+  | {
+      type: 'steinhart_hart';
+      a: number;
+      b: number;
+      c: number;
+      r_series_ohms: number;
+      v_ref: number;
+      output_fahrenheit: boolean;
+    };
+
+export interface ComponentConfig {
+  unit: string;
+  scale: number;
+  offset: number;
+  min_value: number;
+  max_value: number;
+  pwm_freq_hz?: number | null;
+  poll_interval_ms?: number | null;
+  invert: boolean;
+  calibration?: CalibrationCurve | null;
+}
+
+export interface ComponentState {
+  value?: number | null;
+  raw_value?: number | null;
+  setpoint?: number | null;
+  secondary_value?: number | null;
+  secondary_unit?: string | null;
+  updated_at?: string | null;
+}
+
+export interface DeviceComponent {
+  id: string;
+  device_id: string;
+  catalog_id?: string | null;
+  name: string;
+  hardware_label: string;
+  kind: ComponentKind;
+  pins: PinBinding[];
+  config: ComponentConfig;
+  state: ComponentState;
+}
+
+export interface PinLiveState {
+  mode: string;
+  value: number;
+}
+
+export interface ComponentFallback {
+  component_id: string;
+  mode: 'hold_last' | 'fixed_setpoint' | 'local_thermostat' | string;
+  fixed_value?: number | null;
+  sensor_component_id?: string | null;
+  curve_points: [number, number][];
+}
+
+export interface DeviceSafetyConfig {
+  watchdog_enabled: boolean;
+  watchdog_timeout_ms: number;
+  offline_timeout_s: number;
+  offline_alert_enabled: boolean;
+  offline_alert_delay_s: number;
+  fallbacks: ComponentFallback[];
+}
+
+export interface DeviceDiagnostics {
+  uptime_s?: number | null;
+  boot_count: number;
+  reset_reason?: string | null;
+  last_reboot_at?: string | null;
+  free_mem_bytes?: number | null;
+  failsafe_active: boolean;
+}
+
+export interface Device {
+  id: string;
+  site_id: string;
+  name: string;
+  board_type: string;
+  online: boolean;
+  last_seen?: string | null;
+  ip_address?: string | null;
+  rssi?: number | null;
+  firmware_version?: string | null;
+  map_x: number;
+  map_y: number;
+  room: string;
+  notes: string;
+  created_at: string;
+  components: DeviceComponent[];
+  pin_states: Record<string, PinLiveState>;
+  permissions: EffectivePermissions;
+  safety?: DeviceSafetyConfig;
+  diagnostics?: DeviceDiagnostics;
+}
+
+export interface TelemetryPoint {
+  id: number;
+  device_id: string;
+  component_id: string;
+  metric: string;
+  value: number;
+  unit: string;
+  timestamp: string;
+}
+
+export interface PinRequirement {
+  role: string;
+  label: string;
+  mode: string;
+  recommended_gpio: number;
+  allowed_gpios: number[];
+  required: boolean;
+}
+
+export interface CompanionHardware {
+  name: string;
+  role: string;
+  required: boolean;
+  connection: string;
+  purchase_url?: string | null;
+  vendor?: string | null;
+}
+
+export interface CatalogHardware {
+  id: string;
+  name: string;
+  manufacturer: string;
+  part_number: string;
+  category: string;
+  kind: ComponentKind;
+  description: string;
+  supply_voltage: string;
+  wiring_notes: string;
+  formula_description: string;
+  driver_hint: string;
+  purchase_url?: string | null;
+  vendor?: string | null;
+  pin_requirements: PinRequirement[];
+  companion_hardware: CompanionHardware[];
+  default_config: ComponentConfig;
+  secondary_unit?: string | null;
+  custom?: boolean;
+}
+
+export interface CatalogResponse {
+  items: CatalogHardware[];
+  valid_gpios: number[];
+  adc_gpios: number[];
+}
+
+export interface CatalogRecommendation {
+  catalog_item: CatalogHardware;
+  recommended_pins: PinBinding[];
+  used_gpios: number[];
+}
+
+export interface ProvisionPrepareResponse {
+  device: Device;
+  site_id: string;
+  site_name: string;
+  token: string;
+  config_json: string;
+  files: Record<string, string>;
+  uf2_download_url: string;
+  uf2_board_label: string;
+  replaced_existing: boolean;
+  restored_components: number;
+}
+
+export interface ComponentBlueprint {
+  catalog_id?: string | null;
+  name: string;
+  hardware_label: string;
+  kind: ComponentKind;
+  pins: PinBinding[];
+  config: ComponentConfig;
+  secondary_unit?: string | null;
+  default_setpoint?: number | null;
+}
+
+export interface DeviceBlueprint {
+  schema_version: number;
+  blueprint_kind: string;
+  exported_at: string;
+  source_device_id?: string | null;
+  name: string;
+  board_type: string;
+  room: string;
+  map_x: number;
+  map_y: number;
+  notes: string;
+  components: ComponentBlueprint[];
+}
+
+export interface SiteBlueprintMeta {
+  name: string;
+  description: string;
+  default_wifi_ssid: string;
+  server_ws_url: string;
+  timezone: string;
+  telemetry_interval_ms: number;
+}
+
+export interface SiteBlueprint {
+  schema_version: number;
+  blueprint_kind: string;
+  exported_at: string;
+  source_site_id?: string | null;
+  site: SiteBlueprintMeta;
+  devices: DeviceBlueprint[];
+}
+
+export interface DetectedI2cDevice {
+  address: number;
+  hex: string;
+  possible_hardware: string[];
+}
+
+export interface LocalUsbDrive {
+  path: string;
+  label: string;
+  board_hint: string;
+}
+
+export interface AutomationRule {
+  id: string;
+  site_id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  rule_type: 'curve' | 'threshold' | string;
+  source_device_id: string;
+  source_component_id: string;
+  target_device_id: string;
+  target_component_id: string;
+  curve_points: [number, number][];
+  operator: 'gt' | 'gte' | 'lt' | 'lte' | string;
+  threshold: number;
+  hysteresis: number;
+  action_value: number;
+  reset_value?: number | null;
+  min_delta: number;
+  cooldown_s: number;
+  last_triggered_at?: string | null;
+  last_output_value?: number | null;
+  trigger_count: number;
+  created_at: string;
+}
+
+export interface NotificationChannel {
+  id: string;
+  site_id: string;
+  name: string;
+  channel_type: 'webhook' | 'discord' | 'ntfy' | 'email_smtp' | string;
+  enabled: boolean;
+  target_url: string;
+  has_auth_secret: boolean;
+  email_to?: string | null;
+  email_from?: string | null;
+  created_at: string;
+}
+
+export interface AlertRule {
+  id: string;
+  site_id: string;
+  name: string;
+  enabled: boolean;
+  condition_type: 'sensor_high' | 'sensor_low' | 'device_offline' | 'watchdog_reboot' | string;
+  device_id?: string | null;
+  component_id?: string | null;
+  threshold?: number | null;
+  severity: 'info' | 'warning' | 'critical' | string;
+  cooldown_s: number;
+  last_fired_at?: string | null;
+  created_at: string;
+}
+
+export interface AlertEvent {
+  id: number;
+  site_id: string;
+  rule_id?: string | null;
+  device_id?: string | null;
+  severity: 'info' | 'warning' | 'critical' | string;
+  title: string;
+  message: string;
+  acknowledged: boolean;
+  acknowledged_by?: string | null;
+  acknowledged_at?: string | null;
+  created_at: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  site_id?: string | null;
+  device_id?: string | null;
+  actor_user_id?: string | null;
+  actor_name: string;
+  category: string;
+  action: string;
+  summary: string;
+  details_json: string;
+  created_at: string;
+}
+
+export type UiWsMessage =
+  | { type: 'snapshot'; devices: Device[] }
+  | { type: 'device_updated'; device: Device }
+  | { type: 'device_deleted'; device_id: string; site_id: string }
+  | {
+      type: 'telemetry';
+      device_id: string;
+      site_id: string;
+      rssi?: number | null;
+      last_seen: string;
+      pin_states: Record<string, PinLiveState>;
+      component_states: Record<string, ComponentState>;
+      points: TelemetryPoint[];
+    }
+  | { type: 'sites_changed' }
+  | { type: 'alert_created'; alert: AlertEvent }
+  | { type: 'audit_added'; entry: AuditLogEntry };

@@ -1,0 +1,11 @@
+{
+  "site_id": "site-home",
+  "site_name": "Home",
+  "device_id": "pico-office-01",
+  "token": "replace-with-token-from-mcuhive-ui",
+  "board_type": "pico_w",
+  "wifi_ssid": "YourWiFiNetwork",
+  "wifi_password": "YourWiFiPassword",
+  "server_url": "ws://192.168.1.100:8080/ws/device",
+  "telemetry_interval_ms": 2000
+}

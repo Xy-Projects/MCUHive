@@ -1,0 +1,664 @@
+# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython)
+# Supports:
+# - Zero-touch flash config-block bootstrap (patched UF2 sector) OR local config.json
+# - Site-bound WebSocket authentication (device_id + site_id + token)
+# - Dynamic pin, PWM, ADC, I2C, 1-Wire (DS18B20), NeoPixel, and Tachometer RPM binding
+# - Live I2C bus scanning, interactive pin-test mode, and OTA agent/driver self-updates
+# - Phase 5: Hardware watchdog timer, reboot diagnostics, and autonomous disconnected edge failsafes
+
+import gc
+import json
+import os
+import struct
+import time
+import machine
+import network
+from ws_client import WebSocketClient, WebSocketClosed
+
+try:
+    import drivers
+except ImportError:
+    drivers = None
+
+FIRMWARE_VERSION = "0.6.0-mpy"
+CONFIG_PATH = "config.json"
+FAILSAFE_PATH = "failsafe.json"
+BOOT_STATE_PATH = "boot_state.json"
+UF2_CFG_MAGIC = b"MCUHIVE_CFG1\x00"
+
+
+def detect_reset_reason():
+    try:
+        cause = machine.reset_cause()
+        if cause == getattr(machine, "WDT_RESET", -1):
+            return "watchdog"
+        if cause == getattr(machine, "PWRON_RESET", -1):
+            return "power_on"
+        if cause == getattr(machine, "SOFT_RESET", -1):
+            return "soft_reset"
+        if cause == getattr(machine, "DEEPSLEEP_RESET", -1):
+            return "deep_sleep"
+    except Exception:
+        pass
+    return "unknown"
+
+
+def increment_boot_count():
+    count = 0
+    try:
+        with open(BOOT_STATE_PATH, "r") as f:
+            count = int(json.load(f).get("boot_count", 0))
+    except Exception:
+        pass
+    count += 1
+    try:
+        with open(BOOT_STATE_PATH, "w") as f:
+            json.dump({"boot_count": count}, f)
+    except Exception:
+        pass
+    return count
+
+
+def save_local_failsafe(components_list, safety_cfg):
+    try:
+        with open(FAILSAFE_PATH, "w") as f:
+            json.dump({"components": components_list, "safety": safety_cfg}, f)
+    except Exception as e:
+        print("Failed saving local failsafe.json:", e)
+
+
+def load_local_failsafe():
+    try:
+        with open(FAILSAFE_PATH, "r") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def eval_local_curve(val, points):
+    if not points:
+        return 0.0
+    pts = sorted(points, key=lambda p: p[0])
+    if val <= pts[0][0]:
+        return float(pts[0][1])
+    if val >= pts[-1][0]:
+        return float(pts[-1][1])
+    for i in range(len(pts) - 1):
+        x0, y0 = float(pts[i][0]), float(pts[i][1])
+        x1, y1 = float(pts[i + 1][0]), float(pts[i + 1][1])
+        if x0 <= val <= x1:
+            if abs(x1 - x0) < 1e-6:
+                return y1
+            return y0 + ((val - x0) / (x1 - x0)) * (y1 - y0)
+    return float(pts[-1][1])
+
+
+def feed_wdt(wdt):
+    if wdt is not None:
+        try:
+            wdt.feed()
+        except Exception:
+            pass
+
+
+def detect_board_type():
+    try:
+        m = os.uname().machine.lower()
+        if "rp2350" in m or "pico 2" in m:
+            return "pico_2_w"
+    except Exception:
+        pass
+    return "pico_w"
+
+
+def _bootstrap_config_from_uf2_flash():
+    """If a custom MCUHive-patched UF2 wrote config to the reserved top flash sector, extract it to config.json."""
+    try:
+        import uctypes
+        board = detect_board_type()
+        addr = 0x103FF000 if board == "pico_2_w" else 0x101FF000
+        hdr = uctypes.bytes_at(addr, 21)
+        if not hdr.startswith(UF2_CFG_MAGIC):
+            return None
+        length, _crc = struct.unpack("<II", hdr[13:21])
+        if length == 0 or length > 3800:
+            return None
+        raw = uctypes.bytes_at(addr + 21, length)
+        cfg = json.loads(raw.decode("utf-8"))
+        with open(CONFIG_PATH, "w") as f:
+            json.dump(cfg, f)
+        print("Bootstrapped config.json from MCUHive UF2 flash sector!")
+        return cfg
+    except Exception:
+        return None
+
+
+def load_config():
+    try:
+        with open(CONFIG_PATH, "r") as f:
+            return json.load(f)
+    except OSError:
+        cfg = _bootstrap_config_from_uf2_flash()
+        if cfg is not None:
+            return cfg
+        raise
+
+
+class HardwareManager:
+    """Dynamically binds GPIO, PWM, ADC, I2C, 1-Wire, NeoPixel, and Tach pins from server sync_config."""
+
+    def __init__(self):
+        self.components = {}
+        self.handles = {}
+        self.i2c_buses = {}  # component_id -> SoftI2C
+        self.setpoints = {}
+        self.pulse_counts = {}
+        self.last_pulse_ms = {}
+        self.led = None
+        try:
+            self.led = machine.Pin("LED", machine.Pin.OUT)
+        except Exception:
+            pass
+
+    def set_status_led(self, on):
+        if self.led is not None:
+            try:
+                self.led.value(1 if on else 0)
+            except Exception:
+                pass
+
+    def _release_all(self):
+        for comp_handles in self.handles.values():
+            for h in comp_handles.values():
+                if hasattr(h, "deinit"):
+                    try:
+                        h.deinit()
+                    except Exception:
+                        pass
+                if hasattr(h, "irq"):
+                    try:
+                        h.irq(handler=None)
+                    except Exception:
+                        pass
+        self.handles.clear()
+        self.i2c_buses.clear()
+        self.pulse_counts.clear()
+        self.last_pulse_ms.clear()
+
+    def apply_config(self, components_list):
+        self._release_all()
+        self.components = {}
+        for comp in components_list:
+            cid = comp["id"]
+            self.components[cid] = comp
+            cfg = comp.get("config", {})
+            state = comp.get("state", {})
+            comp_handles = {}
+            sda_gpio = None
+            scl_gpio = None
+
+            for binding in comp.get("pins", []):
+                gpio = int(binding["gpio"])
+                role = binding["role"]
+                mode = binding["mode"]
+                try:
+                    if mode == "pwm":
+                        pwm = machine.PWM(machine.Pin(gpio))
+                        pwm.freq(int(cfg.get("pwm_freq_hz") or 25000))
+                        pwm.duty_u16(0)
+                        comp_handles[role] = pwm
+                    elif mode == "digital_out":
+                        pin = machine.Pin(gpio, machine.Pin.OUT)
+                        pin.value(1 if cfg.get("invert") else 0)
+                        comp_handles[role] = pin
+                    elif mode == "digital_in":
+                        pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
+                        comp_handles[role] = pin
+                    elif mode == "adc":
+                        comp_handles[role] = machine.ADC(machine.Pin(gpio))
+                    elif mode == "pulse_in":
+                        pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
+                        self.pulse_counts[gpio] = 0
+                        self.last_pulse_ms[gpio] = time.ticks_ms()
+
+                        def _make_irq(g):
+                            def _cb(_p):
+                                self.pulse_counts[g] = self.pulse_counts.get(g, 0) + 1
+                            return _cb
+
+                        pin.irq(trigger=machine.Pin.IRQ_FALLING, handler=_make_irq(gpio))
+                        comp_handles[role] = pin
+                    elif mode == "i2c_sda":
+                        sda_gpio = gpio
+                    elif mode == "i2c_scl":
+                        scl_gpio = gpio
+                    elif mode == "onewire":
+                        comp_handles[role] = gpio
+                    else:
+                        comp_handles[role] = machine.Pin(gpio, machine.Pin.IN)
+                except Exception as e:
+                    print("MCUHive pin bind error GP{}: {}".format(gpio, e))
+
+            if sda_gpio is not None and scl_gpio is not None and drivers is not None:
+                try:
+                    self.i2c_buses[cid] = drivers.make_i2c(sda_gpio, scl_gpio)
+                except Exception as e:
+                    print("MCUHive I2C init error on GP{}/GP{}: {}".format(sda_gpio, scl_gpio, e))
+
+            self.handles[cid] = comp_handles
+            sp = state.get("setpoint")
+            if sp is not None:
+                self.apply_setpoint(cid, float(sp))
+
+    def apply_setpoint(self, component_id, value):
+        comp = self.components.get(component_id)
+        if not comp:
+            return False
+        self.setpoints[component_id] = value
+        cfg = comp.get("config", {})
+        cat_id = comp.get("catalog_id") or ""
+        min_v = float(cfg.get("min_value", 0.0))
+        max_v = float(cfg.get("max_value", 100.0))
+        invert = bool(cfg.get("invert", False))
+        frac = 0.0
+        if max_v > min_v:
+            frac = max(0.0, min(1.0, (value - min_v) / (max_v - min_v)))
+
+        # Specialized I2C / NeoPixel actuators
+        if cat_id == "emc2101_fan" and component_id in self.i2c_buses and drivers:
+            try:
+                drivers.set_emc2101_pwm(self.i2c_buses[component_id], value)
+                return True
+            except Exception as e:
+                print("EMC2101 set error:", e)
+        if cat_id == "sparkfun_qwiic_relay" and component_id in self.i2c_buses and drivers:
+            try:
+                drivers.set_qwiic_relay(self.i2c_buses[component_id], value > 0.5)
+                return True
+            except Exception as e:
+                print("Qwiic relay error:", e)
+        if cat_id == "neopixel_ws2812b" and drivers:
+            for b in comp.get("pins", []):
+                try:
+                    drivers.set_neopixel_brightness(b["gpio"], value)
+                    return True
+                except Exception as e:
+                    print("NeoPixel error:", e)
+
+        comp_handles = self.handles.get(component_id, {})
+        for binding in comp.get("pins", []):
+            role = binding["role"]
+            mode = binding["mode"]
+            handle = comp_handles.get(role)
+            if handle is None:
+                continue
+            if mode == "pwm":
+                duty_frac = (1.0 - frac) if invert else frac
+                handle.duty_u16(int(duty_frac * 65535))
+            elif mode == "digital_out":
+                active = value > min_v
+                level = (0 if active else 1) if invert else (1 if active else 0)
+                handle.value(level)
+        return True
+
+    def read_telemetry(self):
+        pin_states = {}
+        comp_readings = []
+        now_ms = time.ticks_ms()
+
+        for cid, comp in self.components.items():
+            comp_handles = self.handles.get(cid, {})
+            kind = comp.get("kind", "")
+            cat_id = comp.get("catalog_id") or ""
+            raw_val = None
+            val = None
+            sec_val = None
+
+            # Specialized I2C / 1-Wire drivers
+            i2c = self.i2c_buses.get(cid)
+            if i2c is not None and drivers is not None:
+                try:
+                    if cat_id == "mcp9808_temp":
+                        raw_val = drivers.read_mcp9808_c(i2c)
+                    elif cat_id == "sht40_climate":
+                        raw_val, sec_val = drivers.read_sht40(i2c)
+                    elif cat_id == "aht20_climate":
+                        raw_val, sec_val = drivers.read_aht20(i2c)
+                    elif cat_id == "bme280_climate":
+                        raw_val = drivers.read_bme280(i2c)
+                    elif cat_id == "emc2101_fan":
+                        val = self.setpoints.get(cid, 0.0)
+                        sec_val = drivers.read_emc2101_rpm(i2c)
+                    elif cat_id == "ina219_power":
+                        raw_val, sec_val = drivers.read_ina219(i2c)
+                except Exception as e:
+                    print("I2C read error ({}): {}".format(cat_id, e))
+
+            for binding in comp.get("pins", []):
+                gpio = int(binding["gpio"])
+                role = binding["role"]
+                mode = binding["mode"]
+                handle = comp_handles.get(role)
+
+                if mode == "onewire" and drivers is not None:
+                    try:
+                        t_c = drivers.read_ds18b20_c(gpio)
+                        if t_c is not None:
+                            raw_val = t_c
+                            pin_states[str(gpio)] = {"mode": "onewire", "value": t_c}
+                    except Exception:
+                        pass
+                    continue
+
+                if handle is None:
+                    if mode in ("i2c_sda", "i2c_scl") and raw_val is not None:
+                        pin_states[str(gpio)] = {"mode": mode, "value": raw_val}
+                    continue
+
+                if mode == "adc":
+                    raw_u16 = handle.read_u16()
+                    volts = (raw_u16 / 65535.0) * 3.3
+                    pin_states[str(gpio)] = {"mode": "adc", "value": round(volts, 4)}
+                    raw_val = volts
+                elif mode == "digital_in":
+                    v = handle.value()
+                    pin_states[str(gpio)] = {"mode": "digital_in", "value": float(v)}
+                    if raw_val is None:
+                        raw_val = float(v)
+                elif mode == "digital_out":
+                    v = handle.value()
+                    pin_states[str(gpio)] = {"mode": "digital_out", "value": float(v)}
+                elif mode == "pwm":
+                    pct = round((handle.duty_u16() / 65535.0) * 100.0, 1)
+                    pin_states[str(gpio)] = {"mode": "pwm", "value": pct}
+                    if kind in ("fan_controller", "pwm_output"):
+                        val = self.setpoints.get(cid, pct)
+                elif mode == "pulse_in":
+                    elapsed = time.ticks_diff(now_ms, self.last_pulse_ms.get(gpio, now_ms))
+                    pulses = self.pulse_counts.get(gpio, 0)
+                    self.pulse_counts[gpio] = 0
+                    self.last_pulse_ms[gpio] = now_ms
+                    rpm = 0.0
+                    if elapsed > 0:
+                        rpm = round((pulses / 2.0) * (60000.0 / elapsed), 1)
+                    pin_states[str(gpio)] = {"mode": "pulse_in", "value": rpm}
+                    sec_val = rpm
+
+            if kind == "temperature_sensor" and raw_val is None:
+                try:
+                    adc4 = machine.ADC(4)
+                    volts = (adc4.read_u16() / 65535.0) * 3.3
+                    temp_c = 27.0 - (volts - 0.706) / 0.001721
+                    raw_val = round(temp_c, 2)
+                except Exception:
+                    pass
+
+            if kind == "relay_switch" and val is None:
+                val = self.setpoints.get(cid, 0.0)
+
+            entry = {"component_id": cid}
+            if raw_val is not None:
+                entry["raw_value"] = raw_val
+            if val is not None:
+                entry["value"] = val
+            if sec_val is not None:
+                entry["secondary_value"] = sec_val
+            comp_readings.append(entry)
+
+        return pin_states, comp_readings
+
+
+def connect_wifi(ssid, password, hw, wdt=None):
+    wlan = network.WLAN(network.STA_IF)
+    wlan.active(True)
+    if wlan.isconnected():
+        return wlan
+    print("MCUHive connecting to Wi-Fi:", ssid)
+    wlan.connect(ssid, password)
+    for _ in range(40):
+        feed_wdt(wdt)
+        if wlan.isconnected():
+            hw.set_status_led(True)
+            print("Wi-Fi connected:", wlan.ifconfig()[0])
+            return wlan
+        hw.set_status_led(True)
+        time.sleep(0.25)
+        hw.set_status_led(False)
+        time.sleep(0.25)
+    raise RuntimeError("Wi-Fi connection timed out")
+
+
+def apply_offline_failsafes(hw, safety_cfg):
+    """Applies configured fixed setpoints or local failsafe thermostat curves while disconnected."""
+    fallbacks = (safety_cfg or {}).get("fallbacks") or []
+    if not fallbacks:
+        return
+    _pins, readings = hw.read_telemetry()
+    sensor_vals = {}
+    for r in readings:
+        cid = r.get("component_id")
+        comp = hw.components.get(cid)
+        if not comp:
+            continue
+        cfg = comp.get("config", {})
+        if "raw_value" in r and r["raw_value"] is not None:
+            scale = float(cfg.get("scale", 1.0))
+            offset = float(cfg.get("offset", 0.0))
+            sensor_vals[cid] = float(r["raw_value"]) * scale + offset
+        elif "value" in r and r["value"] is not None:
+            sensor_vals[cid] = float(r["value"])
+
+    for fb in fallbacks:
+        cid = fb.get("component_id")
+        mode = fb.get("mode", "hold_last")
+        if not cid or cid not in hw.components:
+            continue
+        if mode == "fixed_setpoint" and fb.get("fixed_value") is not None:
+            hw.apply_setpoint(cid, float(fb["fixed_value"]))
+        elif mode == "local_thermostat":
+            src = fb.get("sensor_component_id")
+            pts = fb.get("curve_points") or []
+            if src in sensor_vals and pts:
+                out_sp = eval_local_curve(sensor_vals[src], pts)
+                hw.apply_setpoint(cid, out_sp)
+
+
+def apply_ota_files(files_dict):
+    for fname, content in files_dict.items():
+        if fname not in ("main.py", "ws_client.py", "drivers.py"):
+            continue
+        tmp = fname + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(content)
+        try:
+            os.remove(fname)
+        except OSError:
+            pass
+        os.rename(tmp, fname)
+
+
+def run():
+    hw = HardwareManager()
+    boot_ms = time.ticks_ms()
+    reset_reason = detect_reset_reason()
+    boot_count = increment_boot_count()
+
+    cfg = load_config()
+    device_id = cfg["device_id"]
+    site_id = cfg.get("site_id", "site-home")
+    token = cfg["token"]
+    server_url = cfg["server_url"]
+    wifi_ssid = cfg["wifi_ssid"]
+    wifi_password = cfg["wifi_password"]
+    board_type = cfg.get("board_type") or detect_board_type()
+    telemetry_ms = int(cfg.get("telemetry_interval_ms", 2000))
+
+    # Restore saved components & safety config from flash immediately so offline cold-boots remain safe
+    safety_cfg = {"watchdog_enabled": True, "watchdog_timeout_ms": 8000, "offline_timeout_s": 30, "fallbacks": []}
+    cached = load_local_failsafe()
+    if cached:
+        if cached.get("components"):
+            hw.apply_config(cached["components"])
+        if cached.get("safety"):
+            safety_cfg = cached["safety"]
+
+    wdt = None
+    if safety_cfg.get("watchdog_enabled", True):
+        try:
+            # RP2040 hardware WDT maximum timeout is 8388 ms
+            wdt_ms = max(1000, min(8300, int(safety_cfg.get("watchdog_timeout_ms", 8000))))
+            wdt = machine.WDT(timeout=wdt_ms)
+            print("MCUHive hardware watchdog armed:", wdt_ms, "ms")
+        except Exception as e:
+            print("Watchdog unavailable:", e)
+
+    last_server_comm_ms = time.ticks_ms()
+    failsafe_active = False
+
+    while True:
+        ws = None
+        try:
+            feed_wdt(wdt)
+            wlan = connect_wifi(wifi_ssid, wifi_password, hw, wdt=wdt)
+            ip_addr = wlan.ifconfig()[0]
+            try:
+                rssi = wlan.status("rssi")
+            except Exception:
+                rssi = -55
+
+            print("Connecting to MCUHive hub:", server_url, "site:", site_id)
+            ws = WebSocketClient.connect(server_url)
+            uptime_s = max(0, time.ticks_diff(time.ticks_ms(), boot_ms) // 1000)
+            ws.send_text(json.dumps({
+                "type": "hello",
+                "site_id": site_id,
+                "device_id": device_id,
+                "token": token,
+                "board_type": board_type,
+                "firmware_version": FIRMWARE_VERSION,
+                "ip_address": ip_addr,
+                "rssi": rssi,
+                "uptime_s": uptime_s,
+                "boot_count": boot_count,
+                "reset_reason": reset_reason,
+                "free_mem_bytes": gc.mem_free(),
+            }))
+            last_server_comm_ms = time.ticks_ms()
+            failsafe_active = False
+
+            last_tx = time.ticks_ms()
+            while True:
+                feed_wdt(wdt)
+                msg = ws.recv_text()
+                if msg:
+                    last_server_comm_ms = time.ticks_ms()
+                    data = json.loads(msg)
+                    mtype = data.get("type")
+                    if mtype == "sync_config":
+                        comps = data.get("components", [])
+                        hw.apply_config(comps)
+                        if "safety" in data and data["safety"]:
+                            safety_cfg = data["safety"]
+                        save_local_failsafe(comps, safety_cfg)
+                    elif mtype == "command":
+                        cid = data.get("component_id")
+                        action = data.get("action")
+                        cmd_id = data.get("command_id", "")
+                        ok = False
+                        if action == "set_setpoint" and cid:
+                            ok = hw.apply_setpoint(cid, float(data.get("value", 0.0)))
+                        ws.send_text(json.dumps({
+                            "type": "ack",
+                            "command_id": cmd_id,
+                            "ok": ok,
+                        }))
+                        last_tx = time.ticks_add(time.ticks_ms(), -telemetry_ms)
+                    elif mtype == "scan_i2c":
+                        req_id = data.get("request_id", "")
+                        try:
+                            addrs = drivers.scan_i2c_bus(data.get("sda_gpio", 0), data.get("scl_gpio", 1)) if drivers else []
+                            ws.send_text(json.dumps({
+                                "type": "i2c_scan_result",
+                                "request_id": req_id,
+                                "addresses": addrs,
+                                "error": None,
+                            }))
+                        except Exception as e:
+                            ws.send_text(json.dumps({
+                                "type": "i2c_scan_result",
+                                "request_id": req_id,
+                                "addresses": [],
+                                "error": str(e),
+                            }))
+                    elif mtype == "pin_test":
+                        req_id = data.get("request_id", "")
+                        g = int(data.get("gpio", 0))
+                        try:
+                            val = drivers.run_pin_test(g, data.get("mode", "read"), data.get("value"), data.get("duration_ms")) if drivers else None
+                            ws.send_text(json.dumps({
+                                "type": "pin_test_result",
+                                "request_id": req_id,
+                                "gpio": g,
+                                "ok": True,
+                                "value": val,
+                                "error": None,
+                            }))
+                        except Exception as e:
+                            ws.send_text(json.dumps({
+                                "type": "pin_test_result",
+                                "request_id": req_id,
+                                "gpio": g,
+                                "ok": False,
+                                "value": None,
+                                "error": str(e),
+                            }))
+                    elif mtype == "ota_update":
+                        cmd_id = data.get("command_id", "")
+                        try:
+                            apply_ota_files(data.get("files", {}))
+                            ws.send_text(json.dumps({"type": "ack", "command_id": cmd_id, "ok": True}))
+                            ws.close()
+                            time.sleep(0.5)
+                            machine.reset()
+                        except Exception as e:
+                            ws.send_text(json.dumps({"type": "ack", "command_id": cmd_id, "ok": False, "error": str(e)}))
+                    elif mtype == "ping":
+                        ws.send_text(json.dumps({"type": "pong"}))
+
+                now = time.ticks_ms()
+                if time.ticks_diff(now, last_tx) >= telemetry_ms:
+                    last_tx = now
+                    try:
+                        rssi = wlan.status("rssi")
+                    except Exception:
+                        rssi = None
+                    pin_states, comp_readings = hw.read_telemetry()
+                    uptime_s = max(0, time.ticks_diff(now, boot_ms) // 1000)
+                    ws.send_text(json.dumps({
+                        "type": "telemetry",
+                        "rssi": rssi,
+                        "uptime_s": uptime_s,
+                        "free_mem_bytes": gc.mem_free(),
+                        "failsafe_active": failsafe_active,
+                        "pin_states": pin_states,
+                        "components": comp_readings,
+                    }))
+        except (WebSocketClosed, Exception) as e:
+            print("MCUHive connection interrupted:", e)
+            hw.set_status_led(False)
+            if ws:
+                ws.close()
+            # Evaluate disconnected failsafe states if offline longer than configured timeout
+            offline_ms = int(safety_cfg.get("offline_timeout_s", 30)) * 1000
+            for _ in range(3):
+                feed_wdt(wdt)
+                if time.ticks_diff(time.ticks_ms(), last_server_comm_ms) >= offline_ms:
+                    if not failsafe_active:
+                        print("MCUHive entering autonomous edge failsafe mode!")
+                    failsafe_active = True
+                    apply_offline_failsafes(hw, safety_cfg)
+                time.sleep(1)
+
+
+if __name__ == "__main__":
+    run()

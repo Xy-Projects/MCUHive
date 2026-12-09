@@ -1,0 +1,887 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+// ======================== MULTI-SITE & AUTH MODELS ========================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MapZone {
+    pub id: String,
+    pub name: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Site {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub default_wifi_ssid: String,
+    /// Never serialized directly to clients; stored encrypted at rest.
+    #[serde(skip_serializing)]
+    pub default_wifi_password_enc: String,
+    /// Indicates whether a Wi-Fi password is saved for this site.
+    pub has_wifi_password: bool,
+    pub server_ws_url: String,
+    pub timezone: String,
+    pub telemetry_interval_ms: u32,
+    /// Optional uploaded PNG/JPG/WebP/SVG floorplan data URL rendered behind the device map.
+    #[serde(default)]
+    pub floorplan_data_url: String,
+    /// Editable spatial room zones drawn on the site's map.
+    #[serde(default)]
+    pub zones: Vec<MapZone>,
+    pub created_at: String,
+    #[serde(default)]
+    pub permissions: EffectivePermissions,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceGroup {
+    pub id: String,
+    pub site_id: String,
+    pub name: String,
+    pub description: String,
+    pub device_ids: Vec<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EffectivePermissions {
+    pub can_view: bool,
+    pub can_control: bool,
+    pub can_configure: bool,
+}
+
+impl EffectivePermissions {
+    pub fn full() -> Self {
+        Self {
+            can_view: true,
+            can_control: true,
+            can_configure: true,
+        }
+    }
+
+    pub fn normalized(can_view: bool, can_control: bool, can_configure: bool) -> Self {
+        let ctrl = can_control || can_configure;
+        let view = can_view || ctrl;
+        Self {
+            can_view: view,
+            can_control: ctrl,
+            can_configure,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct User {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    #[serde(skip_serializing)]
+    pub password_hash: String,
+    pub is_owner: bool,
+    pub disabled: bool,
+    pub theme_mode: String,
+    pub theme_accent: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiteAccessGrant {
+    pub site_id: String,
+    pub can_view: bool,
+    pub can_control: bool,
+    pub can_configure: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DevicePermissionOverride {
+    pub device_id: String,
+    pub can_view: bool,
+    pub can_control: bool,
+    pub can_configure: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UserWithPermissions {
+    #[serde(flatten)]
+    pub user: User,
+    pub site_access: Vec<SiteAccessGrant>,
+    pub device_overrides: Vec<DevicePermissionOverride>,
+}
+
+// ======================== DEVICE & COMPONENT MODELS ========================
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ComponentKind {
+    FanController,
+    TemperatureSensor,
+    HumiditySensor,
+    RelaySwitch,
+    PwmOutput,
+    AnalogSensor,
+    DigitalInput,
+    StatusLed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PinBinding {
+    pub role: String,
+    pub gpio: u8,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CalibrationCurve {
+    Linear,
+    Polynomial {
+        coeffs: Vec<f64>,
+    },
+    LookupTable {
+        points: Vec<[f64; 2]>,
+    },
+    SteinhartHart {
+        a: f64,
+        b: f64,
+        c: f64,
+        r_series_ohms: f64,
+        v_ref: f64,
+        output_fahrenheit: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComponentConfig {
+    pub unit: String,
+    #[serde(default = "default_scale")]
+    pub scale: f64,
+    #[serde(default)]
+    pub offset: f64,
+    #[serde(default)]
+    pub min_value: f64,
+    #[serde(default = "default_max")]
+    pub max_value: f64,
+    #[serde(default)]
+    pub pwm_freq_hz: Option<u32>,
+    #[serde(default)]
+    pub poll_interval_ms: Option<u32>,
+    #[serde(default)]
+    pub invert: bool,
+    #[serde(default)]
+    pub calibration: Option<CalibrationCurve>,
+}
+
+fn default_scale() -> f64 {
+    1.0
+}
+
+fn default_max() -> f64 {
+    100.0
+}
+
+impl Default for ComponentConfig {
+    fn default() -> Self {
+        Self {
+            unit: "%".to_string(),
+            scale: 1.0,
+            offset: 0.0,
+            min_value: 0.0,
+            max_value: 100.0,
+            pwm_freq_hz: None,
+            poll_interval_ms: Some(2000),
+            invert: false,
+            calibration: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ComponentState {
+    pub value: Option<f64>,
+    pub raw_value: Option<f64>,
+    pub setpoint: Option<f64>,
+    pub secondary_value: Option<f64>,
+    pub secondary_unit: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceComponent {
+    pub id: String,
+    pub device_id: String,
+    pub catalog_id: Option<String>,
+    pub name: String,
+    pub hardware_label: String,
+    pub kind: ComponentKind,
+    pub pins: Vec<PinBinding>,
+    pub config: ComponentConfig,
+    pub state: ComponentState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PinLiveState {
+    pub mode: String,
+    pub value: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComponentFallback {
+    pub component_id: String,
+    /// "hold_last" | "fixed_setpoint" | "local_thermostat"
+    pub mode: String,
+    #[serde(default)]
+    pub fixed_value: Option<f64>,
+    #[serde(default)]
+    pub sensor_component_id: Option<String>,
+    #[serde(default)]
+    pub curve_points: Vec<[f64; 2]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceSafetyConfig {
+    #[serde(default = "default_true")]
+    pub watchdog_enabled: bool,
+    /// RP2040 hardware watchdog max is 8388 ms; default 8000 ms.
+    #[serde(default = "default_wdt_ms")]
+    pub watchdog_timeout_ms: u32,
+    /// Seconds without server comms before Pico activates local failsafe outputs.
+    #[serde(default = "default_offline_timeout_s")]
+    pub offline_timeout_s: u32,
+    #[serde(default = "default_true")]
+    pub offline_alert_enabled: bool,
+    #[serde(default = "default_offline_alert_delay_s")]
+    pub offline_alert_delay_s: u32,
+    #[serde(default)]
+    pub fallbacks: Vec<ComponentFallback>,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_wdt_ms() -> u32 {
+    8000
+}
+fn default_offline_timeout_s() -> u32 {
+    30
+}
+fn default_offline_alert_delay_s() -> u32 {
+    45
+}
+
+impl Default for DeviceSafetyConfig {
+    fn default() -> Self {
+        Self {
+            watchdog_enabled: true,
+            watchdog_timeout_ms: 8000,
+            offline_timeout_s: 30,
+            offline_alert_enabled: true,
+            offline_alert_delay_s: 45,
+            fallbacks: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DeviceDiagnostics {
+    pub uptime_s: Option<u64>,
+    pub boot_count: u32,
+    /// "power_on" | "watchdog" | "soft_reset" | "brownout" | "unknown"
+    pub reset_reason: Option<String>,
+    pub last_reboot_at: Option<String>,
+    pub free_mem_bytes: Option<u64>,
+    pub failsafe_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Device {
+    pub id: String,
+    pub site_id: String,
+    pub name: String,
+    pub board_type: String,
+    #[serde(skip_serializing)]
+    pub token: String,
+    pub online: bool,
+    pub last_seen: Option<String>,
+    pub ip_address: Option<String>,
+    pub rssi: Option<i32>,
+    pub firmware_version: Option<String>,
+    pub map_x: f64,
+    pub map_y: f64,
+    pub room: String,
+    pub notes: String,
+    pub created_at: String,
+    pub components: Vec<DeviceComponent>,
+    pub pin_states: HashMap<String, PinLiveState>,
+    #[serde(default)]
+    pub permissions: EffectivePermissions,
+    #[serde(default)]
+    pub safety: DeviceSafetyConfig,
+    #[serde(default)]
+    pub diagnostics: DeviceDiagnostics,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TelemetryPoint {
+    pub id: i64,
+    pub device_id: String,
+    pub component_id: String,
+    pub metric: String,
+    pub value: f64,
+    pub unit: String,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PinRequirement {
+    pub role: String,
+    pub label: String,
+    pub mode: String,
+    pub recommended_gpio: u8,
+    pub allowed_gpios: Vec<u8>,
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompanionHardware {
+    pub name: String,
+    pub role: String,
+    pub required: bool,
+    pub connection: String,
+    pub purchase_url: Option<String>,
+    pub vendor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogHardware {
+    pub id: String,
+    pub name: String,
+    pub manufacturer: String,
+    pub part_number: String,
+    pub category: String,
+    pub kind: ComponentKind,
+    pub description: String,
+    pub supply_voltage: String,
+    pub wiring_notes: String,
+    pub formula_description: String,
+    pub driver_hint: String,
+    pub purchase_url: Option<String>,
+    pub vendor: Option<String>,
+    pub pin_requirements: Vec<PinRequirement>,
+    pub companion_hardware: Vec<CompanionHardware>,
+    pub default_config: ComponentConfig,
+    pub secondary_unit: Option<String>,
+    #[serde(default)]
+    pub custom: bool,
+}
+
+// ======================== REQUEST / RESPONSE DTOs ========================
+
+#[derive(Debug, Deserialize)]
+pub struct SetupOwnerRequest {
+    pub username: String,
+    pub display_name: String,
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdatePreferencesRequest {
+    pub theme_mode: Option<String>,
+    pub theme_accent: Option<String>,
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateUserRequest {
+    pub username: String,
+    pub display_name: String,
+    pub password: String,
+    #[serde(default)]
+    pub is_owner: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateUserRequest {
+    pub display_name: Option<String>,
+    pub password: Option<String>,
+    pub is_owner: Option<bool>,
+    pub disabled: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateUserPermissionsRequest {
+    pub site_access: Vec<SiteAccessGrant>,
+    pub device_overrides: Vec<DevicePermissionOverride>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateSiteRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub default_wifi_ssid: String,
+    #[serde(default)]
+    pub default_wifi_password: String,
+    #[serde(default = "default_server_ws_url")]
+    pub server_ws_url: String,
+    #[serde(default = "default_timezone")]
+    pub timezone: String,
+    #[serde(default = "default_telemetry_interval")]
+    pub telemetry_interval_ms: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateSiteRequest {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub default_wifi_ssid: Option<String>,
+    /// If Some(""), clears password; if None, preserves existing saved password.
+    pub default_wifi_password: Option<String>,
+    pub server_ws_url: Option<String>,
+    pub timezone: Option<String>,
+    pub telemetry_interval_ms: Option<u32>,
+    pub floorplan_data_url: Option<String>,
+    pub zones: Option<Vec<MapZone>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateSiteFloorplanRequest {
+    pub floorplan_data_url: Option<String>,
+    pub zones: Option<Vec<MapZone>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateGroupRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub device_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BulkGroupActionRequest {
+    /// ComponentKind string to target, e.g. "fan_controller", "relay_switch", "pwm_output"
+    pub kind: ComponentKind,
+    pub value: f64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ImportCatalogPackRequest {
+    pub items: Vec<CatalogHardware>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PruneTelemetryRequest {
+    pub retention_days: i64,
+}
+
+fn default_server_ws_url() -> String {
+    "ws://192.168.1.100:8080/ws/device".to_string()
+}
+
+fn default_timezone() -> String {
+    "America/New_York".to_string()
+}
+
+fn default_telemetry_interval() -> u32 {
+    2000
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateDeviceRequest {
+    pub site_id: Option<String>,
+    pub name: String,
+    #[serde(default = "default_board_type")]
+    pub board_type: String,
+    #[serde(default = "default_room")]
+    pub room: String,
+    pub map_x: Option<f64>,
+    pub map_y: Option<f64>,
+    #[serde(default)]
+    pub notes: String,
+}
+
+fn default_board_type() -> String {
+    "pico_w".to_string()
+}
+
+fn default_room() -> String {
+    "Unassigned".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateDeviceRequest {
+    pub site_id: Option<String>,
+    pub name: Option<String>,
+    pub board_type: Option<String>,
+    pub room: Option<String>,
+    pub map_x: Option<f64>,
+    pub map_y: Option<f64>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpsertComponentRequest {
+    pub catalog_id: Option<String>,
+    pub name: String,
+    pub hardware_label: String,
+    pub kind: ComponentKind,
+    pub pins: Vec<PinBinding>,
+    pub config: ComponentConfig,
+    pub secondary_unit: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetpointCommandRequest {
+    pub value: f64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProvisionPrepareRequest {
+    pub site_id: String,
+    pub name: String,
+    #[serde(default = "default_board_type")]
+    pub board_type: String,
+    #[serde(default = "default_room")]
+    pub room: String,
+    /// Optional overrides; when omitted/empty, pulls from the site's stored settings.
+    pub wifi_ssid: Option<String>,
+    pub wifi_password: Option<String>,
+    pub server_ws_url: Option<String>,
+    /// Optional: rotate token & re-flash an existing device (replacement / post-migration).
+    pub replace_device_id: Option<String>,
+    /// Optional: import hardware/pin/calibration blueprint while provisioning a brand-new Pico.
+    pub imported_blueprint: Option<DeviceBlueprint>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProvisionPrepareResponse {
+    pub device: Device,
+    pub site_id: String,
+    pub site_name: String,
+    pub token: String,
+    pub config_json: String,
+    pub files: HashMap<String, String>,
+    pub uf2_download_url: String,
+    pub uf2_board_label: String,
+    pub replaced_existing: bool,
+    pub restored_components: usize,
+}
+
+// ======================== PORTABLE BLUEPRINTS (EXPORT / IMPORT) ========================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComponentBlueprint {
+    pub catalog_id: Option<String>,
+    pub name: String,
+    pub hardware_label: String,
+    pub kind: ComponentKind,
+    pub pins: Vec<PinBinding>,
+    pub config: ComponentConfig,
+    pub secondary_unit: Option<String>,
+    pub default_setpoint: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceBlueprint {
+    pub schema_version: u32,
+    pub blueprint_kind: String,
+    pub exported_at: String,
+    pub source_device_id: Option<String>,
+    pub name: String,
+    pub board_type: String,
+    pub room: String,
+    pub map_x: f64,
+    pub map_y: f64,
+    pub notes: String,
+    pub components: Vec<ComponentBlueprint>,
+    #[serde(default)]
+    pub safety: Option<DeviceSafetyConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiteBlueprintMeta {
+    pub name: String,
+    pub description: String,
+    pub default_wifi_ssid: String,
+    pub server_ws_url: String,
+    pub timezone: String,
+    pub telemetry_interval_ms: u32,
+    #[serde(default)]
+    pub floorplan_data_url: String,
+    #[serde(default)]
+    pub zones: Vec<MapZone>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiteBlueprint {
+    pub schema_version: u32,
+    pub blueprint_kind: String,
+    pub exported_at: String,
+    pub source_site_id: Option<String>,
+    pub site: SiteBlueprintMeta,
+    pub devices: Vec<DeviceBlueprint>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ImportSiteRequest {
+    pub blueprint: SiteBlueprint,
+    pub override_name: Option<String>,
+    pub wifi_ssid: Option<String>,
+    pub wifi_password: Option<String>,
+    pub server_ws_url: Option<String>,
+}
+
+// ======================== PHASE 3 HARDWARE TOOLS DTOs ========================
+
+#[derive(Debug, Deserialize)]
+pub struct ScanI2cRequest {
+    #[serde(default = "default_sda")]
+    pub sda_gpio: u8,
+    #[serde(default = "default_scl")]
+    pub scl_gpio: u8,
+}
+
+fn default_sda() -> u8 {
+    0
+}
+
+fn default_scl() -> u8 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DetectedI2cDevice {
+    pub address: u8,
+    pub hex: String,
+    pub possible_hardware: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PinTestRequest {
+    pub gpio: u8,
+    /// "high" | "low" | "pulse" | "pwm" | "read"
+    pub mode: String,
+    pub value: Option<f64>,
+    pub duration_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalUsbDrive {
+    pub path: String,
+    pub label: String,
+    pub board_hint: String,
+}
+
+/// Valid user-accessible GPIO pins on Raspberry Pi Pico W / Pico 2 W (excludes CYW43 Wi-Fi pins 23, 24, 25, 29).
+pub fn valid_pico_w_gpios() -> Vec<u8> {
+    vec![
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 26, 27,
+        28,
+    ]
+}
+
+pub fn adc_pico_w_gpios() -> Vec<u8> {
+    vec![26, 27, 28]
+}
+
+// ======================== PHASE 5: AUTOMATION, ALERTS & AUDIT MODELS ========================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationRule {
+    pub id: String,
+    pub site_id: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    /// "curve" | "threshold"
+    pub rule_type: String,
+    pub source_device_id: String,
+    pub source_component_id: String,
+    pub target_device_id: String,
+    pub target_component_id: String,
+    #[serde(default)]
+    pub curve_points: Vec<[f64; 2]>,
+    /// "gt" | "gte" | "lt" | "lte"
+    #[serde(default = "default_op_gt")]
+    pub operator: String,
+    #[serde(default)]
+    pub threshold: f64,
+    #[serde(default = "default_hysteresis")]
+    pub hysteresis: f64,
+    #[serde(default = "default_action_val")]
+    pub action_value: f64,
+    #[serde(default)]
+    pub reset_value: Option<f64>,
+    #[serde(default = "default_min_delta")]
+    pub min_delta: f64,
+    #[serde(default = "default_cooldown_s")]
+    pub cooldown_s: u32,
+    pub last_triggered_at: Option<String>,
+    pub last_output_value: Option<f64>,
+    #[serde(default)]
+    pub trigger_count: u64,
+    pub created_at: String,
+}
+
+fn default_op_gt() -> String {
+    "gt".to_string()
+}
+fn default_hysteresis() -> f64 {
+    1.5
+}
+fn default_action_val() -> f64 {
+    100.0
+}
+fn default_min_delta() -> f64 {
+    1.0
+}
+fn default_cooldown_s() -> u32 {
+    5
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpsertAutomationRuleRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub rule_type: String,
+    pub source_device_id: String,
+    pub source_component_id: String,
+    pub target_device_id: String,
+    pub target_component_id: String,
+    #[serde(default)]
+    pub curve_points: Vec<[f64; 2]>,
+    #[serde(default = "default_op_gt")]
+    pub operator: String,
+    #[serde(default)]
+    pub threshold: f64,
+    #[serde(default = "default_hysteresis")]
+    pub hysteresis: f64,
+    #[serde(default = "default_action_val")]
+    pub action_value: f64,
+    #[serde(default)]
+    pub reset_value: Option<f64>,
+    #[serde(default = "default_min_delta")]
+    pub min_delta: f64,
+    #[serde(default = "default_cooldown_s")]
+    pub cooldown_s: u32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CurvePreviewRequest {
+    pub input_value: f64,
+    pub curve_points: Vec<[f64; 2]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotificationChannel {
+    pub id: String,
+    pub site_id: String,
+    pub name: String,
+    /// "webhook" | "discord" | "ntfy" | "email_smtp"
+    pub channel_type: String,
+    pub enabled: bool,
+    pub target_url: String,
+    #[serde(skip_serializing)]
+    pub auth_secret_enc: String,
+    pub has_auth_secret: bool,
+    pub email_to: Option<String>,
+    pub email_from: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateNotificationChannelRequest {
+    pub name: String,
+    pub channel_type: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub target_url: String,
+    pub auth_secret: Option<String>,
+    pub email_to: Option<String>,
+    pub email_from: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlertRule {
+    pub id: String,
+    pub site_id: String,
+    pub name: String,
+    pub enabled: bool,
+    /// "sensor_high" | "sensor_low" | "device_offline" | "watchdog_reboot"
+    pub condition_type: String,
+    pub device_id: Option<String>,
+    pub component_id: Option<String>,
+    pub threshold: Option<f64>,
+    /// "info" | "warning" | "critical"
+    pub severity: String,
+    pub cooldown_s: u32,
+    pub last_fired_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateAlertRuleRequest {
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub condition_type: String,
+    pub device_id: Option<String>,
+    pub component_id: Option<String>,
+    pub threshold: Option<f64>,
+    #[serde(default = "default_severity")]
+    pub severity: String,
+    #[serde(default = "default_alert_cooldown")]
+    pub cooldown_s: u32,
+}
+
+fn default_severity() -> String {
+    "warning".to_string()
+}
+fn default_alert_cooldown() -> u32 {
+    300
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlertEvent {
+    pub id: i64,
+    pub site_id: String,
+    pub rule_id: Option<String>,
+    pub device_id: Option<String>,
+    pub severity: String,
+    pub title: String,
+    pub message: String,
+    pub acknowledged: bool,
+    pub acknowledged_by: Option<String>,
+    pub acknowledged_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditLogEntry {
+    pub id: i64,
+    pub site_id: Option<String>,
+    pub device_id: Option<String>,
+    pub actor_user_id: Option<String>,
+    pub actor_name: String,
+    pub category: String,
+    pub action: String,
+    pub summary: String,
+    pub details_json: String,
+    pub created_at: String,
+}

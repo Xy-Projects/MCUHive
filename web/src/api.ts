@@ -1,0 +1,536 @@
+import type {
+  AlertEvent,
+  AlertRule,
+  AuditLogEntry,
+  AuthStatusResponse,
+  AutomationRule,
+  CatalogHardware,
+  CatalogRecommendation,
+  CatalogResponse,
+  ComponentConfig,
+  ComponentKind,
+  DetectedI2cDevice,
+  Device,
+  DeviceBlueprint,
+  DeviceGroup,
+  DevicePermissionOverride,
+  DeviceSafetyConfig,
+  LocalUsbDrive,
+  MapZone,
+  NotificationChannel,
+  PinBinding,
+  ProvisionPrepareResponse,
+  Site,
+  SiteAccessGrant,
+  SiteBlueprint,
+  TelemetryPoint,
+  ThemeAccent,
+  ThemeMode,
+  UiWsMessage,
+  User,
+  UserWithPermissions,
+} from './types';
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    ...init,
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body?.error) msg = body.error;
+    } catch {
+      // ignore non-JSON body
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+export const api = {
+  // Auth & User Preferences
+  authStatus: () => request<AuthStatusResponse>('/api/auth/status'),
+  setupOwner: (payload: { username: string; display_name: string; password: string }) =>
+    request<{ user: User; sites: Site[]; token: string }>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  login: (payload: { username: string; password: string }) =>
+    request<{ user: User; sites: Site[]; token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST', body: '{}' }),
+  updatePreferences: (patch: {
+    theme_mode?: ThemeMode;
+    theme_accent?: ThemeAccent;
+    display_name?: string;
+  }) =>
+    request<User>('/api/auth/preferences', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  // Sites & Site Settings
+  listSites: () => request<Site[]>('/api/sites'),
+  createSite: (payload: {
+    name: string;
+    description: string;
+    default_wifi_ssid: string;
+    default_wifi_password: string;
+    server_ws_url: string;
+    timezone: string;
+    telemetry_interval_ms: number;
+  }) =>
+    request<Site>('/api/sites', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateSite: (
+    id: string,
+    patch: {
+      name?: string;
+      description?: string;
+      default_wifi_ssid?: string;
+      default_wifi_password?: string;
+      server_ws_url?: string;
+      timezone?: string;
+      telemetry_interval_ms?: number;
+    },
+  ) =>
+    request<Site>(`/api/sites/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteSite: (id: string) =>
+    request<{ ok: boolean }>(`/api/sites/${id}`, { method: 'DELETE' }),
+  updateSiteFloorplan: (
+    id: string,
+    payload: { floorplan_data_url?: string; zones?: MapZone[] },
+  ) =>
+    request<Site>(`/api/sites/${id}/floorplan`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  // Device Groups & Bulk Actions
+  listSiteGroups: (siteId: string) => request<DeviceGroup[]>(`/api/sites/${siteId}/groups`),
+  createSiteGroup: (
+    siteId: string,
+    payload: { name: string; description: string; device_ids: string[] },
+  ) =>
+    request<DeviceGroup>(`/api/sites/${siteId}/groups`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteGroup: (groupId: string) =>
+    request<{ ok: boolean }>(`/api/groups/${groupId}`, { method: 'DELETE' }),
+  runGroupAction: (groupId: string, payload: { kind: ComponentKind; value: number }) =>
+    request<{
+      ok: boolean;
+      group_name: string;
+      updated_components: number;
+      delivered_live: number;
+      skipped_unauthorized: number;
+    }>(`/api/groups/${groupId}/action`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Owner Admin: Users & Granular RBAC
+  listUsers: () => request<UserWithPermissions[]>('/api/admin/users'),
+  createUser: (payload: {
+    username: string;
+    display_name: string;
+    password: string;
+    is_owner: boolean;
+  }) =>
+    request<UserWithPermissions>('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateUser: (
+    id: string,
+    patch: {
+      display_name?: string;
+      password?: string;
+      is_owner?: boolean;
+      disabled?: boolean;
+    },
+  ) =>
+    request<UserWithPermissions>(`/api/admin/users/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteUser: (id: string) =>
+    request<{ ok: boolean }>(`/api/admin/users/${id}`, { method: 'DELETE' }),
+  setUserPermissions: (
+    id: string,
+    payload: {
+      site_access: SiteAccessGrant[];
+      device_overrides: DevicePermissionOverride[];
+    },
+  ) =>
+    request<UserWithPermissions>(`/api/admin/users/${id}/permissions`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  // Devices & Components
+  listDevices: (siteId?: string) => {
+    const q = siteId ? `?site_id=${encodeURIComponent(siteId)}` : '';
+    return request<Device[]>(`/api/devices${q}`);
+  },
+  getDevice: (id: string) => request<Device>(`/api/devices/${id}`),
+  updateDevice: (
+    id: string,
+    patch: Partial<
+      Pick<Device, 'site_id' | 'name' | 'board_type' | 'room' | 'map_x' | 'map_y' | 'notes'>
+    >,
+  ) =>
+    request<Device>(`/api/devices/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  deleteDevice: (id: string) =>
+    request<{ ok: boolean }>(`/api/devices/${id}`, { method: 'DELETE' }),
+
+  addComponent: (
+    deviceId: string,
+    payload: {
+      catalog_id?: string | null;
+      name: string;
+      hardware_label: string;
+      kind: ComponentKind;
+      pins: PinBinding[];
+      config: ComponentConfig;
+      secondary_unit?: string | null;
+    },
+  ) =>
+    request<Device>(`/api/devices/${deviceId}/components`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateComponent: (
+    deviceId: string,
+    componentId: string,
+    payload: {
+      catalog_id?: string | null;
+      name: string;
+      hardware_label: string;
+      kind: ComponentKind;
+      pins: PinBinding[];
+      config: ComponentConfig;
+      secondary_unit?: string | null;
+    },
+  ) =>
+    request<Device>(`/api/devices/${deviceId}/components/${componentId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteComponent: (deviceId: string, componentId: string) =>
+    request<Device>(`/api/devices/${deviceId}/components/${componentId}`, {
+      method: 'DELETE',
+    }),
+
+  sendCommand: (deviceId: string, componentId: string, value: number) =>
+    request<{ ok: boolean; value: number; delivered_live: boolean }>(
+      `/api/devices/${deviceId}/components/${componentId}/command`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ value }),
+      },
+    ),
+
+  listCatalog: () => request<CatalogResponse>('/api/catalog'),
+  upsertCustomCatalogItem: (item: CatalogHardware) =>
+    request<CatalogHardware>('/api/catalog/custom', {
+      method: 'POST',
+      body: JSON.stringify(item),
+    }),
+  deleteCustomCatalogItem: (id: string) =>
+    request<{ ok: boolean }>(`/api/catalog/custom/${id}`, { method: 'DELETE' }),
+  exportCustomCatalogPack: () =>
+    request<{ schema_version: number; pack_kind: string; items: CatalogHardware[] }>(
+      '/api/catalog/custom/export',
+    ),
+  importCustomCatalogPack: (items: CatalogHardware[]) =>
+    request<{ ok: boolean; imported_count: number }>('/api/catalog/custom/import', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
+  previewCalibration: (raw_value: number, config: ComponentConfig) =>
+    request<{ raw_value: number; calibrated_value: number; unit: string }>(
+      '/api/calibration/preview',
+      {
+        method: 'POST',
+        body: JSON.stringify({ raw_value, config }),
+      },
+    ),
+  recommendHardware: (catalogId: string, deviceId: string) =>
+    request<CatalogRecommendation>(`/api/catalog/${catalogId}/recommend/${deviceId}`),
+
+  getTelemetry: (deviceId: string, window = '1h', bucket = 'raw', componentId?: string) => {
+    const params = new URLSearchParams({ window, bucket, max_points: '240' });
+    if (componentId) params.set('component_id', componentId);
+    return request<TelemetryPoint[]>(`/api/telemetry/${deviceId}?${params.toString()}`);
+  },
+  getSiteTelemetry: (siteId: string, window = '1h', bucket = 'auto') => {
+    const params = new URLSearchParams({ window, bucket, max_points: '220' });
+    return request<TelemetryPoint[]>(`/api/sites/${siteId}/telemetry?${params.toString()}`);
+  },
+  getTelemetryExportUrl: (deviceId: string, window = '1h', bucket = 'raw', format: 'csv' | 'json' = 'csv') =>
+    `/api/telemetry/${deviceId}/export?window=${encodeURIComponent(window)}&bucket=${encodeURIComponent(bucket)}&format=${format}`,
+  getRetentionPolicy: () => request<{ retention_days: number }>('/api/admin/telemetry/retention'),
+  pruneTelemetry: (retention_days: number) =>
+    request<{ ok: boolean; retention_days: number; deleted_points: number }>(
+      '/api/admin/telemetry/retention',
+      {
+        method: 'POST',
+        body: JSON.stringify({ retention_days }),
+      },
+    ),
+
+  prepareProvision: (payload: {
+    site_id: string;
+    name: string;
+    board_type: string;
+    room: string;
+    wifi_ssid?: string;
+    wifi_password?: string;
+    server_ws_url?: string;
+    replace_device_id?: string;
+    imported_blueprint?: DeviceBlueprint;
+  }) =>
+    request<ProvisionPrepareResponse>('/api/provision/prepare', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listLocalUsb: () => request<{ drives: LocalUsbDrive[] }>('/api/provision/local-usb'),
+
+  buildUf2Blob: async (payload: {
+    board_type: string;
+    config_json: string;
+    base_uf2_b64?: string;
+    filename?: string;
+  }): Promise<Blob> => {
+    const res = await fetch('/api/provision/uf2', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const body = await res.json();
+        if (body?.error) msg = body.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    return res.blob();
+  },
+
+  // Device & Site Export / Import
+  exportDevice: (deviceId: string) =>
+    request<DeviceBlueprint>(`/api/devices/${deviceId}/export`),
+  exportSite: (siteId: string) =>
+    request<SiteBlueprint>(`/api/sites/${siteId}/export`),
+  importSite: (payload: {
+    blueprint: SiteBlueprint;
+    override_name?: string;
+    wifi_ssid?: string;
+    wifi_password?: string;
+    server_ws_url?: string;
+  }) =>
+    request<{ site: Site; devices: Device[]; imported_device_count: number }>('/api/sites/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Hardware Diagnostics & OTA
+  scanI2c: (deviceId: string, sda_gpio: number, scl_gpio: number) =>
+    request<{ sda_gpio: number; scl_gpio: number; devices: DetectedI2cDevice[] }>(
+      `/api/devices/${deviceId}/scan-i2c`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ sda_gpio, scl_gpio }),
+      },
+    ),
+  pinTest: (
+    deviceId: string,
+    payload: { gpio: number; mode: string; value?: number; duration_ms?: number },
+  ) =>
+    request<{ gpio: number; mode: string; ok: boolean; value?: number | null; error?: string | null }>(
+      `/api/devices/${deviceId}/pin-test`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  pushOta: (deviceId: string) =>
+    request<{ ok: boolean; version: string; message: string }>(`/api/devices/${deviceId}/ota`, {
+      method: 'POST',
+      body: '{}',
+    }),
+
+  // Phase 5: Device Edge Safety & Watchdog
+  updateDeviceSafety: (deviceId: string, safety: DeviceSafetyConfig) =>
+    request<Device>(`/api/devices/${deviceId}/safety`, {
+      method: 'PATCH',
+      body: JSON.stringify(safety),
+    }),
+
+  // Phase 5: Automation Rules & Closed-Loop Curves
+  listSiteRules: (siteId: string) => request<AutomationRule[]>(`/api/sites/${siteId}/rules`),
+  createSiteRule: (
+    siteId: string,
+    payload: Omit<
+      AutomationRule,
+      'id' | 'site_id' | 'last_triggered_at' | 'last_output_value' | 'trigger_count' | 'created_at'
+    >,
+  ) =>
+    request<AutomationRule>(`/api/sites/${siteId}/rules`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateRule: (
+    ruleId: string,
+    payload: Omit<
+      AutomationRule,
+      'id' | 'site_id' | 'last_triggered_at' | 'last_output_value' | 'trigger_count' | 'created_at'
+    >,
+  ) =>
+    request<AutomationRule>(`/api/rules/${ruleId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteRule: (ruleId: string) =>
+    request<{ ok: boolean }>(`/api/rules/${ruleId}`, { method: 'DELETE' }),
+  previewCurve: (input_value: number, curve_points: [number, number][]) =>
+    request<{ input_value: number; output_value: number }>('/api/automation/preview-curve', {
+      method: 'POST',
+      body: JSON.stringify({ input_value, curve_points }),
+    }),
+
+  // Phase 5: Alerts & Notification Channels
+  listSiteAlerts: (siteId: string, limit = 100) =>
+    request<AlertEvent[]>(`/api/sites/${siteId}/alerts?limit=${limit}`),
+  ackAlert: (alertId: number) =>
+    request<{ ok: boolean }>(`/api/alerts/${alertId}/ack`, { method: 'POST', body: '{}' }),
+  ackAllSiteAlerts: (siteId: string) =>
+    request<{ ok: boolean; acknowledged: number }>(`/api/sites/${siteId}/alerts/ack-all`, {
+      method: 'POST',
+      body: '{}',
+    }),
+  listAlertRules: (siteId: string) => request<AlertRule[]>(`/api/sites/${siteId}/alerts/rules`),
+  createAlertRule: (
+    siteId: string,
+    payload: {
+      name: string;
+      enabled: boolean;
+      condition_type: string;
+      device_id?: string | null;
+      component_id?: string | null;
+      threshold?: number | null;
+      severity: string;
+      cooldown_s: number;
+    },
+  ) =>
+    request<AlertRule>(`/api/sites/${siteId}/alerts/rules`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteAlertRule: (ruleId: string) =>
+    request<{ ok: boolean }>(`/api/alerts/rules/${ruleId}`, { method: 'DELETE' }),
+
+  listChannels: (siteId: string) =>
+    request<NotificationChannel[]>(`/api/sites/${siteId}/alerts/channels`),
+  createChannel: (
+    siteId: string,
+    payload: {
+      name: string;
+      channel_type: string;
+      enabled: boolean;
+      target_url: string;
+      auth_secret?: string;
+      email_to?: string;
+      email_from?: string;
+    },
+  ) =>
+    request<NotificationChannel>(`/api/sites/${siteId}/alerts/channels`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteChannel: (channelId: string) =>
+    request<{ ok: boolean }>(`/api/alerts/channels/${channelId}`, { method: 'DELETE' }),
+  testChannel: (channelId: string) =>
+    request<{ ok: boolean; detail: string }>(`/api/alerts/channels/${channelId}/test`, {
+      method: 'POST',
+      body: '{}',
+    }),
+
+  // Phase 5: Event & Audit Log
+  listSiteAudit: (siteId: string, category = 'all', limit = 120) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (category && category !== 'all') params.set('category', category);
+    return request<AuditLogEntry[]>(`/api/sites/${siteId}/audit?${params.toString()}`);
+  },
+
+  bootstrapDemo: () =>
+    request<{ ok: boolean; device_count: number }>('/api/demo/bootstrap', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+};
+
+export function connectUiWebSocket(
+  onMessage: (msg: UiWsMessage) => void,
+  onStatusChange: (connected: boolean) => void,
+): () => void {
+  let ws: WebSocket | null = null;
+  let closed = false;
+  let timer: number | null = null;
+
+  const connect = () => {
+    if (closed) return;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = `${proto}//${window.location.host}/ws/ui`;
+    ws = new WebSocket(url);
+
+    ws.onopen = () => onStatusChange(true);
+    ws.onmessage = (evt) => {
+      try {
+        const parsed = JSON.parse(evt.data) as UiWsMessage;
+        onMessage(parsed);
+      } catch {
+        // ignore malformed frame
+      }
+    };
+    ws.onclose = () => {
+      onStatusChange(false);
+      if (!closed) {
+        timer = window.setTimeout(connect, 2200);
+      }
+    };
+    ws.onerror = () => {
+      ws?.close();
+    };
+  };
+
+  connect();
+
+  return () => {
+    closed = true;
+    if (timer !== null) window.clearTimeout(timer);
+    ws?.close();
+  };
+}
