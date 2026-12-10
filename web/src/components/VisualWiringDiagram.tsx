@@ -294,8 +294,16 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
   // ==================== 1. CHOOSE RESPONSIVE COLUMN GEOMETRY ====================
   const hasBoxes = graph.boxes.length > 0;
   const twoStage = graph.hasTwoStages;
+  // Give col-0 extra horizontal span when a 2-stage schematic has rail bridges on col-0 (e.g. Zygo AM26LS32 dividers)
+  const hasCol0Bridges =
+    twoStage &&
+    graph.railBridges.some((br) => {
+      const w = graph.picoToBox.find((pw) => pw.id === br.fromWireId);
+      const b = w ? graph.boxes.find((bx) => bx.id === w.toBoxId) : undefined;
+      return b?.column === 0;
+    });
 
-  const SVG_W = twoStage ? 1080 : hasBoxes ? 1020 : 860;
+  const SVG_W = twoStage ? (hasCol0Bridges ? 1212 : 1080) : hasBoxes ? 1040 : 860;
   const PICO_X = 76;
   const LEFT_PAD_X = PICO_X + 6;
   const RIGHT_PAD_X = PICO_X + PICO_W - 6;
@@ -305,12 +313,12 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
 
   const BUS_START_X = RIGHT_PILL_END + 10; // 242
 
-  const COL0_X = twoStage ? 336 : 466;
+  const COL0_X = twoStage ? (hasCol0Bridges ? 492 : 336) : 488;
   const COL0_W = twoStage ? 128 : 198;
-  const COL1_X = 562;
+  const COL1_X = hasCol0Bridges ? 696 : 562;
   const COL1_W = 192;
 
-  const TARGET_X = twoStage ? 832 : hasBoxes ? 764 : 494;
+  const TARGET_X = twoStage ? (hasCol0Bridges ? 962 : 832) : hasBoxes ? 784 : 494;
   const TARGET_W = SVG_W - TARGET_X - 12;
 
   // ==================== 2. PLACE INTERMEDIATE MULTI-PIN BOXES ====================
@@ -479,7 +487,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
         ? hasBoxSideBridges
           ? stageLeft + 34
           : hasPicoSideBridges
-            ? xEnd - 44
+            ? xEnd - 38
             : (stageLeft + xEnd) / 2
         : undefined;
     wireGeoMap.set(w.id, {
@@ -542,59 +550,100 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
     const fromGeo = wireGeoMap.get(br.fromWireId);
     if (!fromGeo) continue;
 
-    // Determine horizontal X for the vertical bridge component
-    const stageLeft =
-      twoStage && fromGeo.xEnd >= COL1_X
-        ? COL0_X + COL0_W + 14
-        : Math.max(busMaxX + 14, fromGeo.xStart + 18);
-    const stageRight = fromGeo.xEnd - 44;
-
-    let bx: number;
-    if (fromGeo.seriesCenterX !== undefined) {
-      if (br.sideOfSeries === 'pico') {
-        bx = Math.max(stageLeft, fromGeo.seriesCenterX - 66);
-      } else {
-        bx = Math.min(fromGeo.xEnd - 46, fromGeo.seriesCenterX + 46 + (br.slot ?? 0) * 58);
-      }
-    } else {
-      const slot = br.slot ?? 0;
-      const totalOnWire = graph.railBridges.filter((b) => b.fromWireId === br.fromWireId).length;
-      if (totalOnWire > 1) {
-        bx = stageLeft + 12 + slot * 64;
-      } else {
-        bx = (stageLeft + Math.max(stageLeft + 24, stageRight)) / 2;
-      }
-    }
-
+    // Resolve y2 first so we know the bridge's exact vertical span for col-0 obstacle checks
     let y2: number;
     let botColor = railColor(br.toRailPhys);
-
     const existingTo = br.toWireId ? wireGeoMap.get(br.toWireId) : undefined;
     if (existingTo) {
       y2 = existingTo.y;
       botColor = existingTo.color;
     } else {
       const synthKey = `${br.fromWireId}::${br.toRailPhys}`;
+      const existingSr = synthRailLookup.get(synthKey);
+      const goUp = br.toRailPhys === 36 || br.toRailPhys === 40;
+      y2 = existingSr ? existingSr.y : goUp ? Math.max(36, fromGeo.y - 46) : fromGeo.y + 46;
+    }
+
+    const yMin = Math.min(fromGeo.y, y2);
+    const yMax = Math.max(fromGeo.y, y2);
+    // Only restrict stageLeft past col-0 if a col-0 box actually occupies this vertical band!
+    const blockedByCol0 =
+      twoStage &&
+      fromGeo.xEnd >= COL1_X &&
+      Array.from(placedBoxes.values()).some(
+        (ob) => ob.box.column === 0 && !(ob.y + ob.h + 8 < yMin || ob.y - 8 > yMax),
+      );
+    const stageLeft = blockedByCol0
+      ? COL0_X + COL0_W + 14
+      : Math.max(busMaxX + 14, fromGeo.xStart + 18);
+    const stageRight = fromGeo.xEnd - 52;
+    const slot = br.slot ?? 0;
+
+    let bx: number;
+    if (fromGeo.seriesCenterX !== undefined) {
+      if (br.sideOfSeries === 'pico') {
+        // Leave >= 78px to the left of series resistor center so bridge's right-side value tag never overlaps it,
+        // and stagger each additional slot leftward by 66px!
+        bx = Math.max(stageLeft, fromGeo.seriesCenterX - 80 - slot * 66);
+      } else {
+        bx = Math.min(stageRight, fromGeo.seriesCenterX + 44 + slot * 66);
+      }
+    } else {
+      const totalOnWire = graph.railBridges.filter((b) => b.fromWireId === br.fromWireId).length;
+      if (totalOnWire > 1) {
+        bx = Math.min(stageRight, stageLeft + 10 + slot * 66);
+      } else {
+        bx = (stageLeft + Math.max(stageLeft + 24, stageRight)) / 2;
+      }
+    }
+
+    // Post-placement collision avoidance against any already-placed bridge whose Y-span overlaps!
+    const MIN_BRIDGE_DX = 64;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const clash = bridgeCoords.find((prev) => {
+        const pyMin = Math.min(prev.y1, prev.y2);
+        const pyMax = Math.max(prev.y1, prev.y2);
+        const yOverlaps = !(pyMax + 4 < yMin || pyMin - 4 > yMax);
+        return yOverlaps && Math.abs(prev.x - bx) < MIN_BRIDGE_DX;
+      });
+      if (!clash) break;
+      const preferLeft = br.sideOfSeries === 'pico';
+      const tryLeft = clash.x - MIN_BRIDGE_DX;
+      const tryRight = clash.x + MIN_BRIDGE_DX;
+      const rightLimit =
+        fromGeo.seriesCenterX !== undefined && br.sideOfSeries === 'pico'
+          ? fromGeo.seriesCenterX - 78
+          : stageRight;
+      if (preferLeft && tryLeft >= stageLeft) {
+        bx = tryLeft;
+      } else if (tryRight <= rightLimit) {
+        bx = tryRight;
+      } else if (tryLeft >= Math.max(busMaxX + 8, fromGeo.xStart + 10)) {
+        bx = tryLeft;
+      } else {
+        break;
+      }
+    }
+
+    if (!existingTo) {
+      const synthKey = `${br.fromWireId}::${br.toRailPhys}`;
       let sr = synthRailLookup.get(synthKey);
       if (!sr) {
-        const goUp = br.toRailPhys === 36 || br.toRailPhys === 40;
-        const yRail = goUp ? Math.max(36, fromGeo.y - 46) : fromGeo.y + 46;
-        sr = { y: yRail, xEnd: bx + 6, color: botColor, phys: br.toRailPhys };
+        sr = { y: y2, xEnd: bx + 6, color: botColor, phys: br.toRailPhys };
         synthRailLookup.set(synthKey, sr);
         syntheticRails.push({
           id: `sr_${synthKey}`,
           phys: br.toRailPhys,
-          y: yRail,
+          y: y2,
           xEnd: bx + 6,
           color: botColor,
         });
-        recordBranchY(br.toRailPhys, yRail);
+        recordBranchY(br.toRailPhys, y2);
       } else {
         sr.xEnd = Math.max(sr.xEnd, bx + 6);
         const found = syntheticRails.find((s) => s.id === `sr_${synthKey}`);
         if (found) found.xEnd = sr.xEnd;
       }
-      y2 = sr.y;
     }
 
     bridgeCoords.push({
@@ -1931,6 +1980,14 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
                       {psu.terminals.map((t) => {
                         const tpos = psuTermPos.get(`${psu.id}::${t.id}`);
                         if (!tpos) return null;
+                        const maxTermChars = Math.max(
+                          14,
+                          Math.floor((w / Math.max(1, psu.terminals.length) - 10) / 4.4),
+                        );
+                        const termLabel =
+                          t.label.length > maxTermChars
+                            ? `${t.label.slice(0, maxTermChars - 1)}…`
+                            : t.label;
                         return (
                           <g key={t.id}>
                             <circle
@@ -1951,7 +2008,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
                               fontWeight="700"
                               fontFamily="monospace"
                             >
-                              {t.label.slice(0, 16)}
+                              {termLabel}
                             </text>
                           </g>
                         );

@@ -415,6 +415,14 @@ function buildRetrofitSchematic(
         color: '#fb7185',
       },
     );
+    targets.push({
+      id: 't_app_mains',
+      label: 'Appliance AC Power Cord',
+      sublabel: '120VAC Mains Input (Internal PSU)',
+      color: '#f43f5e',
+      isolated: true,
+      badge: '120VAC',
+    });
     powerSupplies.push({
       id: 'psu_app_mains',
       title: 'Appliance AC Mains / PCB PSU',
@@ -422,14 +430,14 @@ function buildRetrofitSchematic(
       groundRelation: 'isolated',
       groundNote: 'ISOLATED — NEVER TIE TO PICO GND!',
       terminals: [
-        { id: 'pwr', label: 'Appliance PCB Power', color: '#f43f5e' },
+        { id: 'pwr', label: '120VAC L/N', color: '#f43f5e' },
       ],
     });
     powerWires.push({
       id: 'pw_opto_app',
       fromSupplyId: 'psu_app_mains',
       fromTerminalId: 'pwr',
-      toTargetId: 't_sw_pos',
+      toTargetId: 't_app_mains',
       color: '#f43f5e',
       dashed: true,
       wireTag: '120VAC ISO',
@@ -633,6 +641,16 @@ function buildRetrofitSchematic(
         { id: 'com', label: 'COM', side: 'right', color: '#f43f5e' },
         { id: 'no', label: 'NO (Normally Open)', side: 'right', color: '#fb7185' },
       ],
+      bottomPins: !isGarage
+        ? [
+            {
+              id: 'load_in',
+              label: isHvac ? '24VAC R (COM)' : 'Load In (COM)',
+              side: 'bottom',
+              color: '#f43f5e',
+            },
+          ]
+        : undefined,
       rowGaps: { 0: 52, 1: 58, 2: 24 }, // Row 0→1: 100 µF cap; Row 1→2: clears 2N2222A header; Row 2+: clears 2N2222A bottom!
     });
 
@@ -739,7 +757,8 @@ function buildRetrofitSchematic(
         id: 'pw_hvac_24',
         fromSupplyId: 'psu_24vac_hvac',
         fromTerminalId: 'r',
-        toTargetId: 't_rly_com',
+        toBoxId: 'ctrl_relay',
+        toPinId: 'load_in',
         color: '#f43f5e',
         wireTag: '24VAC',
       });
@@ -758,7 +777,8 @@ function buildRetrofitSchematic(
         id: 'pw_dry_load',
         fromSupplyId: 'psu_dry_load',
         fromTerminalId: 'load',
-        toTargetId: 't_rly_com',
+        toBoxId: 'ctrl_relay',
+        toPinId: 'load_in',
         color: '#f43f5e',
         dashed: true,
         wireTag: 'Load V+',
@@ -1081,6 +1101,14 @@ function buildRetrofitSchematic(
       { id: 'bt_idac_ret', fromBoxId: 'ind_lm358', fromPinId: 'ret', toTargetId: 't_idac_ret', color: '#94a3b8', dashed: true },
     );
     if (isLaser) {
+      targets.push({
+        id: 't_las_mains',
+        label: 'Laser Controller AC Mains',
+        sublabel: '120VAC Wall Power Input (Isolated)',
+        color: '#f43f5e',
+        isolated: true,
+        badge: '120VAC',
+      });
       powerSupplies.push(
         {
           id: 'psu_las_opamp',
@@ -1100,22 +1128,31 @@ function buildRetrofitSchematic(
           groundRelation: 'isolated',
           groundNote: 'ISOLATED MAINS — BNC SHIELD ONLY',
           terminals: [
-            { id: 'ac', label: 'Controller Mains', color: '#f43f5e' },
+            { id: 'ac', label: '120VAC L/N', color: '#f43f5e' },
           ],
         },
       );
       powerWires.push(
         { id: 'pw_las_op', fromSupplyId: 'psu_las_opamp', fromTerminalId: 'vp', toBoxId: 'ind_lm358', toPinId: 'vcc', color: '#f43f5e', wireTag: '+12–15V' },
-        { id: 'pw_las_m', fromSupplyId: 'psu_las_mains', fromTerminalId: 'ac', toTargetId: 't_idac_sp', color: '#f43f5e', dashed: true, wireTag: 'Mains' },
+        { id: 'pw_las_m', fromSupplyId: 'psu_las_mains', fromTerminalId: 'ac', toTargetId: 't_las_mains', color: '#f43f5e', dashed: true, wireTag: '120VAC' },
       );
     } else {
-      targets.push({
-        id: 't_mfc_rails',
-        label: 'DB15 Pin 7 (+15V) / Pin 6 (-15V)',
-        sublabel: 'MFC dual power rails (Pin 5 COM)',
-        color: '#f43f5e',
-        badge: '±15VDC',
-      });
+      targets.push(
+        {
+          id: 't_mfc_p15',
+          label: 'DB15 Pin 7 (+15VDC)',
+          sublabel: 'MFC positive power rail (Pin 5 COM)',
+          color: '#f43f5e',
+          badge: '+15VDC',
+        },
+        {
+          id: 't_mfc_m15',
+          label: 'DB15 Pin 6 (-15VDC)',
+          sublabel: 'MFC negative power rail (Pin 5 COM)',
+          color: '#fb7185',
+          badge: '-15VDC',
+        },
+      );
       powerSupplies.push({
         id: 'psu_mfc_dual',
         title: 'External ±15VDC Dual PSU',
@@ -1130,8 +1167,8 @@ function buildRetrofitSchematic(
       });
       powerWires.push(
         { id: 'pw_mfc_op', fromSupplyId: 'psu_mfc_dual', fromTerminalId: 'vp', toBoxId: 'ind_lm358', toPinId: 'vcc', color: '#f43f5e', wireTag: '+15V' },
-        { id: 'pw_mfc_p15', fromSupplyId: 'psu_mfc_dual', fromTerminalId: 'vp', toTargetId: 't_mfc_rails', color: '#f43f5e', wireTag: '+15V' },
-        { id: 'pw_mfc_m15', fromSupplyId: 'psu_mfc_dual', fromTerminalId: 'vm', toTargetId: 't_mfc_rails', color: '#fb7185', wireTag: '-15V' },
+        { id: 'pw_mfc_p15', fromSupplyId: 'psu_mfc_dual', fromTerminalId: 'vp', toTargetId: 't_mfc_p15', color: '#f43f5e', wireTag: '+15V' },
+        { id: 'pw_mfc_m15', fromSupplyId: 'psu_mfc_dual', fromTerminalId: 'vm', toTargetId: 't_mfc_m15', color: '#fb7185', wireTag: '-15V' },
       );
     }
   } else if (plan.control === 'mfc_rs232_db9') {
@@ -1280,6 +1317,13 @@ function buildRetrofitSchematic(
       { id: 'bt_m485_b', fromBoxId: 'mfc_bus_term', fromPinId: 'ob', toTargetId: 't_m485_b', color: '#38bdf8' },
       { id: 'bt_m485_g', fromBoxId: 'mfc_bus_term', fromPinId: 'og', toTargetId: 't_m485_g', color: '#94a3b8', dashed: true },
     );
+    targets.push({
+      id: 't_m485_pwr',
+      label: 'MFC Power Input (+24VDC)',
+      sublabel: 'DB9 Pin 7 / Dedicated power port',
+      color: '#f43f5e',
+      badge: '+24VDC',
+    });
     powerSupplies.push({
       id: 'psu_mfc485_24v',
       title: 'External +24VDC MFC PSU',
@@ -1295,7 +1339,7 @@ function buildRetrofitSchematic(
       id: 'pw_m485_v',
       fromSupplyId: 'psu_mfc485_24v',
       fromTerminalId: 'vp',
-      toTargetId: 't_m485_g',
+      toTargetId: 't_m485_pwr',
       color: '#f43f5e',
       wireTag: '+24V Ext',
     });
@@ -1419,6 +1463,14 @@ function buildRetrofitSchematic(
       { id: 'bt_las_en', fromBoxId: 'las_pc817', fromPinId: 'p4', toTargetId: 't_las_en', color: '#f43f5e' },
       { id: 'bt_las_ret', fromBoxId: 'las_pc817', fromPinId: 'p3', toTargetId: 't_las_ret', color: '#fb7185' },
     );
+    targets.push({
+      id: 't_las_pwr',
+      label: 'Laser Controller AC Mains',
+      sublabel: '120VAC Wall Power Input (Isolated)',
+      color: '#f43f5e',
+      isolated: true,
+      badge: '120VAC',
+    });
     powerSupplies.push({
       id: 'psu_las_ctrl',
       title: 'Laser & TEC Controller PSU',
@@ -1426,17 +1478,17 @@ function buildRetrofitSchematic(
       groundRelation: 'isolated',
       groundNote: 'ISOLATED — NEVER TIE TO PICO GND!',
       terminals: [
-        { id: 'ac', label: 'Controller Power', color: '#f43f5e' },
+        { id: 'ac', label: '120VAC L/N', color: '#f43f5e' },
       ],
     });
     powerWires.push({
       id: 'pw_las_ctrl',
       fromSupplyId: 'psu_las_ctrl',
       fromTerminalId: 'ac',
-      toTargetId: 't_las_en',
+      toTargetId: 't_las_pwr',
       color: '#f43f5e',
       dashed: true,
-      wireTag: 'Isolated',
+      wireTag: '120VAC',
     });
   }
 
@@ -1770,7 +1822,7 @@ function buildRetrofitSchematic(
         toRailTag: 'AGND',
         toWireId: 'w_acs_gnd',
         sideOfSeries: 'pico',
-        slot: 0,
+        slot: 1,
       },
     );
 
@@ -2192,6 +2244,13 @@ function buildRetrofitSchematic(
       { id: 'bt_m420_0', fromBoxId: 'mon_420_box', fromPinId: 'l_0v', toTargetId: 't_m420_0', color: '#94a3b8', dashed: true },
     );
     if (!powerSupplies.some((p) => p.id.includes('24v'))) {
+      targets.push({
+        id: 't_m420_24',
+        label: 'Transmitter (+24V Loop In)',
+        sublabel: 'Fed from Ext 24VDC PSU (+)',
+        color: '#f43f5e',
+        badge: '+24VDC',
+      });
       powerSupplies.push({
         id: 'psu_mon_24v_loop',
         title: 'External +24VDC Loop PSU',
@@ -2207,7 +2266,7 @@ function buildRetrofitSchematic(
         id: 'pw_mon_24v',
         fromSupplyId: 'psu_mon_24v_loop',
         fromTerminalId: 'vp',
-        toTargetId: 't_m420_l',
+        toTargetId: 't_m420_24',
         color: '#f43f5e',
         wireTag: '+24V',
       });
@@ -2306,7 +2365,7 @@ function buildRetrofitSchematic(
         voltage: '120VAC · 60 Hz',
         groundRelation: 'isolated',
         groundNote: 'ISOLATED AC MAINS — DO NOT TIE TO PICO!',
-        terminals: [{ id: 'ac', label: '120VAC Live/Neut', color: '#f43f5e' }],
+        terminals: [{ id: 'ac', label: '120VAC L/N', color: '#f43f5e' }],
       });
       powerWires.push({
         id: 'pw_mon_ac',
@@ -2323,13 +2382,22 @@ function buildRetrofitSchematic(
     plan.monitor === 'mfc_analog_0_5v' &&
     !powerSupplies.some((p) => p.id.includes('mfc'))
   ) {
-    targets.push({
-      id: 't_mfc_only_p',
-      label: 'DB15 Pin 7 (+15V) / Pin 6 (-15V)',
-      sublabel: 'MFC dual supply (Pin 5 COM → AGND)',
-      color: '#f43f5e',
-      badge: '±15VDC',
-    });
+    targets.push(
+      {
+        id: 't_mfc_only_p15',
+        label: 'DB15 Pin 7 (+15VDC)',
+        sublabel: 'MFC positive rail (Pin 5 COM → AGND)',
+        color: '#f43f5e',
+        badge: '+15VDC',
+      },
+      {
+        id: 't_mfc_only_m15',
+        label: 'DB15 Pin 6 (-15VDC)',
+        sublabel: 'MFC negative rail (Pin 5 COM → AGND)',
+        color: '#fb7185',
+        badge: '-15VDC',
+      },
+    );
     powerSupplies.push({
       id: 'psu_mfc_mon_dual',
       title: 'External ±15VDC Dual PSU',
@@ -2343,8 +2411,8 @@ function buildRetrofitSchematic(
       ],
     });
     powerWires.push(
-      { id: 'pw_mfc_mo_p', fromSupplyId: 'psu_mfc_mon_dual', fromTerminalId: 'vp', toTargetId: 't_mfc_only_p', color: '#f43f5e', wireTag: '+15V' },
-      { id: 'pw_mfc_mo_m', fromSupplyId: 'psu_mfc_mon_dual', fromTerminalId: 'vm', toTargetId: 't_mfc_only_p', color: '#fb7185', wireTag: '-15V' },
+      { id: 'pw_mfc_mo_p', fromSupplyId: 'psu_mfc_mon_dual', fromTerminalId: 'vp', toTargetId: 't_mfc_only_p15', color: '#f43f5e', wireTag: '+15V' },
+      { id: 'pw_mfc_mo_m', fromSupplyId: 'psu_mfc_mon_dual', fromTerminalId: 'vm', toTargetId: 't_mfc_only_m15', color: '#fb7185', wireTag: '-15V' },
     );
   }
 
@@ -2399,37 +2467,80 @@ function detectGenericPowerSupplies(
     return { powerSupplies, powerWires };
   }
 
-  const pickTarget = (re: RegExp): TargetTerminal | undefined =>
-    targets.find((t) => re.test(`${t.label} ${t.sublabel ?? ''}`)) ??
-    targets.find((t) => t.isolated) ??
-    targets[targets.length - 1];
+  // Track claimed targets so TWO distinct power rails NEVER get shorted onto the same target pin,
+  // and NEVER land a power supply wire on a GND, Signal, Data, Switch, or GPIO terminal!
+  const claimedTargetIds = new Set<string>();
+  const isForbiddenPowerTarget = (t: TargetTerminal): boolean => {
+    const txt = `${t.label} ${t.sublabel ?? ''}`;
+    // Explicitly reject ground/reference/data/signal/switch/output pads unless explicitly named as a live power input rail
+    if (
+      /\b(gnd|agnd|ground|earth|pe|return|common|bus\s+ref|shield|sda|scl|txd?|rxd?|mosi|miso|sck|clk|cs|ss|gpio|pwm|adc|int\d*|switch|button|tactile|quadrature|data\s+[ab]|rs-?485|rs-?232|modbus|out(?:put)?|echo|trig|signal|sio|tach)\b/i.test(
+        t.label,
+      ) &&
+      !/\b(vmot|12v|24v|48v|15v|ac\s*hot|ac\s*live|ac\s*in|mains|line|power\s*in|v\+|v_?mot|v_?ext)\b/i.test(t.label)
+    ) {
+      return true;
+    }
+    return /\b(gnd|agnd|ground|bus\s+ref)\b/i.test(txt) && !/\b(vmot|12v|24v|48v|15v|ac\s*hot|mains|power\s*in|supply\s*\+)\b/i.test(t.label);
+  };
+
+  const findCleanPowerTarget = (re: RegExp): TargetTerminal | undefined =>
+    targets.find(
+      (t) =>
+        !claimedTargetIds.has(t.id) &&
+        !isForbiddenPowerTarget(t) &&
+        re.test(`${t.label} ${t.sublabel ?? ''}`),
+    );
 
   const isGndIsolated =
     hasIsolation ||
     /\b(isolat|opto|pc817|ssr|solid[- ]state|never share|hot[- ]chassis|floating|galvanic|relay\s+contact|com\s*\/\s*no)\b/i.test(hay);
   const useAgnd = /\bagnd\b|\badc\b/i.test(guideText);
 
-  // 1. Check for Dual ±15VDC / ±12VDC Analog Supply
+  // 1. Check for Dual ±15VDC / ±12VDC Analog Supply — ALWAYS wire +15V and -15V to TWO SEPARATE target pins!
   if (/(?:±|\+\/-)\s*1[25]\s*v|\+15\s*v.*-15\s*v/i.test(hay)) {
-    const t = pickTarget(/±15|±12|15v|power|supply|v\+/i);
-    if (t) {
-      powerSupplies.push({
-        id: 'psu_gen_dual15',
-        title: 'External ±15VDC Dual PSU',
-        voltage: '+15V / 0V / -15V',
-        groundRelation: useAgnd ? 'tied_agnd' : 'tied_gnd',
-        groundNote: useAgnd ? 'COM TIED TO PICO AGND (Pin 33)' : 'COM TIED TO PICO GND (Pin 38)',
-        terminals: [
-          { id: 'com', label: 'COM (0V TIED)', color: '#94a3b8', isGround: true },
-          { id: 'vp', label: '+15V', color: '#f43f5e' },
-          { id: 'vm', label: '-15V', color: '#fb7185' },
-        ],
-      });
-      powerWires.push(
-        { id: 'pw_g_p15', fromSupplyId: 'psu_gen_dual15', fromTerminalId: 'vp', toTargetId: t.id, color: '#f43f5e', wireTag: '+15V' },
-        { id: 'pw_g_m15', fromSupplyId: 'psu_gen_dual15', fromTerminalId: 'vm', toTargetId: t.id, color: '#fb7185', wireTag: '-15V' },
-      );
+    let tPos = findCleanPowerTarget(/\+\s*1[25]\s*v|v\+|vcc\+/i);
+    if (!tPos) {
+      tPos = {
+        id: 't_ext_p15',
+        label: 'Positive Supply (+15VDC)',
+        sublabel: 'External dual PSU (+) rail',
+        color: '#f43f5e',
+        badge: '+15VDC',
+      };
+      targets.push(tPos);
     }
+    claimedTargetIds.add(tPos.id);
+
+    let tNeg = findCleanPowerTarget(/-\s*1[25]\s*v|v-|vee/i);
+    if (!tNeg) {
+      tNeg = {
+        id: 't_ext_m15',
+        label: 'Negative Supply (-15VDC)',
+        sublabel: 'External dual PSU (-) rail',
+        color: '#fb7185',
+        badge: '-15VDC',
+      };
+      targets.push(tNeg);
+    }
+    claimedTargetIds.add(tNeg.id);
+
+    powerSupplies.push({
+      id: 'psu_gen_dual15',
+      title: 'External ±15VDC Dual PSU',
+      voltage: '+15V / 0V / -15V',
+      groundRelation: useAgnd ? 'tied_agnd' : 'tied_gnd',
+      groundNote: useAgnd ? 'COM TIED TO PICO AGND (Pin 33)' : 'COM TIED TO PICO GND (Pin 38)',
+      terminals: [
+        { id: 'com', label: 'COM (0V TIED)', color: '#94a3b8', isGround: true },
+        { id: 'vp', label: '+15V', color: '#f43f5e' },
+        { id: 'vm', label: '-15V', color: '#fb7185' },
+      ],
+    });
+    powerWires.push(
+      { id: 'pw_g_p15', fromSupplyId: 'psu_gen_dual15', fromTerminalId: 'vp', toTargetId: tPos.id, color: '#f43f5e', wireTag: '+15V' },
+      { id: 'pw_g_m15', fromSupplyId: 'psu_gen_dual15', fromTerminalId: 'vm', toTargetId: tNeg.id, color: '#fb7185', wireTag: '-15V' },
+    );
   } else {
     // 2. Check for External DC Supply (48V, 24VDC, 12VDC, 10–30VDC, VMOT, External 5V)
     const dcScope = `${supplyVoltage} ${guideText}`;
@@ -2443,38 +2554,49 @@ function detectGenericPowerSupplies(
     if (dcMatch) {
       const vLabel = dcMatch[0].toUpperCase().replace(/\s+/g, ' ');
       const isMotor = /vmot|motor|stepper|servo|fan|solenoid|pump|heater|led\s*strip|neopixel/i.test(hay);
-      const t = pickTarget(/vmot|v\+|power|supply|12v|24v|5v|coil|motor|load/i);
       const dcIso = isGndIsolated && !isMotor && !/shared|common\s+gnd|mosfet|irlz44|2n2222/i.test(hay);
-      if (t) {
-        powerSupplies.push({
-          id: 'psu_gen_dc',
-          title: isMotor ? `External ${vLabel} Load / Motor PSU` : `External ${vLabel} Power Supply`,
-          voltage: vLabel,
-          groundRelation: dcIso ? 'isolated' : useAgnd ? 'tied_agnd' : 'tied_gnd',
-          groundNote: dcIso
-            ? 'ISOLATED GND — DO NOT TIE TO PICO!'
-            : useAgnd
-              ? '0V TIED TO PICO AGND (Pin 33)'
-              : '0V TIED TO PICO GND (Pin 38)',
-          terminals: dcIso
-            ? [
-                { id: 'vp', label: `+${vLabel.replace(/EXTERNAL\s*/i, '')}`, color: '#f43f5e' },
-                { id: 'vn', label: '0V (ISO)', color: '#fb7185' },
-              ]
-            : [
-                { id: 'gnd', label: '0V (TIED)', color: '#94a3b8', isGround: true },
-                { id: 'vp', label: `+${vLabel.replace(/EXTERNAL\s*/i, '')}`, color: '#f43f5e' },
-              ],
-        });
-        powerWires.push({
-          id: 'pw_g_dc',
-          fromSupplyId: 'psu_gen_dc',
-          fromTerminalId: 'vp',
-          toTargetId: t.id,
+      let t = findCleanPowerTarget(/\b(vmot|v_?mot|v_?ext|vin|vcc|12v|24v|48v|9v|15v|power\s*in|supply|coil\s*\+|load\s*v\+|v\+)\b/i);
+      if (!t) {
+        t = {
+          id: 't_ext_dc_in',
+          label: isMotor ? `Motor / Load Power (+${vLabel.replace(/EXTERNAL\s*/i, '')})` : `Power Input (+${vLabel.replace(/EXTERNAL\s*/i, '')})`,
+          sublabel: dcIso ? 'Isolated external DC supply (+)' : 'External DC supply (+) terminal',
           color: '#f43f5e',
-          wireTag: vLabel.slice(0, 10),
-        });
+          isolated: dcIso,
+          badge: vLabel.replace(/EXTERNAL\s*/i, '').slice(0, 8),
+        };
+        targets.push(t);
       }
+      claimedTargetIds.add(t.id);
+
+      powerSupplies.push({
+        id: 'psu_gen_dc',
+        title: isMotor ? `External ${vLabel} Load / Motor PSU` : `External ${vLabel} Power Supply`,
+        voltage: vLabel,
+        groundRelation: dcIso ? 'isolated' : useAgnd ? 'tied_agnd' : 'tied_gnd',
+        groundNote: dcIso
+          ? 'ISOLATED GND — DO NOT TIE TO PICO!'
+          : useAgnd
+            ? '0V TIED TO PICO AGND (Pin 33)'
+            : '0V TIED TO PICO GND (Pin 38)',
+        terminals: dcIso
+          ? [
+              { id: 'vp', label: `+${vLabel.replace(/EXTERNAL\s*/i, '')}`, color: '#f43f5e' },
+              { id: 'vn', label: '0V (ISO)', color: '#fb7185' },
+            ]
+          : [
+              { id: 'gnd', label: '0V (TIED)', color: '#94a3b8', isGround: true },
+              { id: 'vp', label: `+${vLabel.replace(/EXTERNAL\s*/i, '')}`, color: '#f43f5e' },
+            ],
+      });
+      powerWires.push({
+        id: 'pw_g_dc',
+        fromSupplyId: 'psu_gen_dc',
+        fromTerminalId: 'vp',
+        toTargetId: t.id,
+        color: '#f43f5e',
+        wireTag: vLabel.replace(/EXTERNAL\s*/i, '').slice(0, 10),
+      });
     }
   }
 
@@ -2482,27 +2604,36 @@ function detectGenericPowerSupplies(
   const acMatch = `${supplyVoltage} ${guideText}`.match(/\b(100[–-]240VAC|120\/240VAC|120VAC|240VAC|230VAC|24VAC)\b/i);
   if (acMatch) {
     const acV = acMatch[0].toUpperCase();
-    const tAc =
-      targets.find((t) => /ac|mains|com|no|ssr|coil|load|outlet|relay/i.test(`${t.label} ${t.sublabel ?? ''}`)) ??
-      targets[targets.length - 1];
-    if (tAc) {
-      powerSupplies.push({
-        id: 'psu_gen_ac',
-        title: acV.includes('24VAC') ? 'External 24VAC Transformer' : `External ${acV} AC Mains`,
-        voltage: `${acV} (50/60 Hz)`,
-        groundRelation: 'isolated',
-        groundNote: `ISOLATED ${acV} — DO NOT TIE TO PICO!`,
-        terminals: [{ id: 'ac', label: `${acV} L/N`, color: '#f43f5e' }],
-      });
-      powerWires.push({
-        id: 'pw_g_ac',
-        fromSupplyId: 'psu_gen_ac',
-        fromTerminalId: 'ac',
-        toTargetId: tAc.id,
+    let tAc = findCleanPowerTarget(/\b(ac\s*hot|ac\s*live|ac\s*in|mains|line|120vac|240vac|24vac|outlet|ssr\s*load)\b/i);
+    if (!tAc) {
+      tAc = {
+        id: 't_ext_ac_in',
+        label: acV.includes('24VAC') ? '24VAC Power Input' : `${acV} AC Mains Input`,
+        sublabel: 'Isolated AC power feed (L / N)',
         color: '#f43f5e',
-        wireTag: acV,
-      });
+        isolated: true,
+        badge: acV.slice(0, 8),
+      };
+      targets.push(tAc);
     }
+    claimedTargetIds.add(tAc.id);
+
+    powerSupplies.push({
+      id: 'psu_gen_ac',
+      title: acV.includes('24VAC') ? 'External 24VAC Transformer' : `External ${acV} AC Mains`,
+      voltage: `${acV} (50/60 Hz)`,
+      groundRelation: 'isolated',
+      groundNote: `ISOLATED ${acV} — DO NOT TIE TO PICO!`,
+      terminals: [{ id: 'ac', label: `${acV} L/N`, color: '#f43f5e' }],
+    });
+    powerWires.push({
+      id: 'pw_g_ac',
+      fromSupplyId: 'psu_gen_ac',
+      fromTerminalId: 'ac',
+      toTargetId: tAc.id,
+      color: '#f43f5e',
+      wireTag: acV,
+    });
   }
 
   return { powerSupplies, powerWires };
@@ -3190,24 +3321,39 @@ function buildSpecializedBusSchematic(
     const rs485PowerSupplies: ExternalPowerSupply[] = [];
     const rs485PowerWires: PowerWire[] = [];
     if (/omron|e5cc|e5cn|e5dc|100[–-]240vac|120vac|240vac|mains|inverter|wallbox|eastron|sdm/i.test(hay)) {
+      targets.push({
+        id: 't_s_ac',
+        label: 'AC Mains Power Input',
+        sublabel: '100–240VAC Panel Feed (Isolated)',
+        color: '#f43f5e',
+        isolated: true,
+        badge: 'AC MAINS',
+      });
       rs485PowerSupplies.push({
         id: 'psu_485_ac',
         title: 'Equipment AC Panel / Mains Supply',
         voltage: '100–240VAC (Isolated)',
         groundRelation: 'isolated',
         groundNote: 'ISOLATED FROM RS-485 — DO NOT TIE TO PICO!',
-        terminals: [{ id: 'ac', label: 'Panel AC Power', color: '#f43f5e' }],
+        terminals: [{ id: 'ac', label: '100–240VAC L/N', color: '#f43f5e' }],
       });
       rs485PowerWires.push({
         id: 'pw_485_ac',
         fromSupplyId: 'psu_485_ac',
         fromTerminalId: 'ac',
-        toTargetId: 't_s_g',
+        toTargetId: 't_s_ac',
         color: '#f43f5e',
         dashed: true,
         wireTag: 'AC ISO',
       });
     } else if (/renogy|epever|pylontech|12v|24v|48v|battery|solar|weather|soil/i.test(hay)) {
+      targets.push({
+        id: 't_s_dc',
+        label: 'Equipment Power Input (+V)',
+        sublabel: '12V–24VDC Supply (Never on Pico!)',
+        color: '#f43f5e',
+        badge: '12–24VDC',
+      });
       rs485PowerSupplies.push({
         id: 'psu_485_dc',
         title: 'External 12V–24VDC Sensor / Device PSU',
@@ -3223,7 +3369,7 @@ function buildSpecializedBusSchematic(
         id: 'pw_485_dc',
         fromSupplyId: 'psu_485_dc',
         fromTerminalId: 'vp',
-        toTargetId: 't_s_g',
+        toTargetId: 't_s_dc',
         color: '#f43f5e',
         dashed: true,
         wireTag: 'Ext +V',
@@ -3739,6 +3885,7 @@ function buildSpecializedBusSchematic(
         targets: [
           { id: 't_qa_pair', label: 'Quadrature Ch A (A+/A-)', sublabel: 'Differential RS-422 pair', color: '#38bdf8', badge: 'PIO A', alignBoxId: 'g_qconn', alignPinId: 'ta' },
           { id: 't_qb_pair', label: 'Quadrature Ch B (B+/B-)', sublabel: '90° shifted RS-422 pair', color: '#10b981', badge: 'PIO B', alignBoxId: 'g_qconn', alignPinId: 'tb' },
+          { id: 't_q_pwr', label: 'Laser Head Power Input', sublabel: '120VAC Mains / Head PSU', color: '#f43f5e', badge: 'POWER' },
         ],
         picoToBox: [
           { id: 'w_q_a', picoPhys: qa.phys, picoTag: `GP${qa.gpio}`, toBoxId: 'g_am26', toPinId: 'oa', color: '#38bdf8', seriesParts: [{ label: '2.2 kΩ', partType: 'resistor' }] },
@@ -3779,7 +3926,7 @@ function buildSpecializedBusSchematic(
           },
         ],
         powerWires: [
-          { id: 'pw_zygo_p', fromSupplyId: 'psu_zygo_mains', fromTerminalId: 'pwr', toTargetId: 't_qa_pair', color: '#f43f5e', dashed: true, wireTag: 'Head PSU' },
+          { id: 'pw_zygo_p', fromSupplyId: 'psu_zygo_mains', fromTerminalId: 'pwr', toTargetId: 't_q_pwr', color: '#f43f5e', dashed: true, wireTag: 'Head PSU' },
         ],
       };
     }
@@ -3816,6 +3963,7 @@ function buildSpecializedBusSchematic(
       targets: [
         { id: 't_shv_hv', label: isHpge ? 'SHV Bias PSU w/ LN₂ Interlock' : 'External SHV High-Voltage PSU', sublabel: 'LETHAL HV — NEVER touch Pico!', color: '#f43f5e', isolated: true, badge: '⚡ HV ONLY', alignBoxId: 'g_shv_barrier', alignPinId: 'hv' },
         { id: 't_shv_ttl', label: isHpge ? 'NIM SCA TTL Counter Out' : 'Photon Discriminator Out', sublabel: '5V→3.0V scaled CPS pulse rate', color: '#10b981', badge: 'CPS', alignBoxId: 'g_shv_barrier', alignPinId: 'sig' },
+        { id: 't_shv_lv', label: isHpge ? 'NIM Bin LV Power Input' : 'Preamp / SCA LV Power In', sublabel: '±12V / ±24V / +5V Power Rails', color: '#10b981', badge: 'NIM LV' },
       ],
       picoToBox: [
         { id: 'w_shv_p', picoPhys: p.phys, picoTag: `GP${p.gpio}`, toBoxId: 'g_shv_barrier', toPinId: 'ttl', color: '#38bdf8', seriesParts: [{ label: '2.2 kΩ', partType: 'resistor' }] },
@@ -3854,7 +4002,7 @@ function buildSpecializedBusSchematic(
         },
       ],
       powerWires: [
-        { id: 'pw_shv_lv', fromSupplyId: 'psu_nim_bin', fromTerminalId: 'lv', toTargetId: 't_shv_ttl', color: '#10b981', dashed: true, wireTag: 'NIM LV' },
+        { id: 'pw_shv_lv', fromSupplyId: 'psu_nim_bin', fromTerminalId: 'lv', toTargetId: 't_shv_lv', color: '#10b981', dashed: true, wireTag: 'NIM LV' },
         { id: 'pw_shv_hv', fromSupplyId: 'psu_shv_hv', fromTerminalId: 'hv', toTargetId: 't_shv_hv', color: '#f43f5e', wireTag: isHpge ? '±5kV SHV' : '-2kV SHV' },
       ],
     };
@@ -3915,6 +4063,9 @@ function buildSpecializedBusSchematic(
         { id: 't_232_rx', label: 'Instrument RS-232 RxD', sublabel: 'SCPI / ASCII query TX', color: '#38bdf8', badge: 'RS-232', alignBoxId: 'g_db9', alignPinId: 'orx' },
         { id: 't_232_tx', label: 'Instrument RS-232 TxD', sublabel: 'Live measurement RX', color: '#10b981', badge: 'RS-232', alignBoxId: 'g_db9', alignPinId: 'otx' },
         { id: 't_232_g', label: 'Signal Ground (DB9)', sublabel: 'Swap Pins 2/3 if null-modem', color: '#94a3b8', alignBoxId: 'g_db9', alignPinId: 'og' },
+        ...(!(isBronkhorst || hay.includes('alicat'))
+          ? [{ id: 't_232_pwr', label: 'Instrument AC Mains Input', sublabel: '120/240VAC Wall Power Cord', color: '#f43f5e', isolated: true, badge: 'AC MAINS' }]
+          : []),
       ],
       picoToBox: [
         { id: 'w_232_tx', picoPhys: tx.phys, picoTag: `GP${tx.gpio}`, toBoxId: 'g_m3232', toPinId: 'tx', color: '#38bdf8' },
@@ -3957,13 +4108,13 @@ function buildSpecializedBusSchematic(
               groundNote: 'RS-232 PIN 5 GND TIED TO PICO GND',
               terminals: [
                 { id: 'gnd', label: 'RS-232 Pin 5 GND', color: '#94a3b8', isGround: true },
-                { id: 'ac', label: 'Instrument Mains', color: '#f43f5e' },
+                { id: 'ac', label: '120/240VAC L/N', color: '#f43f5e' },
               ],
             },
           ],
       powerWires: isBronkhorst || hay.includes('alicat')
         ? [{ id: 'pw_232_v', fromSupplyId: 'psu_232_dc', fromTerminalId: 'vp', toBoxId: 'g_db9', toPinId: 'p_ext', color: '#f43f5e', wireTag: '+24V' }]
-        : [{ id: 'pw_232_ac', fromSupplyId: 'psu_232_ac', fromTerminalId: 'ac', toTargetId: 't_232_g', color: '#f43f5e', dashed: true, wireTag: 'Mains' }],
+        : [{ id: 'pw_232_ac', fromSupplyId: 'psu_232_ac', fromTerminalId: 'ac', toTargetId: 't_232_pwr', color: '#f43f5e', dashed: true, wireTag: 'AC Mains' }],
     };
   }
 
@@ -4178,7 +4329,8 @@ function buildSpecializedBusSchematic(
         ],
         rightPins: [
           { id: 'o_sig', label: 'Analog Out', side: 'right', color: '#10b981' },
-          { id: 'o_p15', label: 'Pin 7/6 · ±15V', side: 'right', color: '#f43f5e' },
+          { id: 'o_p15', label: 'Pin 7 · +15V', side: 'right', color: '#f43f5e' },
+          { id: 'o_m15', label: 'Pin 6 · -15V', side: 'right', color: '#fb7185' },
           { id: 'o_com', label: 'Pin 5/12 · Com', side: 'right', color: '#94a3b8' },
         ],
         bottomPins: [
@@ -4189,7 +4341,8 @@ function buildSpecializedBusSchematic(
       }],
       targets: [
         { id: 't_db15_s', label: is10v ? 'Baratron Pressure Out' : 'MFC Flow Signal Out', sublabel: is10v ? '0–10VDC linear Torr' : '0–5VDC linear flow', color: '#10b981', badge: 'DB15', alignBoxId: 'g_db15', alignPinId: 'o_sig' },
-        { id: 't_db15_p', label: 'MKS Dual ±15VDC Rails', sublabel: 'Pin 7=+15V, Pin 6=-15V (from Ext PSU)', color: '#f43f5e', badge: '±15VDC', alignBoxId: 'g_db15', alignPinId: 'o_p15' },
+        { id: 't_db15_p15', label: 'DB15 Pin 7 (+15VDC)', sublabel: 'Positive rail from Ext Dual PSU', color: '#f43f5e', badge: '+15VDC', alignBoxId: 'g_db15', alignPinId: 'o_p15' },
+        { id: 't_db15_m15', label: 'DB15 Pin 6 (-15VDC)', sublabel: 'Negative rail from Ext Dual PSU', color: '#fb7185', badge: '-15VDC', alignBoxId: 'g_db15', alignPinId: 'o_m15' },
         { id: 't_db15_c', label: 'Power & Signal Common', sublabel: 'Star-ground to Pico AGND', color: '#94a3b8', alignBoxId: 'g_db15', alignPinId: 'o_com' },
       ],
       picoToBox: [
@@ -4199,7 +4352,8 @@ function buildSpecializedBusSchematic(
       boxToBox: [],
       boxToTarget: [
         { id: 'bt_db15_s', fromBoxId: 'g_db15', fromPinId: 'o_sig', toTargetId: 't_db15_s', color: '#10b981' },
-        { id: 'bt_db15_p', fromBoxId: 'g_db15', fromPinId: 'o_p15', toTargetId: 't_db15_p', color: '#f43f5e', wireTag: '±15V' },
+        { id: 'bt_db15_p15', fromBoxId: 'g_db15', fromPinId: 'o_p15', toTargetId: 't_db15_p15', color: '#f43f5e', wireTag: '+15V' },
+        { id: 'bt_db15_m15', fromBoxId: 'g_db15', fromPinId: 'o_m15', toTargetId: 't_db15_m15', color: '#fb7185', wireTag: '-15V' },
         { id: 'bt_db15_c', fromBoxId: 'g_db15', fromPinId: 'o_com', toTargetId: 't_db15_c', color: '#94a3b8', dashed: true },
       ],
       picoToTarget: [],
@@ -4282,6 +4436,9 @@ function buildSpecializedBusSchematic(
       targets: [
         { id: 't_dac_out', label: hasBnc ? 'Piezo / Mod BNC Input' : 'VFD / Valve 0–10V Input', sublabel: '12-bit smooth DC control voltage', color: '#f59e0b', badge: '0–10V', alignBoxId: 'g_dac_lm358', alignPinId: 'out' },
         { id: 't_dac_ret', label: 'Analog Common / Shield', sublabel: 'Shared with +12–24V op-amp PSU', color: '#94a3b8', alignBoxId: 'g_dac_lm358', alignPinId: 'ret' },
+        ...(hasBnc
+          ? [{ id: 't_dac_mains', label: 'Piezo Controller AC Mains', sublabel: '120VAC → 75–150V HV Stage', color: '#f43f5e', isolated: true, badge: '120VAC' }]
+          : []),
       ],
       picoToBox: [
         { id: 'w_d010_sda', picoPhys: sda.phys, picoTag: `GP${sda.gpio}`, toBoxId: 'g_dac_4725', toPinId: 'sda', color: '#38bdf8' },
@@ -4319,7 +4476,7 @@ function buildSpecializedBusSchematic(
               groundRelation: 'isolated',
               groundNote: '75–150V HV ISOLATED — BNC MOD ONLY!',
               terminals: [
-                { id: 'hv', label: 'Controller Mains', color: '#f43f5e' },
+                { id: 'hv', label: '120VAC L/N', color: '#f43f5e' },
               ],
             },
           ]
@@ -4339,7 +4496,7 @@ function buildSpecializedBusSchematic(
       powerWires: hasBnc
         ? [
             { id: 'pw_pz_lin', fromSupplyId: 'psu_dac_lin', fromTerminalId: 'vp', toBoxId: 'g_dac_lm358', toPinId: 'vcc', color: '#f43f5e', wireTag: '+12–15V' },
-            { id: 'pw_pz_hv', fromSupplyId: 'psu_piezo_hv', fromTerminalId: 'hv', toTargetId: 't_dac_out', color: '#f43f5e', dashed: true, wireTag: 'Mains' },
+            { id: 'pw_pz_hv', fromSupplyId: 'psu_piezo_hv', fromTerminalId: 'hv', toTargetId: 't_dac_mains', color: '#f43f5e', dashed: true, wireTag: '120VAC' },
           ]
         : [
             { id: 'pw_dac_v', fromSupplyId: 'psu_dac_24v', fromTerminalId: 'vp', toBoxId: 'g_dac_lm358', toPinId: 'vcc', color: '#f43f5e', wireTag: '+12–24V' },

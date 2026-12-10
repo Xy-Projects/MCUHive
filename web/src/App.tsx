@@ -3,6 +3,7 @@ import {
   Activity,
   Bell,
   BookOpen,
+  Coffee,
   Download,
   GitBranch,
   Globe,
@@ -600,6 +601,17 @@ export default function App() {
         </div>
 
         <div className="topbar-right">
+          <a
+            href="https://ko-fi.com/xyprojects"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-sm kofi-btn"
+            title="Support MCUHive on Ko-fi"
+          >
+            <Coffee size={13} />
+            <span>Donate</span>
+          </a>
+
           <div className="hub-pill mono" title="Live WebSocket link to MCUHive hub">
             <span className={`status-dot ${wsConnected ? 'online' : 'offline'}`} />
             <span>
