@@ -1045,3 +1045,133 @@ pub struct AuditLogEntry {
     pub details_json: String,
     pub created_at: String,
 }
+
+// ======================== PHASE 9: COMMUNITY CROWDSOURCING HUB & PERSONAL API KEYS ========================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CommunitySubmission {
+    pub id: String,
+    /// "project" | "catalog_part" | "board_profile"
+    pub submission_kind: String,
+    pub title: String,
+    pub summary: String,
+    pub contributor: String,
+    #[serde(default)]
+    pub contributor_url: Option<String>,
+    pub board_type: String,
+    pub category: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub tested_on_hardware: bool,
+    /// "pending" | "approved" | "rejected"
+    pub status: String,
+    #[serde(default)]
+    pub reviewer_notes: String,
+    #[serde(default)]
+    pub validation_errors: usize,
+    #[serde(default)]
+    pub validation_warnings: usize,
+    pub fingerprint: String,
+    /// Strictly secret-free payload:
+    /// - "project": { device_blueprint, custom_parts, automation_rules, hardware_notes }
+    /// - "catalog_part": { item: CatalogHardware }
+    /// - "board_profile": { board: McuBoardProfile }
+    pub payload: serde_json::Value,
+    #[serde(default)]
+    pub source_instance_version: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub reviewed_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CommunitySubmitRequest {
+    /// "project" | "catalog_part" | "board_profile"
+    pub submission_kind: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub contributor: String,
+    #[serde(default)]
+    pub contributor_url: Option<String>,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub tested_on_hardware: bool,
+    /// For "project": ID of an existing device on this server to export & scrub.
+    #[serde(default)]
+    pub device_id: Option<String>,
+    /// For "catalog_part": ID of an existing catalog/custom part, or an inline CatalogHardware item.
+    #[serde(default)]
+    pub catalog_item_id: Option<String>,
+    #[serde(default)]
+    pub catalog_item: Option<CatalogHardware>,
+    /// For "board_profile": custom MCU board profile payload.
+    #[serde(default)]
+    pub board_profile: Option<serde_json::Value>,
+    #[serde(default)]
+    pub hardware_notes: String,
+    /// "preview" | "local_and_hub" | "local_only"
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CommunityIntakeRequest {
+    pub submission_kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub contributor: String,
+    #[serde(default)]
+    pub contributor_url: Option<String>,
+    #[serde(default)]
+    pub board_type: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub tested_on_hardware: bool,
+    pub payload: serde_json::Value,
+    #[serde(default)]
+    pub source_instance_version: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CommunityReviewRequest {
+    /// "approved" | "rejected" | "pending"
+    pub status: String,
+    #[serde(default)]
+    pub reviewer_notes: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CommunityConfigUpdateRequest {
+    #[serde(default)]
+    pub hub_url: Option<String>,
+    #[serde(default)]
+    pub accept_public_intake: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersonalApiKey {
+    pub id: String,
+    pub user_id: String,
+    pub name: String,
+    pub key_prefix: String,
+    #[serde(default)]
+    pub last_used_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateApiKeyRequest {
+    pub name: String,
+}

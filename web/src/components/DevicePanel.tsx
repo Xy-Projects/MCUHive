@@ -19,6 +19,7 @@ import {
   Power,
   Radar,
   RefreshCw,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   Sliders,
@@ -61,6 +62,7 @@ interface DevicePanelProps {
   onUpdateDeviceMeta: (deviceId: string, name: string, room: string) => void;
   onDeleteDevice: (deviceId: string) => void;
   onReplaceDevice: (device: Device) => void;
+  onShareDeviceBuild?: (device: Device) => void;
   onDeviceUpdated?: (device: Device) => void;
   onCollapse?: () => void;
   onMobileBack?: () => void;
@@ -82,6 +84,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   onUpdateDeviceMeta,
   onDeleteDevice,
   onReplaceDevice,
+  onShareDeviceBuild,
   onDeviceUpdated,
   onCollapse,
   onMobileBack,
@@ -1048,6 +1051,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                                 supplyVoltage={catItem.supply_voltage}
                                 imageUrl={catItem.image_url}
                                 datasheetUrl={catItem.datasheet_url}
+                                boardType={device.board_type}
                                 compact={true}
                               />
                               <PinWiringGuide
@@ -1170,11 +1174,22 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                 <button
                   className="btn btn-sm"
                   onClick={handleExportDevice}
-                  title="Export this Pico's pin & hardware config to JSON for backup or replacement"
+                  title="Export this device's pin & hardware config to JSON for backup or replacement"
                 >
                   <Download size={12} />
                   Export JSON
                 </button>
+                {onShareDeviceBuild && device.components.length > 0 && (
+                  <button
+                    className="btn btn-sm"
+                    style={{ borderColor: 'var(--emerald)', color: 'var(--emerald)' }}
+                    onClick={() => onShareDeviceBuild(device)}
+                    title="Share this working hardware build (secret-free) with the MCUHive Community Hub"
+                  >
+                    <Share2 size={12} />
+                    Share Build
+                  </button>
+                )}
                 {canConfigure && (
                   <>
                     <button

@@ -2,11 +2,14 @@ use crate::auth::{
     clear_session_cookie, extract_session_token, lookup_user_from_headers, make_session_cookie,
     AuthUser,
 };
-use crate::models::{LoginRequest, SetupOwnerRequest, UpdatePreferencesRequest, User};
-use crate::security::{generate_token_hex, hash_password, verify_password};
+use crate::models::{
+    CreateApiKeyRequest, LoginRequest, PersonalApiKey, SetupOwnerRequest, UpdatePreferencesRequest,
+    User,
+};
+use crate::security::{generate_token_hex, hash_api_key, hash_password, verify_password};
 use crate::state::AppState;
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::{header, HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
@@ -237,4 +240,83 @@ pub async fn update_preferences(
         .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({ "error": "User not found" }))))?;
 
     Ok(Json(updated))
+}
+
+pub async fn list_api_keys(
+    State(state): State<Arc<AppState>>,
+    AuthUser(user): AuthUser,
+) -> Result<Json<Vec<PersonalApiKey>>, (StatusCode, Json<Value>)> {
+    let db = state
+        .db
+        .lock()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    let keys = db
+        .list_api_keys_for_user(&user.id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    Ok(Json(keys))
+}
+
+pub async fn create_api_key(
+    State(state): State<Arc<AppState>>,
+    AuthUser(user): AuthUser,
+    Json(req): Json<CreateApiKeyRequest>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let name = req.name.trim().to_string();
+    if name.len() < 2 || name.len() > 80 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "API key name must be between 2 and 80 characters" })),
+        ));
+    }
+    let raw_key = format!("mcuhive_ak_{}", generate_token_hex(24));
+    let prefix = raw_key.chars().take(18).collect::<String>();
+    let id = format!("key-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let now = Utc::now().to_rfc3339();
+
+    let key = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+        let key_hash = hash_api_key(db.secret_key(), &raw_key);
+        db.insert_api_key(&id, &user.id, &name, &prefix, &key_hash, &now)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
+    };
+
+    state.record_audit(
+        None,
+        None,
+        Some(&user.id),
+        &user.display_name,
+        "auth",
+        "api_key_created",
+        &format!("Created personal API key '{}'", name),
+        json!({ "key_id": key.id, "prefix": key.key_prefix }),
+    );
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "key": key,
+            "plaintext_key": raw_key,
+        })),
+    ))
+}
+
+pub async fn delete_api_key(
+    State(state): State<Arc<AppState>>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let db = state
+        .db
+        .lock()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    let deleted = db
+        .delete_api_key(&id, &user.id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    if !deleted {
+        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "API key not found" }))));
+    }
+    Ok(Json(json!({ "ok": true })))
 }

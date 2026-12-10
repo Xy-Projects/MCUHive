@@ -2,7 +2,7 @@ use crate::auth::{AuthUser, OwnerUser};
 use crate::calibration::apply_calibration;
 use crate::catalog::{
     catalog_pack_template, ensure_pin_guide, find_catalog_item, interfacing_recipes,
-    lookup_catalog_items, recommend_pins, search_catalog, validate_catalog_item,
+    lookup_catalog_items, recommend_pins_for_board, search_catalog, validate_catalog_item,
     CatalogSearchParams,
 };
 use crate::models::{
@@ -160,7 +160,7 @@ pub async fn recommend_for_device(
     AuthUser(user): AuthUser,
     Path((catalog_id, device_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let (item, used_gpios) = {
+    let (item, used_gpios, board_type) = {
         let db = state
             .db
             .lock()
@@ -193,10 +193,10 @@ pub async fn recommend_for_device(
             .into_iter()
             .flat_map(|c| c.pins.into_iter().map(|p| p.gpio))
             .collect();
-        (item, used)
+        (item, used, dev.board_type)
     };
 
-    let recommended_pins = recommend_pins(&item, &used_gpios);
+    let recommended_pins = recommend_pins_for_board(&item, &used_gpios, &board_type);
     let mut used_vec: Vec<u8> = used_gpios.into_iter().collect();
     used_vec.sort_unstable();
 
@@ -204,6 +204,7 @@ pub async fn recommend_for_device(
         "catalog_item": item,
         "recommended_pins": recommended_pins,
         "used_gpios": used_vec,
+        "board_type": board_type,
     })))
 }
 

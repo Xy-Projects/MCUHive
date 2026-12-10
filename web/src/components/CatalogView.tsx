@@ -10,10 +10,12 @@ import {
   FileCode2,
   FileText,
   FileUp,
+  Globe,
   Layers,
   Pencil,
   Plus,
   Search,
+  Share2,
   ShieldCheck,
   Trash2,
   Zap,
@@ -43,6 +45,7 @@ interface CatalogViewProps {
   selectedDevice: Device | null;
   refreshTrigger: number;
   onOpenCustomModal: () => void;
+  onOpenCommunityHub?: (opts?: { tab?: 'browse' | 'submit' | 'moderate'; partId?: string }) => void;
   onOverridePart?: (item: CatalogHardware) => void;
   onRefreshCatalog?: () => void;
   onExportCustom: () => void;
@@ -58,6 +61,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   selectedDevice,
   refreshTrigger,
   onOpenCustomModal,
+  onOpenCommunityHub,
   onOverridePart,
   onRefreshCatalog,
   onExportCustom,
@@ -284,6 +288,16 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               onChange={(e) => setSearchInput(e.target.value)}
             />
           </div>
+          {onOpenCommunityHub && (
+            <button
+              className="btn btn-sm"
+              style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+              onClick={() => onOpenCommunityHub({ tab: 'browse' })}
+              title="Browse, sync, or submit crowdsourced hardware parts, boards & working builds"
+            >
+              <Globe size={13} /> Community Hub
+            </button>
+          )}
           {isOwner && (
             <>
               <input
@@ -764,6 +778,16 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                       ? 'Expand Options, Visual Wiring & Parts'
                       : 'Expand Visual Wiring & Pin Guide'}
                 </button>
+
+                {item.custom && onOpenCommunityHub && (
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => onOpenCommunityHub({ tab: 'submit', partId: item.id })}
+                    title="Submit this custom part to the central MCUHive Community Catalog"
+                  >
+                    <Share2 size={13} /> Share to Hub
+                  </button>
+                )}
 
                 {selectedDevice && selectedDevice.permissions.can_configure && (
                   <button

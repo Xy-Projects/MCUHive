@@ -25,6 +25,27 @@ use uuid::Uuid;
 const PICO_MAIN_PY: &str = include_str!("../../../firmware/pico-micropython/main.py");
 const PICO_WS_CLIENT_PY: &str = include_str!("../../../firmware/pico-micropython/ws_client.py");
 const PICO_DRIVERS_PY: &str = include_str!("../../../firmware/pico-micropython/drivers.py");
+const ESP_MAIN_PY: &str = include_str!("../../../firmware/esp-micropython/main.py");
+const ARDUINO_R4_INO: &str = include_str!("../../../firmware/arduino/mcuhive_uno_r4_wifi/mcuhive_uno_r4_wifi.ino");
+const ARDUINO_SERIAL_INO: &str = include_str!("../../../firmware/arduino/mcuhive_serial_slave/mcuhive_serial_slave.ino");
+const SERIAL_BRIDGE_PY: &str = include_str!("../../../firmware/serial-bridge/mcuhive_serial_bridge.py");
+const LINUX_RPI_AGENT_PY: &str = include_str!("../../../firmware/linux-rpi/mcuhive_linux_agent.py");
+const LINUX_RPI_INSTALL_SH: &str = include_str!("../../../firmware/linux-rpi/install-linux-agent.sh");
+
+fn parse_ws_host_port(ws_url: &str) -> (String, u16, bool) {
+    let use_tls = ws_url.starts_with("wss://");
+    let rest = ws_url
+        .strip_prefix("wss://")
+        .or_else(|| ws_url.strip_prefix("ws://"))
+        .unwrap_or(ws_url);
+    let host_port = rest.split('/').next().unwrap_or("localhost");
+    if let Some((h, p)) = host_port.rsplit_once(':') {
+        let port = p.parse::<u16>().unwrap_or(if use_tls { 443 } else { 80 });
+        (h.to_string(), port, use_tls)
+    } else {
+        (host_port.to_string(), if use_tls { 443 } else { 80 }, use_tls)
+    }
+}
 
 pub async fn prepare_provision(
     State(state): State<Arc<AppState>>,
@@ -52,6 +73,7 @@ pub async fn prepare_provision(
             ));
         }
 
+        let board_prof = crate::boards::get_board_profile(&req.board_type);
         let ssid = req
             .wifi_ssid
             .as_deref()
@@ -59,10 +81,10 @@ pub async fn prepare_provision(
             .filter(|s| !s.is_empty())
             .unwrap_or(&site.default_wifi_ssid)
             .to_string();
-        if ssid.is_empty() {
+        if ssid.is_empty() && board_prof.transport == "wifi_ws" {
             return Err((
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "Wi-Fi SSID is required (enter one here or save it in Site Settings)" })),
+                Json(json!({ "error": "Wi-Fi SSID is required for Wi-Fi boards (enter one here or save it in Site Settings)" })),
             ));
         }
 
@@ -238,22 +260,86 @@ pub async fn prepare_provision(
     }))
     .unwrap_or_default();
 
+    let board_prof = crate::boards::get_board_profile(&device.board_type);
     let mut files = HashMap::new();
     files.insert("config.json".to_string(), config_json.clone());
-    files.insert("ws_client.py".to_string(), PICO_WS_CLIENT_PY.to_string());
-    files.insert("drivers.py".to_string(), PICO_DRIVERS_PY.to_string());
-    files.insert("main.py".to_string(), PICO_MAIN_PY.to_string());
 
-    let (uf2_download_url, uf2_board_label) = if device.board_type == "pico_2_w" {
-        (
+    match board_prof.firmware_kind.as_str() {
+        "esp_mpy" => {
+            files.insert("ws_client.py".to_string(), PICO_WS_CLIENT_PY.to_string());
+            files.insert("drivers.py".to_string(), PICO_DRIVERS_PY.to_string());
+            files.insert("main.py".to_string(), ESP_MAIN_PY.to_string());
+        }
+        "arduino_wifi" => {
+            let (host, port, use_tls) = parse_ws_host_port(&effective_ws_url);
+            let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+            let baked = ARDUINO_R4_INO
+                .replace("{{WIFI_SSID}}", &esc(&effective_wifi_ssid))
+                .replace("{{WIFI_PASSWORD}}", &esc(&effective_wifi_pw))
+                .replace("{{SERVER_HOST}}", &esc(&host))
+                .replace("{{SERVER_PORT}}", &port.to_string())
+                .replace("{{USE_TLS}}", if use_tls { "true" } else { "false" })
+                .replace("{{SITE_ID}}", &esc(&site.id))
+                .replace("{{DEVICE_ID}}", &esc(&device.id))
+                .replace("{{DEVICE_TOKEN}}", &esc(&token));
+            files.insert("mcuhive_uno_r4_wifi.ino".to_string(), baked);
+        }
+        "arduino_serial" => {
+            files.insert("mcuhive_serial_slave.ino".to_string(), ARDUINO_SERIAL_INO.to_string());
+            files.insert("mcuhive_serial_bridge.py".to_string(), SERIAL_BRIDGE_PY.to_string());
+        }
+        "pico_serial" => {
+            files.insert("mcuhive_serial_bridge.py".to_string(), SERIAL_BRIDGE_PY.to_string());
+            files.insert("main.py".to_string(), PICO_MAIN_PY.to_string());
+        }
+        "linux_py" => {
+            files.insert("mcuhive_linux_agent.py".to_string(), LINUX_RPI_AGENT_PY.to_string());
+            files.insert("install-linux-agent.sh".to_string(), LINUX_RPI_INSTALL_SH.to_string());
+        }
+        _ => {
+            files.insert("ws_client.py".to_string(), PICO_WS_CLIENT_PY.to_string());
+            files.insert("drivers.py".to_string(), PICO_DRIVERS_PY.to_string());
+            files.insert("main.py".to_string(), PICO_MAIN_PY.to_string());
+        }
+    }
+
+    let (uf2_download_url, uf2_board_label) = match device.board_type.as_str() {
+        "pico_2_w" => (
             "https://micropython.org/download/RPI_PICO2_W/".to_string(),
-            "Raspberry Pi Pico 2 W (RP2350)".to_string(),
-        )
-    } else {
-        (
+            board_prof.name.clone(),
+        ),
+        "pico_usb" => (
+            "https://micropython.org/download/RPI_PICO/".to_string(),
+            board_prof.name.clone(),
+        ),
+        "esp32_devkit" => (
+            "https://micropython.org/download/ESP32_GENERIC/".to_string(),
+            board_prof.name.clone(),
+        ),
+        "esp32_s3" => (
+            "https://micropython.org/download/ESP32_GENERIC_S3/".to_string(),
+            board_prof.name.clone(),
+        ),
+        "esp32_c3" => (
+            "https://micropython.org/download/ESP32_GENERIC_C3/".to_string(),
+            board_prof.name.clone(),
+        ),
+        "esp8266_d1mini" => (
+            "https://micropython.org/download/ESP8266_GENERIC/".to_string(),
+            board_prof.name.clone(),
+        ),
+        "arduino_uno_r4_wifi" | "arduino_uno_r3" | "arduino_mega_2560" => (
+            "https://www.arduino.cc/en/software".to_string(),
+            board_prof.name.clone(),
+        ),
+        "linux_rpi" => (
+            "https://www.raspberrypi.com/software/".to_string(),
+            board_prof.name.clone(),
+        ),
+        _ => (
             "https://micropython.org/download/RPI_PICO_W/".to_string(),
-            "Raspberry Pi Pico W (RP2040)".to_string(),
-        )
+            board_prof.name.clone(),
+        ),
     };
 
     Ok((

@@ -1,0 +1,20 @@
+services:
+  mcuhive:
+    build: .
+    container_name: mcuhive
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - mcuhive_data:/data
+    environment:
+      - MCUHIVE_ADDR=0.0.0.0:8080
+      - MCUHIVE_DB=/data/mcuhive.db
+      - MCUHIVE_WEB_DIST=/app/web/dist
+      # Point to the central MCUHive Community Hub to share builds & sync parts
+      - MCUHIVE_COMMUNITY_HUB_URL=https://mcuhive.net
+      # Optional: provide a stable base64 32-byte encryption key for Wi-Fi secrets
+      # - MCUHIVE_SECRET_KEY=
+
+volumes:
+  mcuhive_data:

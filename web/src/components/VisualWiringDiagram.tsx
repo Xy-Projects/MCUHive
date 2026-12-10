@@ -2,12 +2,20 @@ import React, { useId, useState } from 'react';
 import { AlertTriangle, ExternalLink, Maximize2, X } from 'lucide-react';
 import type { ApplianceRetrofitPlan } from '../applianceRetrofit';
 import {
+  adaptSchematicResistorLabel,
+  computeBoardScaling,
+  formatBoardGpioLabel,
+  getBoardProfile,
+  MCU_BOARDS,
+} from '../mcuBoards';
+import {
   buildSchematicGraph,
   type ExternalPowerSupply,
   type IntermediateBox,
+  type SchematicGraph,
   type SeriesPart,
 } from '../schematicModel';
-import type { InlineComponent, ModulePinGuide, PinBinding } from '../types';
+import type { InlineComponent, McuBoardProfile, ModulePinGuide, PinBinding } from '../types';
 
 interface VisualWiringDiagramProps {
   title: string;
@@ -18,7 +26,86 @@ interface VisualWiringDiagramProps {
   supplyVoltage?: string | null;
   imageUrl?: string | null;
   datasheetUrl?: string | null;
+  boardType?: string | null;
   compact?: boolean;
+}
+
+function remapPinTagForBoard(picoTag: string, phys: number, board: McuBoardProfile): string {
+  if (board.family === 'pico') return `${picoTag}·P${phys}`;
+  if (phys === 38 || phys === 33) return phys === 33 ? 'AGND' : 'GND';
+  if (phys === 36) return board.logic_voltage_v >= 4.5 ? '5V' : '3V3';
+  if (phys === 40) return '5V';
+  const m = picoTag.match(/GP(\d+)/i);
+  if (!m) return picoTag;
+  const gp = parseInt(m[1], 10);
+  if (gp === 4) return formatBoardGpioLabel(board, board.default_i2c_sda);
+  if (gp === 5) return formatBoardGpioLabel(board, board.default_i2c_scl);
+  if (gp === 0) return formatBoardGpioLabel(board, board.default_uart_tx);
+  if (gp === 1) return formatBoardGpioLabel(board, board.default_uart_rx);
+  if (gp >= 26 && gp <= 28) {
+    const adcIdx = gp - 26;
+    const mapped = board.adc_gpios[adcIdx] ?? board.adc_gpios[0];
+    if (mapped !== undefined) return formatBoardGpioLabel(board, mapped);
+    return 'ADS1115';
+  }
+  const safeIdx = gp % Math.max(1, board.valid_gpios.length);
+  const mappedGpio = board.valid_gpios.includes(gp) ? gp : board.valid_gpios[safeIdx];
+  return formatBoardGpioLabel(board, mappedGpio);
+}
+
+function adaptGraphForBoard(raw: SchematicGraph, boardType: string): SchematicGraph {
+  const scaling = computeBoardScaling(boardType);
+  if (scaling.board.family === 'pico') return raw;
+  const is5v = scaling.board.logic_voltage_v >= 4.5;
+
+  const adaptSeries = (parts?: SeriesPart[]): SeriesPart[] | undefined =>
+    parts?.map((sp) => ({
+      ...sp,
+      label: adaptSchematicResistorLabel(sp.label, boardType),
+    }));
+
+  const picoToBox = raw.picoToBox.map((w) => ({
+    ...w,
+    seriesParts: adaptSeries(w.seriesParts),
+  }));
+  const picoToTarget = raw.picoToTarget.map((w) => ({
+    ...w,
+    seriesParts: adaptSeries(w.seriesParts),
+  }));
+  const boxToBox = raw.boxToBox.map((w) => ({
+    ...w,
+    seriesParts: adaptSeries(w.seriesParts),
+  }));
+
+  // Drop 3.3k bottom divider shunt on 5V-native ADC boards; scale 10V divider 4.7k -> 10k
+  const railBridges = raw.railBridges
+    .filter((br) => !(is5v && /^3\.3\s*k[Ωω]?$/i.test(br.label.trim())))
+    .map((br) => ({
+      ...br,
+      label: is5v && /^4\.7\s*k[Ωω]?$/i.test(br.label.trim())
+        ? '10 kΩ'
+        : adaptSchematicResistorLabel(br.label, boardType),
+    }));
+
+  const boxes = raw.boxes.map((bx) => ({
+    ...bx,
+    subtitle:
+      is5v && bx.subtitle
+        ? bx.subtitle
+            .replace(/150\s*[Ωω]/g, scaling.shunt420Resistor)
+            .replace(/0–3\.00V/g, '0–4.40V')
+            .replace(/3\.3V/g, '5.0V')
+        : bx.subtitle,
+  }));
+
+  return {
+    ...raw,
+    boxes,
+    picoToBox,
+    picoToTarget,
+    boxToBox,
+    railBridges,
+  };
 }
 
 // Physical 40-pin Raspberry Pi Pico W / Pico 2 W pin map
@@ -276,17 +363,22 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
   supplyVoltage,
   imageUrl,
   datasheetUrl,
+  boardType,
   compact = false,
 }) => {
   const uid = useId().replace(/:/g, '');
   const gridId = `pcbGrid_${uid}`;
   const glowId = `glowPin_${uid}`;
+  const [selectedBoardId, setSelectedBoardId] = useState<string>(boardType || 'pico_w');
+  const activeBoardId = boardType || selectedBoardId;
+  const boardProfile = getBoardProfile(activeBoardId);
+  const boardScaling = computeBoardScaling(activeBoardId);
   const [zoom, setZoom] = useState<'fit' | '100' | '150'>(() =>
     typeof window !== 'undefined' && window.innerWidth <= 768 ? '100' : 'fit',
   );
   const [fullscreen, setFullscreen] = useState(false);
 
-  const graph = buildSchematicGraph(
+  const rawGraph = buildSchematicGraph(
     title,
     pinGuide,
     activePins,
@@ -294,6 +386,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
     retrofitPlan,
     supplyVoltage ?? undefined,
   );
+  const graph = adaptGraphForBoard(rawGraph, activeBoardId);
 
   // ==================== 1. CHOOSE RESPONSIVE COLUMN GEOMETRY ====================
   const hasBoxes = graph.boxes.length > 0;
@@ -857,8 +950,34 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
           <strong style={{ fontSize: compact ? 11.2 : 12, color: 'var(--text-primary)' }}>
             Interactive Pin &amp; Inline Circuit Schematic
           </strong>
+          {!boardType ? (
+            <select
+              className="select mono"
+              aria-label="Target MCU board"
+              value={selectedBoardId}
+              onChange={(e) => setSelectedBoardId(e.target.value)}
+              style={{
+                fontSize: 10.5,
+                padding: '2px 6px',
+                height: 24,
+                minWidth: 0,
+                width: 'auto',
+                borderColor: 'var(--accent)',
+              }}
+            >
+              {MCU_BOARDS.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.short_name} ({b.logic_voltage_v}V)
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="tag mono" style={{ fontSize: 10, padding: '1px 6px' }}>
+              {boardProfile.short_name} · {boardProfile.logic_voltage_v}V
+            </span>
+          )}
           <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-            Pico → Intermediate Modules &amp; Passives → Target
+            {boardProfile.short_name} → Intermediate Modules &amp; Passives → Target
           </span>
         </div>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 10 }}>
@@ -907,6 +1026,27 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
           )}
         </div>
       </div>
+
+      {/* Board-Aware Electrical Scaling Callout (5V Arduino / ESP32 / Linux Pi) */}
+      {boardScaling.adaptations.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: 8,
+            alignItems: 'center',
+            padding: '5px 9px',
+            borderRadius: 6,
+            background: boardProfile.logic_voltage_v >= 4.5 ? 'rgba(6, 182, 212, 0.12)' : 'rgba(56, 189, 248, 0.1)',
+            border: `1px solid ${boardProfile.logic_voltage_v >= 4.5 ? 'rgba(6, 182, 212, 0.45)' : 'rgba(56, 189, 248, 0.35)'}`,
+            fontSize: 10.6,
+            color: '#bae6fd',
+          }}
+        >
+          <strong style={{ color: '#67e8f9' }}>⚡ {boardProfile.short_name} Scaling:</strong>
+          <span>{boardScaling.adaptations.join('  •  ')}</span>
+        </div>
+      )}
 
       {/* Compact Safety Callout Banner */}
       {graph.safetyBanners.length > 0 && (
@@ -988,11 +1128,11 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
             y="16"
             textAnchor="middle"
             fill="#cbd5e1"
-            fontSize="9.8"
+            fontSize="9.4"
             fontWeight="700"
             fontFamily="monospace"
           >
-            Raspberry Pi Pico W
+            {boardProfile.short_name} ({boardProfile.logic_voltage_v}V)
           </text>
           {hasBoxes && (
             <text
@@ -1019,7 +1159,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
             {graph.hasIsolation ? 'TARGET APPLIANCE (ISOLATED SIDE)' : 'TARGET HARDWARE'}
           </text>
 
-          {/* ==================== STAGE 1: RASPBERRY PI PICO W PCB ==================== */}
+          {/* ==================== STAGE 1: TARGET MCU / SBC BOARD PCB ==================== */}
           <g>
             <rect
               x={PICO_X}
@@ -1027,16 +1167,59 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
               width={PICO_W}
               height={PICO_H}
               rx="6"
-              fill="#0f3d2e"
-              stroke="#10b981"
+              fill={
+                boardProfile.family === 'arduino'
+                  ? '#0c3b4a'
+                  : boardProfile.family === 'esp32' || boardProfile.family === 'esp8266'
+                    ? '#141b2d'
+                    : boardProfile.family === 'linux_rpi'
+                      ? '#133a27'
+                      : '#0f3d2e'
+              }
+              stroke={
+                boardProfile.family === 'arduino'
+                  ? '#06b6d4'
+                  : boardProfile.family === 'esp32' || boardProfile.family === 'esp8266'
+                    ? '#38bdf8'
+                    : boardProfile.family === 'linux_rpi'
+                      ? '#22c55e'
+                      : '#10b981'
+              }
               strokeWidth="1.4"
             />
             <rect x={PICO_X + 30} y={PICO_Y - 4} width="32" height="14" rx="2" fill="#94a3b8" stroke="#cbd5e1" strokeWidth="1" />
-            <text x={PICO_X + 46} y={PICO_Y + 6} textAnchor="middle" fill="#0f172a" fontSize="7" fontWeight="700">USB</text>
-            <rect x={PICO_X + 30} y={PICO_Y + 72} width="32" height="32" rx="3" fill="#1e293b" stroke="#475569" strokeWidth="1" />
-            <text x={PICO_X + 46} y={PICO_Y + 91} textAnchor="middle" fill="#94a3b8" fontSize="6.5" fontFamily="monospace">RP2040</text>
+            <text x={PICO_X + 46} y={PICO_Y + 6} textAnchor="middle" fill="#0f172a" fontSize="6.6" fontWeight="700">
+              {boardProfile.family === 'linux_rpi' ? '40-PIN' : boardProfile.family === 'esp32' ? 'USB-C' : 'USB'}
+            </text>
+            <rect x={PICO_X + 24} y={PICO_Y + 68} width="44" height="36" rx="3" fill="#1e293b" stroke="#475569" strokeWidth="1" />
+            <text x={PICO_X + 46} y={PICO_Y + 85} textAnchor="middle" fill="#cbd5e1" fontSize="6.2" fontFamily="monospace" fontWeight="700">
+              {boardProfile.id === 'pico_2_w'
+                ? 'RP2350'
+                : boardProfile.family === 'pico'
+                  ? 'RP2040'
+                  : boardProfile.id === 'esp32_s3'
+                    ? 'ESP32-S3'
+                    : boardProfile.id === 'esp32_c3'
+                      ? 'ESP32-C3'
+                      : boardProfile.family === 'esp32'
+                        ? 'ESP32'
+                        : boardProfile.family === 'esp8266'
+                          ? 'ESP8266'
+                          : boardProfile.id === 'arduino_uno_r4_wifi'
+                            ? 'RA4M1'
+                            : boardProfile.id === 'arduino_mega_2560'
+                              ? 'ATm2560'
+                              : boardProfile.family === 'arduino'
+                                ? 'ATm328P'
+                                : 'BCM271x'}
+            </text>
+            <text x={PICO_X + 46} y={PICO_Y + 96} textAnchor="middle" fill={boardProfile.logic_voltage_v >= 4.5 ? '#22d3ee' : '#34d399'} fontSize="5.8" fontFamily="monospace" fontWeight="700">
+              {boardProfile.logic_voltage_v}V · {boardProfile.gpio_max_ma}mA
+            </text>
             <rect x={PICO_X + 24} y={PICO_Y + 184} width="44" height="44" rx="3" fill="#64748b" stroke="#cbd5e1" strokeWidth="1" />
-            <text x={PICO_X + 46} y={PICO_Y + 209} textAnchor="middle" fill="#0f172a" fontSize="7" fontWeight="700">Wi-Fi</text>
+            <text x={PICO_X + 46} y={PICO_Y + 209} textAnchor="middle" fill="#0f172a" fontSize="7" fontWeight="700">
+              {boardProfile.has_wifi ? 'Wi-Fi' : 'Bridge'}
+            </text>
 
             {/* Left Header Pins (1..20) */}
             {PICO_LEFT_PINS.map((p, idx) => {
@@ -1058,8 +1241,8 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
                   {hi && (
                     <g>
                       <rect x="4" y={y - 5.5} width="56" height="11" rx="3" fill="#0f172a" stroke={hi.color} strokeWidth="0.9" />
-                      <text x="32" y={y + 2.5} textAnchor="middle" fill={hi.color} fontSize="7.2" fontWeight="700" fontFamily="monospace">
-                        {hi.tag}·P{p.phys}
+                      <text x="32" y={y + 2.5} textAnchor="middle" fill={hi.color} fontSize="7.0" fontWeight="700" fontFamily="monospace">
+                        {remapPinTagForBoard(hi.tag, p.phys, boardProfile)}
                       </text>
                     </g>
                   )}
@@ -1088,8 +1271,8 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
                     <g>
                       <line x1={RIGHT_PAD_X + 3.5} y1={y} x2={RIGHT_PILL_X} y2={y} stroke={hi.color} strokeWidth="1.4" />
                       <rect x={RIGHT_PILL_X} y={y - 5.5} width={RIGHT_PILL_W} height="11" rx="3" fill="#0f172a" stroke={hi.color} strokeWidth="0.9" />
-                      <text x={RIGHT_PILL_X + RIGHT_PILL_W / 2} y={y + 2.5} textAnchor="middle" fill={hi.color} fontSize="7.2" fontWeight="700" fontFamily="monospace">
-                        P{p.phys}·{hi.tag}
+                      <text x={RIGHT_PILL_X + RIGHT_PILL_W / 2} y={y + 2.5} textAnchor="middle" fill={hi.color} fontSize="7.0" fontWeight="700" fontFamily="monospace">
+                        {boardProfile.family === 'pico' ? `P${p.phys}·${hi.tag}` : remapPinTagForBoard(hi.tag, p.phys, boardProfile)}
                       </text>
                     </g>
                   )}

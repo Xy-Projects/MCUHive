@@ -498,6 +498,70 @@ export interface AuditLogEntry {
   created_at: string;
 }
 
+export interface CommunitySubmission {
+  id: string;
+  submission_kind: 'project' | 'catalog_part' | 'board_profile' | string;
+  title: string;
+  summary: string;
+  contributor: string;
+  contributor_url?: string | null;
+  board_type: string;
+  category: string;
+  tags: string[];
+  tested_on_hardware: boolean;
+  status: 'pending' | 'approved' | 'rejected' | string;
+  reviewer_notes: string;
+  validation_errors: number;
+  validation_warnings: number;
+  fingerprint: string;
+  payload: Record<string, unknown>;
+  source_instance_version: string;
+  created_at: string;
+  reviewed_at?: string | null;
+}
+
+export interface CommunityHubConfig {
+  hub_url: string;
+  accept_public_intake: boolean;
+  approved_count: number;
+  pending_count: number;
+  server_version: string;
+}
+
+export interface PersonalApiKey {
+  id: string;
+  user_id: string;
+  name: string;
+  key_prefix: string;
+  last_used_at?: string | null;
+  created_at: string;
+}
+
+export interface McuBoardProfile {
+  id: string;
+  name: string;
+  short_name: string;
+  family: 'pico' | 'esp32' | 'esp8266' | 'arduino' | 'linux_rpi' | string;
+  chip: string;
+  logic_voltage_v: number;
+  adc_max_v: number;
+  adc_bits: number;
+  gpio_max_ma: number;
+  five_volt_tolerant: boolean;
+  has_wifi: boolean;
+  has_native_dac: boolean;
+  transport: 'wifi_ws' | 'serial_bridge' | 'linux_daemon' | string;
+  firmware_kind: 'pico_mpy' | 'esp_mpy' | 'arduino_wifi' | 'arduino_serial' | 'pico_serial' | 'linux_py' | string;
+  valid_gpios: number[];
+  adc_gpios: number[];
+  default_i2c_sda: number;
+  default_i2c_scl: number;
+  default_uart_tx: number;
+  default_uart_rx: number;
+  power_rails: string[];
+  notes: string;
+}
+
 export type UiWsMessage =
   | { type: 'snapshot'; devices: Device[] }
   | { type: 'device_updated'; device: Device }

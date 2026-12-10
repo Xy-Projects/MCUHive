@@ -1,0 +1,11 @@
+.git
+.github
+web/node_modules
+web/dist
+server/target
+*.db
+*.db-wal
+*.db-shm
+__pycache__
+*.pyc
+.DS_Store

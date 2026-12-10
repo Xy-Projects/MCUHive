@@ -1,6 +1,7 @@
 use crate::auth::AuthUser;
+use crate::boards::get_board_profile;
 use crate::models::{
-    valid_pico_w_gpios, ComponentState, CreateDeviceRequest, Device, DeviceComponent,
+    ComponentState, CreateDeviceRequest, Device, DeviceComponent,
     DeviceDiagnostics, DeviceSafetyConfig, EffectivePermissions, SetpointCommandRequest,
     UpdateDeviceRequest, UpsertComponentRequest,
 };
@@ -246,7 +247,7 @@ pub async fn add_component(
     Path(device_id): Path<String>,
     Json(req): Json<UpsertComponentRequest>,
 ) -> Result<(StatusCode, Json<Device>), (StatusCode, Json<Value>)> {
-    let (_dev, perm) = require_device_perm(&state, &user, &device_id)?;
+    let (dev, perm) = require_device_perm(&state, &user, &device_id)?;
     if !perm.can_configure {
         return Err((
             StatusCode::FORBIDDEN,
@@ -254,7 +255,7 @@ pub async fn add_component(
         ));
     }
 
-    validate_pins(&req.pins)?;
+    validate_pins(&req.pins, &dev.board_type)?;
     let comp_id = format!("cmp-{}", &Uuid::new_v4().simple().to_string()[..8]);
 
     let component = DeviceComponent {
@@ -316,7 +317,7 @@ pub async fn update_component(
     Path((device_id, component_id)): Path<(String, String)>,
     Json(req): Json<UpsertComponentRequest>,
 ) -> Result<Json<Device>, (StatusCode, Json<Value>)> {
-    let (_dev, perm) = require_device_perm(&state, &user, &device_id)?;
+    let (dev, perm) = require_device_perm(&state, &user, &device_id)?;
     if !perm.can_configure {
         return Err((
             StatusCode::FORBIDDEN,
@@ -324,7 +325,7 @@ pub async fn update_component(
         ));
     }
 
-    validate_pins(&req.pins)?;
+    validate_pins(&req.pins, &dev.board_type)?;
 
     {
         let db = state
@@ -590,28 +591,37 @@ pub async fn update_device_safety(
     Ok(Json(device))
 }
 
-fn validate_pins(pins: &[crate::models::PinBinding]) -> Result<(), (StatusCode, Json<Value>)> {
-    let valid = valid_pico_w_gpios();
+fn validate_pins(
+    pins: &[crate::models::PinBinding],
+    board_type: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let board = get_board_profile(board_type);
     for p in pins {
-        if !valid.contains(&p.gpio) {
+        if !board.valid_gpios.contains(&p.gpio) {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({
                     "error": format!(
-                        "GP{} is reserved or unavailable on Raspberry Pi Pico W / Pico 2 W (valid GPIOs: 0–22, 26–28)",
-                        p.gpio
+                        "GPIO {} is reserved or unavailable on {}",
+                        p.gpio, board.name
                     )
                 })),
             ));
         }
-        if (p.mode == "adc" || p.mode == "adc_ac_rms") && ![26, 27, 28].contains(&p.gpio) {
+        if matches!(p.mode.as_str(), "adc" | "adc_ac_rms" | "adc_4_20ma")
+            && !board.adc_gpios.contains(&p.gpio)
+        {
             return Err((
                 StatusCode::BAD_REQUEST,
                 Json(json!({
-                    "error": format!(
-                        "GP{} does not support ADC — analog / AC RMS inputs on Pico W / Pico 2 W must use GP26, GP27, or GP28",
-                        p.gpio
-                    )
+                    "error": if board.adc_gpios.is_empty() {
+                        format!("{} has no onboard ADC — attach an ADS1115 I2C ADC for analog inputs", board.name)
+                    } else {
+                        format!(
+                            "GPIO {} does not support ADC on {} (valid ADC pins: {:?})",
+                            p.gpio, board.name, board.adc_gpios
+                        )
+                    }
                 })),
             ));
         }

@@ -51,6 +51,14 @@ pub fn clear_session_cookie() -> HeaderValue {
 pub fn lookup_user_from_headers(state: &Arc<AppState>, headers: &HeaderMap) -> Option<User> {
     let token = extract_session_token(headers)?;
     let db = state.db.lock().ok()?;
+    if token.starts_with("mcuhive_ak_") {
+        let kh = crate::security::hash_api_key(db.secret_key(), &token);
+        let user = db.get_user_by_api_key_hash(&kh).ok().flatten()?;
+        if user.disabled {
+            return None;
+        }
+        return Some(user);
+    }
     db.get_user_by_session(&token).ok().flatten()
 }
 

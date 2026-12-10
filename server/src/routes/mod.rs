@@ -4,6 +4,7 @@ pub mod audit;
 pub mod auth;
 pub mod automation;
 pub mod catalog;
+pub mod community;
 pub mod devices;
 pub mod groups;
 pub mod hw_tools;

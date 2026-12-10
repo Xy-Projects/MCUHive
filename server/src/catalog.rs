@@ -2538,21 +2538,55 @@ pub fn search_catalog(
     }
 }
 
-/// Suggest conflict-free pins for a catalog item given the GPIOs already in use on a device.
-pub fn recommend_pins(item: &CatalogHardware, used_gpios: &HashSet<u8>) -> Vec<PinBinding> {
+/// Suggest conflict-free pins for a catalog item given the GPIOs already in use and target MCU board.
+pub fn recommend_pins_for_board(
+    item: &CatalogHardware,
+    used_gpios: &HashSet<u8>,
+    board_type: &str,
+) -> Vec<PinBinding> {
+    let board = crate::boards::get_board_profile(board_type);
     let mut allocated = used_gpios.clone();
     let mut result = Vec::new();
     for req in &item.pin_requirements {
-        let chosen = if !allocated.contains(&req.recommended_gpio) {
+        let chosen = if req.mode == "i2c_sda" && board.family != "pico" {
+            board.default_i2c_sda
+        } else if req.mode == "i2c_scl" && board.family != "pico" {
+            board.default_i2c_scl
+        } else if req.mode == "uart_tx" && board.family != "pico" && !allocated.contains(&board.default_uart_tx) {
+            board.default_uart_tx
+        } else if req.mode == "uart_rx" && board.family != "pico" && !allocated.contains(&board.default_uart_rx) {
+            board.default_uart_rx
+        } else if matches!(req.mode.as_str(), "adc" | "adc_ac_rms" | "adc_4_20ma") {
+            if board.adc_gpios.contains(&req.recommended_gpio) && !allocated.contains(&req.recommended_gpio) {
+                req.recommended_gpio
+            } else {
+                board
+                    .adc_gpios
+                    .iter()
+                    .copied()
+                    .find(|g| !allocated.contains(g))
+                    .or_else(|| board.adc_gpios.first().copied())
+                    .unwrap_or(req.recommended_gpio)
+            }
+        } else if board.valid_gpios.contains(&req.recommended_gpio) && !allocated.contains(&req.recommended_gpio) {
             req.recommended_gpio
         } else {
             req.allowed_gpios
                 .iter()
                 .copied()
-                .find(|g| !allocated.contains(g))
+                .find(|g| board.valid_gpios.contains(g) && !allocated.contains(g))
+                .or_else(|| {
+                    board
+                        .valid_gpios
+                        .iter()
+                        .copied()
+                        .find(|g| !allocated.contains(g))
+                })
                 .unwrap_or(req.recommended_gpio)
         };
-        allocated.insert(chosen);
+        if req.mode != "i2c_sda" && req.mode != "i2c_scl" {
+            allocated.insert(chosen);
+        }
         result.push(PinBinding {
             role: req.role.clone(),
             gpio: chosen,
@@ -2560,6 +2594,12 @@ pub fn recommend_pins(item: &CatalogHardware, used_gpios: &HashSet<u8>) -> Vec<P
         });
     }
     result
+}
+
+/// Suggest conflict-free pins for a catalog item given the GPIOs already in use on a Pico device.
+#[allow(dead_code)]
+pub fn recommend_pins(item: &CatalogHardware, used_gpios: &HashSet<u8>) -> Vec<PinBinding> {
+    recommend_pins_for_board(item, used_gpios, "pico_w")
 }
 
 /// Helper that resolves an inline component from the loaded catalog by ID (preserving

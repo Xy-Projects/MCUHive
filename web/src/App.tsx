@@ -23,6 +23,7 @@ import { AlertsAuditView } from './components/AlertsAuditView';
 import { AuthScreen } from './components/AuthScreen';
 import { AutomationView } from './components/AutomationView';
 import { CatalogView } from './components/CatalogView';
+import { CommunityHubModal } from './components/CommunityHubModal';
 import { ComponentWizard } from './components/ComponentWizard';
 import { CustomCatalogModal } from './components/CustomCatalogModal';
 import { DeviceGroupsModal } from './components/DeviceGroupsModal';
@@ -42,6 +43,7 @@ import type {
   CatalogHardware,
   ComponentKind,
   Device,
+  DeviceBlueprint,
   DeviceComponent,
   DeviceGroup,
   NotificationChannel,
@@ -127,6 +129,12 @@ export default function App() {
 
   const [showProvision, setShowProvision] = useState(false);
   const [replaceTarget, setReplaceTarget] = useState<Device | null>(null);
+  const [provisionBlueprint, setProvisionBlueprint] = useState<DeviceBlueprint | null>(null);
+  const [communityModal, setCommunityModal] = useState<{
+    tab: 'browse' | 'submit' | 'moderate';
+    deviceId?: string | null;
+    partId?: string | null;
+  } | null>(null);
   const [flashedDeviceIds, setFlashedDeviceIds] = useState<Set<string>>(new Set());
   const [showSiteSettings, setShowSiteSettings] = useState(false);
   const [showAdminUsers, setShowAdminUsers] = useState(false);
@@ -822,6 +830,9 @@ export default function App() {
                     setReplaceTarget(dev);
                     setShowProvision(true);
                   }}
+                  onShareDeviceBuild={(dev) =>
+                    setCommunityModal({ tab: 'submit', deviceId: dev.id })
+                  }
                   onDeviceUpdated={(updated) => {
                     setDevices((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
                   }}
@@ -869,6 +880,9 @@ export default function App() {
                   setReplaceTarget(dev);
                   setShowProvision(true);
                 }}
+                onShareDeviceBuild={(dev) =>
+                  setCommunityModal({ tab: 'submit', deviceId: dev.id })
+                }
                 onDeviceUpdated={(updated) => {
                   setDevices((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
                 }}
@@ -976,6 +990,12 @@ export default function App() {
               setCustomCatalogSeed(null);
               setShowCustomCatalog(true);
             }}
+            onOpenCommunityHub={(opts) =>
+              setCommunityModal({
+                tab: opts?.tab ?? 'browse',
+                partId: opts?.partId ?? null,
+              })
+            }
             onOverridePart={(item) => {
               setCustomCatalogSeed(item);
               setShowCustomCatalog(true);
@@ -1074,9 +1094,11 @@ export default function App() {
           sites={sites}
           activeSiteId={activeSite?.id ?? null}
           replaceDevice={replaceTarget}
+          initialBlueprint={provisionBlueprint}
           onClose={() => {
             setShowProvision(false);
             setReplaceTarget(null);
+            setProvisionBlueprint(null);
           }}
           onDeviceCreated={(dev) => {
             setDevices((prev) => {
@@ -1121,6 +1143,24 @@ export default function App() {
           groups={siteGroups}
           onClose={() => setShowGroups(false)}
           onGroupsChanged={refreshSiteGroups}
+        />
+      )}
+
+      {communityModal && (
+        <CommunityHubModal
+          isOwner={user.is_owner}
+          devices={devices}
+          customParts={catalog.filter((c) => c.custom)}
+          initialTab={communityModal.tab}
+          initialDeviceId={communityModal.deviceId ?? null}
+          initialPartId={communityModal.partId ?? null}
+          onClose={() => setCommunityModal(null)}
+          onCatalogSynced={refreshCatalog}
+          onUseProjectBlueprint={(bp) => {
+            setReplaceTarget(null);
+            setProvisionBlueprint(bp);
+            setShowProvision(true);
+          }}
         />
       )}
 

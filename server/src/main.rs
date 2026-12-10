@@ -1,6 +1,7 @@
 mod alerts;
 mod auth;
 mod automation;
+mod boards;
 mod calibration;
 mod catalog;
 mod db;
@@ -50,12 +51,21 @@ async fn main() {
 
     let api_router = Router::new()
         .route("/api/health", get(health))
+        .route("/api/boards", get(boards::list_boards))
         // Authentication & user preferences
         .route("/api/auth/status", get(routes::auth::auth_status))
         .route("/api/auth/setup", post(routes::auth::setup_owner))
         .route("/api/auth/login", post(routes::auth::login))
         .route("/api/auth/logout", post(routes::auth::logout))
         .route("/api/auth/preferences", patch(routes::auth::update_preferences))
+        .route(
+            "/api/auth/api-keys",
+            get(routes::auth::list_api_keys).post(routes::auth::create_api_key),
+        )
+        .route(
+            "/api/auth/api-keys/{id}",
+            axum::routing::delete(routes::auth::delete_api_key),
+        )
         // Sites, Site Settings & Site Export/Import
         .route(
             "/api/sites",
@@ -209,6 +219,30 @@ async fn main() {
         .route(
             "/api/catalog/{catalog_id}/recommend/{device_id}",
             get(routes::catalog::recommend_for_device),
+        )
+        // Phase 9: Community Crowdsourcing Hub (Self-Hosted Submission, Central Intake, Moderation & Sync)
+        .route(
+            "/api/community/config",
+            get(routes::community::get_community_config)
+                .patch(routes::community::update_community_config),
+        )
+        .route("/api/community/feed", get(routes::community::public_community_feed))
+        .route("/api/community/intake", post(routes::community::public_community_intake))
+        .route("/api/community/submit", post(routes::community::submit_community))
+        .route("/api/community/remote-feed", get(routes::community::browse_remote_feed))
+        .route("/api/community/sync", post(routes::community::sync_from_hub))
+        .route("/api/community/import-part", post(routes::community::import_community_part))
+        .route(
+            "/api/community/submissions",
+            get(routes::community::list_community_submissions),
+        )
+        .route(
+            "/api/community/submissions/{id}/review",
+            post(routes::community::review_community_submission),
+        )
+        .route(
+            "/api/community/submissions/{id}",
+            axum::routing::delete(routes::community::delete_community_submission),
         )
         .route(
             "/api/telemetry/{device_id}",

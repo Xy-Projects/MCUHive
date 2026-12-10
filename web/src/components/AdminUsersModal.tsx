@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
+  Copy,
   KeyRound,
+  Plus,
   Save,
   Shield,
   Trash2,
@@ -14,6 +16,7 @@ import { api } from '../api';
 import type {
   Device,
   DevicePermissionOverride,
+  PersonalApiKey,
   Site,
   SiteAccessGrant,
   User,
@@ -53,6 +56,38 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Personal API Keys (Phase 9)
+  const [apiKeys, setApiKeys] = useState<PersonalApiKey[]>([]);
+  const [newKeyName, setNewKeyName] = useState('');
+  const [createdKeySecret, setCreatedKeySecret] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.listApiKeys().then(setApiKeys).catch(() => {});
+  }, []);
+
+  const handleCreateApiKey = async () => {
+    if (newKeyName.trim().length < 2) return;
+    setError(null);
+    setCreatedKeySecret(null);
+    try {
+      const res = await api.createApiKey(newKeyName.trim());
+      setApiKeys((prev) => [res.key, ...prev]);
+      setCreatedKeySecret(res.plaintext_key);
+      setNewKeyName('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to create API key');
+    }
+  };
+
+  const handleDeleteApiKey = async (id: string) => {
+    try {
+      await api.deleteApiKey(id);
+      setApiKeys((prev) => prev.filter((k) => k.id !== id));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to revoke API key');
+    }
+  };
 
   const loadUsers = async (selectId?: string) => {
     setLoading(true);
@@ -442,6 +477,81 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
                     <KeyRound size={12} /> Reset Password
                   </button>
                 </div>
+
+                {selectedUser.id === currentUser.id && (
+                  <div className="comp-card" style={{ gap: 8 }}>
+                    <div style={{ fontWeight: 700, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <KeyRound size={13} color="var(--accent)" />
+                      Personal API Keys (<code className="mono" style={{ fontSize: 11 }}>Authorization: Bearer mcuhive_ak_...</code>)
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <input
+                        className="input"
+                        style={{ flex: 1, minWidth: 180 }}
+                        value={newKeyName}
+                        onChange={(e) => setNewKeyName(e.target.value)}
+                        placeholder="Key label (e.g., Home Assistant / CI Script)"
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={newKeyName.trim().length < 2}
+                        onClick={handleCreateApiKey}
+                      >
+                        <Plus size={12} /> Create Key
+                      </button>
+                    </div>
+                    {createdKeySecret && (
+                      <div className="callout success" style={{ fontSize: 11.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <div>
+                          <strong>Copy now (shown once):</strong>{' '}
+                          <code className="mono" style={{ wordBreak: 'break-all' }}>{createdKeySecret}</code>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => navigator.clipboard.writeText(createdKeySecret)}
+                        >
+                          <Copy size={11} /> Copy
+                        </button>
+                      </div>
+                    )}
+                    {apiKeys.length > 0 && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        {apiKeys.map((k) => (
+                          <div
+                            key={k.id}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              fontSize: 12,
+                              padding: '5px 8px',
+                              borderRadius: 6,
+                              background: 'var(--bg-panel)',
+                              border: '1px solid var(--border)',
+                            }}
+                          >
+                            <div>
+                              <strong>{k.name}</strong>{' '}
+                              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                                {k.key_prefix}…
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              style={{ color: 'var(--rose)' }}
+                              onClick={() => handleDeleteApiKey(k.id)}
+                            >
+                              <Trash2 size={12} /> Revoke
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {selectedUser.is_owner ? (
                   <div className="callout">

@@ -1,9 +1,9 @@
 use crate::models::{
-    AlertEvent, AlertRule, AuditLogEntry, AutomationRule, CatalogHardware, ComponentConfig,
-    ComponentFallback, ComponentKind, ComponentState, Device, DeviceComponent, DeviceDiagnostics,
-    DeviceGroup, DevicePermissionOverride, DeviceSafetyConfig, EffectivePermissions,
-    InlineComponent, MapZone, NotificationChannel, PinBinding, Site, SiteAccessGrant,
-    TelemetryPoint, User,
+    AlertEvent, AlertRule, AuditLogEntry, AutomationRule, CatalogHardware, CommunitySubmission,
+    ComponentConfig, ComponentFallback, ComponentKind, ComponentState, Device, DeviceComponent,
+    DeviceDiagnostics, DeviceGroup, DevicePermissionOverride, DeviceSafetyConfig,
+    EffectivePermissions, InlineComponent, MapZone, NotificationChannel, PersonalApiKey,
+    PinBinding, Site, SiteAccessGrant, TelemetryPoint, User,
 };
 use crate::security::{decode_key_b64, encode_key_b64, generate_secret_key};
 use chrono::{Duration, Utc};
@@ -325,6 +325,44 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_audit_logs_site_time
                 ON audit_logs(site_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS community_submissions (
+                id TEXT PRIMARY KEY,
+                submission_kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                contributor TEXT NOT NULL DEFAULT 'Anonymous Maker',
+                contributor_url TEXT,
+                board_type TEXT NOT NULL DEFAULT 'pico_w',
+                category TEXT NOT NULL DEFAULT 'Community',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                tested_on_hardware INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'pending',
+                reviewer_notes TEXT NOT NULL DEFAULT '',
+                validation_errors INTEGER NOT NULL DEFAULT 0,
+                validation_warnings INTEGER NOT NULL DEFAULT 0,
+                fingerprint TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                source_instance_version TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                reviewed_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_community_status_time
+                ON community_submissions(status, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_community_fp
+                ON community_submissions(fingerprint);
+
+            CREATE TABLE IF NOT EXISTS api_keys (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                key_prefix TEXT NOT NULL,
+                key_hash TEXT NOT NULL UNIQUE,
+                last_used_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_api_keys_user
+                ON api_keys(user_id);
             ",
         )?;
 
@@ -2913,5 +2951,240 @@ impl Database {
             }
         }
         Ok(out)
+    }
+
+    // ======================== SERVER META, COMMUNITY HUB & PERSONAL API KEYS ========================
+
+    pub fn get_meta(&self, key: &str) -> Option<String> {
+        self.conn
+            .query_row("SELECT value FROM server_meta WHERE key = ?1", params![key], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO server_meta (key, value) VALUES (?1, ?2)",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn insert_community_submission(&self, sub: &CommunitySubmission) -> Result<(), rusqlite::Error> {
+        let tags_s = serde_json::to_string(&sub.tags).unwrap_or_else(|_| "[]".to_string());
+        let payload_s = serde_json::to_string(&sub.payload).unwrap_or_else(|_| "{}".to_string());
+        self.conn.execute(
+            "INSERT INTO community_submissions (
+                id, submission_kind, title, summary, contributor, contributor_url, board_type,
+                category, tags_json, tested_on_hardware, status, reviewer_notes,
+                validation_errors, validation_warnings, fingerprint, payload_json,
+                source_instance_version, created_at, reviewed_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+            params![
+                sub.id,
+                sub.submission_kind,
+                sub.title,
+                sub.summary,
+                sub.contributor,
+                sub.contributor_url,
+                sub.board_type,
+                sub.category,
+                tags_s,
+                if sub.tested_on_hardware { 1i64 } else { 0i64 },
+                sub.status,
+                sub.reviewer_notes,
+                sub.validation_errors as i64,
+                sub.validation_warnings as i64,
+                sub.fingerprint,
+                payload_s,
+                sub.source_instance_version,
+                sub.created_at,
+                sub.reviewed_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn map_community_row(row: &rusqlite::Row<'_>) -> Result<CommunitySubmission, rusqlite::Error> {
+        let tags_s: String = row.get(8)?;
+        let payload_s: String = row.get(15)?;
+        Ok(CommunitySubmission {
+            id: row.get(0)?,
+            submission_kind: row.get(1)?,
+            title: row.get(2)?,
+            summary: row.get(3)?,
+            contributor: row.get(4)?,
+            contributor_url: row.get(5)?,
+            board_type: row.get(6)?,
+            category: row.get(7)?,
+            tags: serde_json::from_str(&tags_s).unwrap_or_default(),
+            tested_on_hardware: row.get::<_, i64>(9)? != 0,
+            status: row.get(10)?,
+            reviewer_notes: row.get(11)?,
+            validation_errors: row.get::<_, i64>(12)?.max(0) as usize,
+            validation_warnings: row.get::<_, i64>(13)?.max(0) as usize,
+            fingerprint: row.get(14)?,
+            payload: serde_json::from_str(&payload_s).unwrap_or(serde_json::Value::Null),
+            source_instance_version: row.get(16)?,
+            created_at: row.get(17)?,
+            reviewed_at: row.get(18)?,
+        })
+    }
+
+    pub fn get_community_submission(&self, id: &str) -> Result<Option<CommunitySubmission>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, submission_kind, title, summary, contributor, contributor_url, board_type,
+                    category, tags_json, tested_on_hardware, status, reviewer_notes,
+                    validation_errors, validation_warnings, fingerprint, payload_json,
+                    source_instance_version, created_at, reviewed_at
+             FROM community_submissions WHERE id = ?1",
+        )?;
+        stmt.query_row(params![id], Self::map_community_row).optional()
+    }
+
+    pub fn find_community_submission_by_fingerprint(
+        &self,
+        fingerprint: &str,
+    ) -> Result<Option<CommunitySubmission>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, submission_kind, title, summary, contributor, contributor_url, board_type,
+                    category, tags_json, tested_on_hardware, status, reviewer_notes,
+                    validation_errors, validation_warnings, fingerprint, payload_json,
+                    source_instance_version, created_at, reviewed_at
+             FROM community_submissions WHERE fingerprint = ?1 ORDER BY created_at DESC LIMIT 1",
+        )?;
+        stmt.query_row(params![fingerprint], Self::map_community_row).optional()
+    }
+
+    pub fn list_community_submissions(
+        &self,
+        status: Option<&str>,
+        kind: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<CommunitySubmission>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, submission_kind, title, summary, contributor, contributor_url, board_type,
+                    category, tags_json, tested_on_hardware, status, reviewer_notes,
+                    validation_errors, validation_warnings, fingerprint, payload_json,
+                    source_instance_version, created_at, reviewed_at
+             FROM community_submissions
+             WHERE (?1 IS NULL OR status = ?1)
+               AND (?2 IS NULL OR submission_kind = ?2)
+             ORDER BY created_at DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![status, kind, limit as i64], Self::map_community_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn count_community_submissions_by_status(&self, status: &str) -> i64 {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM community_submissions WHERE status = ?1",
+                params![status],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+    }
+
+    pub fn review_community_submission(
+        &self,
+        id: &str,
+        status: &str,
+        reviewer_notes: &str,
+        reviewed_at: &str,
+    ) -> Result<bool, rusqlite::Error> {
+        let rows = self.conn.execute(
+            "UPDATE community_submissions
+             SET status = ?2, reviewer_notes = ?3, reviewed_at = ?4
+             WHERE id = ?1",
+            params![id, status, reviewer_notes, reviewed_at],
+        )?;
+        Ok(rows > 0)
+    }
+
+    pub fn delete_community_submission(&self, id: &str) -> Result<bool, rusqlite::Error> {
+        let rows = self
+            .conn
+            .execute("DELETE FROM community_submissions WHERE id = ?1", params![id])?;
+        Ok(rows > 0)
+    }
+
+    pub fn insert_api_key(
+        &self,
+        id: &str,
+        user_id: &str,
+        name: &str,
+        key_prefix: &str,
+        key_hash: &str,
+        created_at: &str,
+    ) -> Result<PersonalApiKey, rusqlite::Error> {
+        self.conn.execute(
+            "INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, user_id, name, key_prefix, key_hash, created_at],
+        )?;
+        Ok(PersonalApiKey {
+            id: id.to_string(),
+            user_id: user_id.to_string(),
+            name: name.to_string(),
+            key_prefix: key_prefix.to_string(),
+            last_used_at: None,
+            created_at: created_at.to_string(),
+        })
+    }
+
+    pub fn list_api_keys_for_user(&self, user_id: &str) -> Result<Vec<PersonalApiKey>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, user_id, name, key_prefix, last_used_at, created_at
+             FROM api_keys WHERE user_id = ?1 ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map(params![user_id], |row| {
+            Ok(PersonalApiKey {
+                id: row.get(0)?,
+                user_id: row.get(1)?,
+                name: row.get(2)?,
+                key_prefix: row.get(3)?,
+                last_used_at: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_api_key(&self, id: &str, user_id: &str) -> Result<bool, rusqlite::Error> {
+        let rows = self.conn.execute(
+            "DELETE FROM api_keys WHERE id = ?1 AND user_id = ?2",
+            params![id, user_id],
+        )?;
+        Ok(rows > 0)
+    }
+
+    pub fn get_user_by_api_key_hash(&self, key_hash: &str) -> Result<Option<User>, rusqlite::Error> {
+        let row_res: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT id, user_id FROM api_keys WHERE key_hash = ?1",
+                params![key_hash],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((key_id, user_id)) = row_res else {
+            return Ok(None);
+        };
+        let now = Utc::now().to_rfc3339();
+        let _ = self.conn.execute(
+            "UPDATE api_keys SET last_used_at = ?2 WHERE id = ?1",
+            params![key_id, now],
+        );
+        self.get_user(&user_id)
     }
 }

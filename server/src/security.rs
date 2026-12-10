@@ -92,3 +92,14 @@ pub fn decrypt_secret(key: &[u8; 32], stored: &str) -> String {
         .and_then(|pt| String::from_utf8(pt).ok())
         .unwrap_or_default()
 }
+
+/// Deterministic keyed digest for high-entropy personal API keys (`mcuhive_ak_...`) using server `secret_key`.
+pub fn hash_api_key(secret_key: &[u8; 32], raw_key: &str) -> String {
+    let cipher = ChaCha20Poly1305::new(secret_key.into());
+    let nonce = Nonce::from_slice(b"mcuhive_ak01");
+    let ct = cipher
+        .encrypt(nonce, raw_key.as_bytes())
+        .unwrap_or_default();
+    let tag_start = ct.len().saturating_sub(32);
+    ct[tag_start..].iter().map(|b| format!("{:02x}", b)).collect()
+}

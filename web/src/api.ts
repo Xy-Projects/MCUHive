@@ -9,6 +9,8 @@ import type {
   CatalogResponse,
   CatalogValidationIssue,
   CatalogValidationReport,
+  CommunityHubConfig,
+  CommunitySubmission,
   ComponentConfig,
   ComponentKind,
   DetectedI2cDevice,
@@ -21,7 +23,9 @@ import type {
   InterfacingRecipe,
   LocalUsbDrive,
   MapZone,
+  McuBoardProfile,
   NotificationChannel,
+  PersonalApiKey,
   PinBinding,
   ProvisionPrepareResponse,
   Site,
@@ -562,6 +566,108 @@ export const api = {
     request<{ ok: boolean; device_count: number }>('/api/demo/bootstrap', {
       method: 'POST',
       body: JSON.stringify({}),
+    }),
+
+  // Phase 9: Multi-MCU Board Profiles
+  listBoards: () => request<{ boards: McuBoardProfile[] }>('/api/boards'),
+
+  // Phase 9: Personal API Keys
+  listApiKeys: () => request<PersonalApiKey[]>('/api/auth/api-keys'),
+  createApiKey: (name: string) =>
+    request<{ key: PersonalApiKey; plaintext_key: string }>('/api/auth/api-keys', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  deleteApiKey: (id: string) =>
+    request<{ ok: boolean }>(`/api/auth/api-keys/${id}`, { method: 'DELETE' }),
+
+  // Phase 9: Community Crowdsourcing Hub
+  getCommunityConfig: () => request<CommunityHubConfig>('/api/community/config'),
+  updateCommunityConfig: (patch: { hub_url?: string; accept_public_intake?: boolean }) =>
+    request<CommunityHubConfig>('/api/community/config', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  browseCommunityFeed: (params?: { kind?: string; q?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.kind && params.kind !== 'all') sp.set('kind', params.kind);
+    if (params?.q?.trim()) sp.set('q', params.q.trim());
+    const qs = sp.toString();
+    return request<{
+      hub_url: string;
+      remote_ok: boolean;
+      remote_error?: string | null;
+      count: number;
+      items: CommunitySubmission[];
+    }>(`/api/community/remote-feed${qs ? `?${qs}` : ''}`);
+  },
+  submitCommunity: (payload: {
+    submission_kind: 'project' | 'catalog_part' | 'board_profile';
+    title?: string;
+    summary?: string;
+    contributor?: string;
+    contributor_url?: string;
+    category?: string;
+    tags?: string[];
+    tested_on_hardware?: boolean;
+    device_id?: string;
+    catalog_item_id?: string;
+    catalog_item?: CatalogHardware;
+    board_profile?: Record<string, unknown>;
+    hardware_notes?: string;
+    mode?: 'preview' | 'local_and_hub' | 'local_only';
+  }) =>
+    request<{
+      ok?: boolean;
+      preview?: boolean;
+      valid?: boolean;
+      error_count?: number;
+      warning_count?: number;
+      issues: CatalogValidationIssue[];
+      submission: CommunitySubmission;
+      hub_relay?: {
+        attempted: boolean;
+        ok: boolean;
+        status?: number;
+        hub_url: string;
+        remote_id?: string | null;
+        message: string;
+      };
+      github_issue_url: string;
+      hub_url?: string;
+    }>('/api/community/submit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listCommunitySubmissions: (params?: { status?: string; kind?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.status && params.status !== 'all') sp.set('status', params.status);
+    if (params?.kind && params.kind !== 'all') sp.set('kind', params.kind);
+    const qs = sp.toString();
+    return request<CommunitySubmission[]>(`/api/community/submissions${qs ? `?${qs}` : ''}`);
+  },
+  reviewCommunitySubmission: (id: string, status: 'approved' | 'rejected' | 'pending', reviewer_notes = '') =>
+    request<{ ok: boolean; submission: CommunitySubmission; promoted_parts: number }>(
+      `/api/community/submissions/${id}/review`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ status, reviewer_notes }),
+      },
+    ),
+  deleteCommunitySubmission: (id: string) =>
+    request<{ ok: boolean }>(`/api/community/submissions/${id}`, { method: 'DELETE' }),
+  syncCommunityFromHub: () =>
+    request<{
+      ok: boolean;
+      hub_url: string;
+      synced_parts: number;
+      synced_submissions: number;
+      skipped_invalid: number;
+    }>('/api/community/sync', { method: 'POST', body: '{}' }),
+  importCommunityPart: (item: CatalogHardware) =>
+    request<{ ok: boolean; item: CatalogHardware }>('/api/community/import-part', {
+      method: 'POST',
+      body: JSON.stringify({ item }),
     }),
 };
 

@@ -15,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import { formatBoardGpioLabel, getBoardProfile } from '../mcuBoards';
 import {
   buildApplianceRetrofitPlan,
   consumePendingRetrofitSelection,
@@ -373,6 +374,9 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   onClose,
   onSaved,
 }) => {
+  const boardProfile = getBoardProfile(device.board_type);
+  const boardValidGpios = boardProfile.valid_gpios.length > 0 ? boardProfile.valid_gpios : validGpios;
+  const boardAdcGpios = boardProfile.adc_gpios.length > 0 ? boardProfile.adc_gpios : [26, 27, 28];
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [pickCategory, setPickCategory] = useState('All');
@@ -1445,6 +1449,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                           supplyVoltage={selectedCatalog.supply_voltage}
                           imageUrl={selectedCatalog.image_url}
                           datasheetUrl={selectedCatalog.datasheet_url}
+                          boardType={device.board_type}
                         />
                         <PinWiringGuide
                           guide={effectiveGuide}
@@ -1551,7 +1556,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                         value={monitorGpio}
                         onChange={(e) => setMonitorGpio(Number(e.target.value))}
                       >
-                        {(isMonitorAdcOption(retrofitMonitor) ? [26, 27, 28] : validGpios).map((g) => {
+                        {(isMonitorAdcOption(retrofitMonitor) ? boardAdcGpios : boardValidGpios).map((g) => {
                           const busy =
                             occupiedGpios.get(g) ?? (pins.some((p) => p.gpio === g) ? 'Channel 1' : undefined);
                           return (
@@ -1572,7 +1577,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                           value={monitorEchoGpio}
                           onChange={(e) => setMonitorEchoGpio(Number(e.target.value))}
                         >
-                          {validGpios.map((g) => {
+                          {boardValidGpios.map((g) => {
                             const busy =
                               occupiedGpios.get(g) ??
                               (pins.some((p) => p.gpio === g)
@@ -1806,7 +1811,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 {pins.map((p, idx) => {
                   const conflictOwner = occupiedGpios.get(p.gpio);
                   const adcOnly = p.mode === 'adc' || p.mode === 'adc_ac_rms' || p.mode === 'adc_4_20ma';
-                  const allowed = adcOnly ? [26, 27, 28] : validGpios;
+                  const allowed = adcOnly ? boardAdcGpios : boardValidGpios;
 
                   return (
                     <div
@@ -1834,8 +1839,8 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                           const occ = occupiedGpios.get(g);
                           return (
                             <option key={g} value={g}>
-                              GP{g}
-                              {g >= 26 ? ` (ADC${g - 26})` : ''}
+                              {formatBoardGpioLabel(boardProfile, g)}
+                              {boardProfile.adc_gpios.includes(g) ? ' (ADC)' : ''}
                               {occ ? ` [in use]` : ''}
                             </option>
                           );

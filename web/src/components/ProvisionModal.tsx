@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { getBoardProfile, MCU_BOARDS } from '../mcuBoards';
 import type {
   Device,
   DeviceBlueprint,
@@ -53,6 +54,8 @@ interface ProvisionModalProps {
   activeSiteId: string | null;
   /** Optional: open directly in Replace / Re-Flash mode for an existing or migrated device. */
   replaceDevice?: Device | null;
+  /** Optional: pre-loaded community project blueprint to clone & flash. */
+  initialBlueprint?: DeviceBlueprint | null;
   onClose: () => void;
   onDeviceCreated: (device: Device) => void;
   onDeviceFlashed?: (deviceId: string) => void;
@@ -62,6 +65,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   sites,
   activeSiteId,
   replaceDevice,
+  initialBlueprint,
   onClose,
   onDeviceCreated,
   onDeviceFlashed,
@@ -77,11 +81,11 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const [siteId, setSiteId] = useState(initialSite?.id ?? '');
   const selectedSite = sites.find((s) => s.id === siteId) ?? initialSite;
 
-  const [name, setName] = useState(replaceDevice?.name ?? '');
-  const [boardType, setBoardType] = useState<'pico_w' | 'pico_2_w'>(
-    replaceDevice?.board_type === 'pico_2_w' ? 'pico_2_w' : 'pico_w',
+  const [name, setName] = useState(replaceDevice?.name ?? initialBlueprint?.name ?? '');
+  const [boardType, setBoardType] = useState<string>(
+    replaceDevice?.board_type ?? initialBlueprint?.board_type ?? 'pico_w',
   );
-  const [room, setRoom] = useState(replaceDevice?.room ?? 'Living Room');
+  const [room, setRoom] = useState(replaceDevice?.room ?? initialBlueprint?.room ?? 'Living Room');
   const [wifiSsid, setWifiSsid] = useState(initialSite?.default_wifi_ssid ?? '');
   const [wifiPassword, setWifiPassword] = useState('');
   const defaultServerWsUrl =
@@ -92,8 +96,10 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
     initialSite?.server_ws_url || defaultServerWsUrl,
   );
 
-  // Optional imported DeviceBlueprint when replacing a faulty device from an exported JSON file
-  const [importedBlueprint, setImportedBlueprint] = useState<DeviceBlueprint | null>(null);
+  // Optional imported DeviceBlueprint when replacing a faulty device or cloning a community build
+  const [importedBlueprint, setImportedBlueprint] = useState<DeviceBlueprint | null>(
+    initialBlueprint ?? null,
+  );
   const bpInputRef = useRef<HTMLInputElement | null>(null);
 
   const [prepared, setPrepared] = useState<ProvisionPrepareResponse | null>(null);
@@ -1059,15 +1065,36 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                   </select>
                 </div>
                 <div className="field">
-                  <label>Board Model</label>
+                  <label>Board Model (Pico, ESP32, Arduino, Linux RPi)</label>
                   <select
                     className="select"
                     value={boardType}
-                    onChange={(e) => setBoardType(e.target.value as 'pico_w' | 'pico_2_w')}
+                    onChange={(e) => setBoardType(e.target.value)}
                   >
-                    <option value="pico_w">Raspberry Pi Pico W (RP2040)</option>
-                    <option value="pico_2_w">Raspberry Pi Pico 2 W (RP2350)</option>
+                    <optgroup label="Raspberry Pi Pico Family (3.3V MicroPython)">
+                      {MCU_BOARDS.filter((b) => b.family === 'pico').map((b) => (
+                        <option key={b.id} value={b.id}>{b.name}</option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="ESP32 & ESP8266 Family (3.3V MicroPython)">
+                      {MCU_BOARDS.filter((b) => b.family === 'esp32' || b.family === 'esp8266').map((b) => (
+                        <option key={b.id} value={b.id}>{b.name}</option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Arduino Family (5.0V Native Logic)">
+                      {MCU_BOARDS.filter((b) => b.family === 'arduino').map((b) => (
+                        <option key={b.id} value={b.id}>{b.name}</option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Linux Single-Board Computers">
+                      {MCU_BOARDS.filter((b) => b.family === 'linux_rpi').map((b) => (
+                        <option key={b.id} value={b.id}>{b.name}</option>
+                      ))}
+                    </optgroup>
                   </select>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>
+                    {getBoardProfile(boardType).notes}
+                  </div>
                 </div>
               </div>
 
@@ -1117,8 +1144,12 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                     className="input"
                     value={wifiSsid}
                     onChange={(e) => setWifiSsid(e.target.value)}
-                    placeholder="MyHomeWiFi"
-                    required
+                    placeholder={
+                      getBoardProfile(boardType).transport === 'wifi_ws'
+                        ? 'MyHomeWiFi'
+                        : 'Optional (wired / host network)'
+                    }
+                    required={getBoardProfile(boardType).transport === 'wifi_ws'}
                   />
                 </div>
                 <div className="field">
@@ -1312,7 +1343,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                   <strong style={{ fontSize: 12.5 }}>Manual / CLI Fallback Files</strong>
                   <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-                    {(['config.json', 'ws_client.py', 'drivers.py', 'main.py'] as const).map((fn) => (
+                    {Object.keys(prepared.files).map((fn) => (
                       <button
                         key={fn}
                         className="btn btn-sm"
@@ -1329,6 +1360,28 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                     </button>
                   </div>
                 </div>
+                {getBoardProfile(prepared.device.board_type).transport === 'serial_bridge' && (
+                  <div className="callout" style={{ fontSize: 11.5 }}>
+                    <strong>USB-Serial Bridge Quickstart ({getBoardProfile(prepared.device.board_type).short_name}):</strong>{' '}
+                    Flash <code className="mono">mcuhive_serial_slave.ino</code> in Arduino IDE (if Arduino), download{' '}
+                    <code className="mono">config.json</code> &amp; <code className="mono">mcuhive_serial_bridge.py</code>, then run:{' '}
+                    <code className="mono">pip install pyserial &amp;&amp; python mcuhive_serial_bridge.py --config config.json</code>
+                  </div>
+                )}
+                {getBoardProfile(prepared.device.board_type).firmware_kind === 'arduino_wifi' && (
+                  <div className="callout" style={{ fontSize: 11.5 }}>
+                    <strong>Arduino UNO R4 WiFi Quickstart:</strong> Download the pre-configured{' '}
+                    <code className="mono">mcuhive_uno_r4_wifi.ino</code> above (Wi-Fi, site, and device token are already baked in!),
+                    install <code className="mono">ArduinoJson</code> in Arduino IDE, and click Upload.
+                  </div>
+                )}
+                {getBoardProfile(prepared.device.board_type).firmware_kind === 'linux_py' && (
+                  <div className="callout" style={{ fontSize: 11.5 }}>
+                    <strong>Linux Raspberry Pi Quickstart:</strong> Download <code className="mono">config.json</code>,{' '}
+                    <code className="mono">mcuhive_linux_agent.py</code>, and <code className="mono">install-linux-agent.sh</code>{' '}
+                    onto your Pi and run: <code className="mono">bash install-linux-agent.sh</code>
+                  </div>
+                )}
                 <pre className="code-preview">{prepared.config_json}</pre>
               </div>
             </div>
