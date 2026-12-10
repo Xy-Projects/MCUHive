@@ -9,6 +9,9 @@ import type {
 } from './types';
 
 export type ApplianceDomain =
+  | 'industrial_mfc'
+  | 'scientific_detector'
+  | 'laser_cavity'
   | 'weather_station'
   | 'sump_water'
   | 'garage_gate'
@@ -26,7 +29,15 @@ export type ControlOption =
   | 'wx_rj11_wind'
   | 'wx_rfm69'
   | 'wx_console_uart'
-  | 'wx_rs485';
+  | 'wx_rs485'
+  | 'mfc_dac_0_5v'
+  | 'mfc_rs232_db9'
+  | 'mfc_rs485'
+  | 'det_tia_zero_bias'
+  | 'det_bnc_load_clamp'
+  | 'det_photon_pulse'
+  | 'laser_opto_shutter'
+  | 'laser_dac_mod';
 
 export type MonitorOption =
   | 'none'
@@ -39,7 +50,13 @@ export type MonitorOption =
   | 'ultrasonic_level'
   | 'wx_rain_bucket'
   | 'wx_sht31'
-  | 'wx_solar_uv';
+  | 'wx_solar_uv'
+  | 'mfc_analog_0_5v'
+  | 'mfc_loop_4_20ma'
+  | 'det_rtd_temp'
+  | 'det_interlock_in'
+  | 'laser_pd_mon'
+  | 'laser_tec_rtd';
 
 export interface RetrofitOptionMeta<T extends string> {
   id: T;
@@ -59,7 +76,15 @@ export interface DomainOptionConfig {
 }
 
 export function isMonitorAdcOption(opt: MonitorOption): boolean {
-  return opt === 'optical_led' || opt === 'sct013' || opt === 'acs712' || opt === 'wx_solar_uv';
+  return (
+    opt === 'optical_led' ||
+    opt === 'sct013' ||
+    opt === 'acs712' ||
+    opt === 'wx_solar_uv' ||
+    opt === 'mfc_analog_0_5v' ||
+    opt === 'mfc_loop_4_20ma' ||
+    opt === 'laser_pd_mon'
+  );
 }
 
 export function isMonitorDualPinOption(opt: MonitorOption): boolean {
@@ -86,6 +111,25 @@ export function supportsDualPathRetrofit(item: CatalogHardware | null | undefine
 
 export function detectApplianceDomain(item: CatalogHardware): ApplianceDomain {
   const blob = `${item.id} ${item.name} ${item.description}`.toLowerCase();
+  if (
+    item.id === 'mks_1179a_1479a_mfc' ||
+    item.id === 'bronkhorst_elflow_mfc' ||
+    /\b(mass\s*flow\s*controller|el-?flow|cori-?flow|1179a|1479a)\b/.test(blob)
+  ) {
+    return 'industrial_mfc';
+  }
+  if (
+    item.id === 'thorlabs_laser_diode_tec_cavity' ||
+    /\b(laser\s*diode|laser\s*cavity|tec\s*optical\s*cavity)\b/.test(blob)
+  ) {
+    return 'laser_cavity';
+  }
+  if (
+    item.id === 'thorlabs_si_ge_photodiode_tia' ||
+    /\b(photodiode|si\s*&\s*ge\s*photodiode|det10a|det36a)\b/.test(blob)
+  ) {
+    return 'scientific_detector';
+  }
   if (
     item.category === 'Weather Stations & Meteorology' ||
     item.source === 'WeeWX' ||
@@ -114,6 +158,185 @@ export function detectApplianceDomain(item: CatalogHardware): ApplianceDomain {
 
 export function getDomainOptionConfig(item: CatalogHardware): DomainOptionConfig {
   const domain = detectApplianceDomain(item);
+
+  if (domain === 'industrial_mfc') {
+    const isBronkhorst = /bronkhorst|db9/i.test(`${item.id} ${item.name}`);
+    return {
+      domain,
+      controlGroupTitle: '1. Mass Flow Setpoint / Digital Interface',
+      controlGroupSubtitle: isBronkhorst
+        ? 'DB9 Bronkhorst EL-FLOW / CORI-FLOW control path'
+        : 'DB15 MKS 1179A/1479A analog or serial setpoint path',
+      monitorGroupTitle: '2. Flow Readback Channel (Optional Add-On)',
+      monitorGroupSubtitle: 'combines cleanly with setpoint control on Pico ADC (GP26)',
+      controlOptions: [
+        {
+          id: 'none',
+          shortLabel: 'None',
+          badge: 'Readback Only',
+          summary: 'Only log analog flow rate on this Pico without driving setpoint.',
+        },
+        {
+          id: 'mfc_dac_0_5v',
+          shortLabel: 'Option A: Analog 0–5V Setpoint (MCP4725 + LM358)',
+          badge: 'DB15 Pin 8 / DB9 Pin 4',
+          summary:
+            'Drive a true low-ripple 0–5.00VDC analog flow setpoint from Pico I2C GP4/GP5 via MCP4725 DAC + LM358 1.52× op-amp.',
+        },
+        {
+          id: 'mfc_rs232_db9',
+          shortLabel: 'Option B: Digital RS-232 ProPar / ASCII (MAX3232)',
+          badge: 'DB9 · 38400 8N1 · Native',
+          summary:
+            'Full digital flow readback & setpoint over DB9 RS-232 via a 3.3V MAX3232 transceiver on Pico GP0/GP1 (Bronkhorst ProPar / Alicat ASCII).',
+        },
+        {
+          id: 'mfc_rs485',
+          shortLabel: 'Option C: Industrial RS-485 Modbus (SP3485)',
+          badge: 'SP3485 3.3V + 120 Ω',
+          summary:
+            'Connect RS-485 digital MFC variants via native 3.3V SP3485 transceiver + 120 Ω bus termination on GP0/GP1/GP2.',
+        },
+      ],
+      monitorOptions: [
+        {
+          id: 'none',
+          shortLabel: 'None',
+          badge: 'Control / Serial Only',
+          summary: 'Skip separate analog flow readback (recommended if using Option B/C digital serial).',
+        },
+        {
+          id: 'mfc_analog_0_5v',
+          shortLabel: 'Option A: 0–5V Analog Flow Readback',
+          badge: '2.2 kΩ / 3.3 kΩ · GP26',
+          summary:
+            'Read DB15 Pin 2 / DB9 Pin 2 (0–5VDC flow output) through a 2.2 kΩ + 3.3 kΩ divider into Pico GP26 (0–3.00V full scale).',
+        },
+        {
+          id: 'mfc_loop_4_20ma',
+          shortLabel: 'Option B: 4–20 mA Loop Flow Readback',
+          badge: '150 Ω 0.1% · NAMUR Faults',
+          summary:
+            'Measure a 4–20 mA current-loop MFC across a precision 150 Ω 0.1% shunt + 3.3V Zener on GP26 (`adc_4_20ma`) with open-wire alarms.',
+        },
+      ],
+    };
+  }
+
+  if (domain === 'scientific_detector') {
+    return {
+      domain,
+      controlGroupTitle: '1. Si / Ge Photodiode Signal Conditioning',
+      controlGroupSubtitle: 'choose photovoltaic zero-bias TIA, biased BNC load, or photon counter',
+      monitorGroupTitle: '2. Optical Bench Companion Monitor (Optional)',
+      monitorGroupSubtitle: 'pairs cleanly with detector readout on separate Pico pins',
+      controlOptions: [
+        {
+          id: 'none',
+          shortLabel: 'None',
+          badge: 'Companion Only',
+          summary: 'Only attach cryostat/enclosure monitoring on this Pico.',
+        },
+        {
+          id: 'det_tia_zero_bias',
+          shortLabel: 'Option A: Zero-Bias TIA Op-Amp (Bare Si/Ge)',
+          badge: 'Lowest Ge Dark Current · BNC',
+          summary:
+            'Virtual-ground photovoltaic TIA (100 kΩ || 100 pF feedback) eliminates Germanium dark-current drift and converts photocurrent linearly to 0–3.3V on GP26.',
+        },
+        {
+          id: 'det_bnc_load_clamp',
+          shortLabel: 'Option B: Biased DET BNC (0–10V Divider + Clamp)',
+          badge: 'Thorlabs DET10A/36A · 22k/10k',
+          summary:
+            'Safely scales 0–10V biased Thorlabs DET BNC outputs via 22 kΩ + 10 kΩ divider + 3.3V Zener clamp into Pico GP26.',
+        },
+        {
+          id: 'det_photon_pulse',
+          shortLabel: 'Option C: Fast Discriminator / TTL Counter',
+          badge: 'BNC TTL · Native CPS',
+          summary:
+            'Counts 5V NIM/TTL discriminator photon pulses (divided via 2.2 kΩ + 3.3 kΩ) into native Pico GP14 `pulse_counter` (CPS/CPM).',
+        },
+      ],
+      monitorOptions: [
+        {
+          id: 'none',
+          shortLabel: 'None',
+          badge: 'Detector Only',
+          summary: 'Only read the optical detector channel.',
+        },
+        {
+          id: 'det_rtd_temp',
+          shortLabel: 'Option A: Detector / Cryostat PT100 RTD',
+          badge: 'MAX31865 SPI · Native',
+          summary:
+            'Monitor detector mount or LN₂/TEC block temperature via native SPI0 MAX31865 PT100/PT1000 amplifier (GP18/19/16/17).',
+        },
+        {
+          id: 'det_interlock_in',
+          shortLabel: 'Option B: Dark-Box / Lid Safety Switch',
+          badge: 'GP16 Digital Input',
+          summary:
+            'Detect light-tight enclosure lid opening on GP16 to alert or inhibit HV bias before ambient light hits the detector.',
+        },
+      ],
+    };
+  }
+
+  if (domain === 'laser_cavity') {
+    return {
+      domain,
+      controlGroupTitle: '1. Laser Cavity Control (⚡ Preserve Hardware Interlock!)',
+      controlGroupSubtitle: '5 kV isolated beam shutter/enable OR 0–10V analog power modulation',
+      monitorGroupTitle: '2. Cavity Power & TEC Monitoring (Optional)',
+      monitorGroupSubtitle: 'tracks live optical power or cavity block temperature simultaneously',
+      controlOptions: [
+        {
+          id: 'none',
+          shortLabel: 'None',
+          badge: 'Monitor Only',
+          summary: 'Only log cavity photodiode power or TEC temperature without driving control lines.',
+        },
+        {
+          id: 'laser_opto_shutter',
+          shortLabel: 'Option A: 5 kV Isolated Beam Shutter / Enable (PC817)',
+          badge: 'DB9 · Series w/ Key-Switch',
+          summary:
+            'Actuates an electromechanical beam shutter or DB9 Remote Enable via 5 kV PC817 strictly IN SERIES with hardwired key-switch & door interlocks.',
+        },
+        {
+          id: 'laser_dac_mod',
+          shortLabel: 'Option B: Analog 0–5V/0–10V Modulation (MCP4725 + LM358)',
+          badge: 'BNC Ext Mod · 12-bit DAC',
+          summary:
+            'Smooth 12-bit analog laser current / piezo cavity modulation via Pico I2C MCP4725 + LM358 amplifier into BNC Ext Mod In.',
+        },
+      ],
+      monitorOptions: [
+        {
+          id: 'none',
+          shortLabel: 'None',
+          badge: 'Control Only',
+          summary: 'Do not attach a cavity monitor channel.',
+        },
+        {
+          id: 'laser_pd_mon',
+          shortLabel: 'Option A: Cavity Photodiode Monitor BNC',
+          badge: '2.2k/3.3k + Clamp · GP26',
+          summary:
+            'Read rear-facet photodiode / controller 0–5V Monitor BNC output cleanly into Pico GP26 ADC with 3.3V Zener protection.',
+        },
+        {
+          id: 'laser_tec_rtd',
+          shortLabel: 'Option B: Laser Cavity / TEC PT100 RTD',
+          badge: 'MAX31865 SPI · Native',
+          summary:
+            'Log optical cavity / TEC heatsink temperature with 0.03°C resolution via native SPI0 MAX31865 PT100/PT1000 amplifier.',
+        },
+      ],
+    };
+  }
 
   if (domain === 'weather_station') {
     return {
@@ -579,6 +802,18 @@ export function getDefaultRetrofitSelection(item: CatalogHardware): {
   monitor: MonitorOption;
 } {
   const domain = detectApplianceDomain(item);
+  if (domain === 'industrial_mfc') {
+    const isBronkhorst = /bronkhorst|db9/i.test(`${item.id} ${item.name}`);
+    return isBronkhorst
+      ? { control: 'mfc_rs232_db9', monitor: 'none' }
+      : { control: 'mfc_dac_0_5v', monitor: 'mfc_analog_0_5v' };
+  }
+  if (domain === 'scientific_detector') {
+    return { control: 'det_tia_zero_bias', monitor: 'none' };
+  }
+  if (domain === 'laser_cavity') {
+    return { control: 'laser_opto_shutter', monitor: 'laser_pd_mon' };
+  }
   if (domain === 'weather_station') {
     return { control: 'wx_rj11_wind', monitor: 'wx_rain_bucket' };
   }
@@ -1381,6 +1616,534 @@ export function buildApplianceRetrofitPlan(
       wiringNote: 'RS-485 over RJ45: SP3485 (3.3V) on GP0/GP1/GP2 + 120 Ω termination across A+/B- into RJ45 Breakout (Pins 4/5/7-8).',
       formulaHint: 'Native MicroPython Modbus RTU Master (FC03/FC04, CRC-16)',
     };
+  } else if (control === 'mfc_dac_0_5v' || control === 'laser_dac_mod') {
+    const isLaser = control === 'laser_dac_mod';
+    controlChannel = {
+      name: `${baseName} — ${isLaser ? 'Analog Modulation DAC' : '0–5V Flow Setpoint'}`.slice(0, 64),
+      hardwareLabel: isLaser ? 'MCP4725 + LM358 (BNC Ext Mod)' : 'MCP4725 + LM358 (0–5V MFC Setpoint)',
+      kind: 'pwm_output',
+      pins: [
+        { role: 'sda', gpio: 4, mode: 'i2c_sda' },
+        { role: 'scl', gpio: 5, mode: 'i2c_scl' },
+      ],
+      config: {
+        unit: '%',
+        scale: 1,
+        offset: 0,
+        min_value: 0,
+        max_value: 100,
+        pwm_freq_hz: null,
+        poll_interval_ms: 500,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('ind_op'),
+          catalog_id: 'passive_basic_lm358_opamp',
+          name: 'LM358 Dual Single-Supply Op-Amp (3V–32V, DIP-8)',
+          part_type: 'ic',
+          value: 'LM358',
+          placement: 'inline_series',
+          gpio: 4,
+          pin_role: 'sda',
+          quantity: 1,
+          notes: isLaser
+            ? 'Amplifies 0–3.3V MCP4725 cleanly to 0–5V / 0–10V laser modulation BNC.'
+            : 'Amplifies 0–3.3V MCP4725 cleanly to 0–5.00VDC for MKS DB15 Pin 8 / Bronkhorst DB9 Pin 4 setpoint.',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('ind_rf'),
+          catalog_id: isLaser ? 'passive_res_22k' : 'passive_res_4_7k',
+          name: isLaser ? '22 kΩ 1/4W 1% Metal Film Resistor' : '4.7 kΩ 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: isLaser ? '22 kΩ' : '4.7 kΩ',
+          placement: 'voltage_divider',
+          gpio: 4,
+          pin_role: 'sda',
+          quantity: 1,
+          notes: 'LM358 non-inverting feedback resistor Rf (Pin 1 → Pin 2).',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('ind_rg'),
+          catalog_id: 'passive_res_10k',
+          name: '10 kΩ 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '10 kΩ',
+          placement: 'voltage_divider',
+          gpio: 4,
+          pin_role: 'sda',
+          quantity: 1,
+          notes: 'LM358 gain resistor Rg (Pin 2 → GND).',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        {
+          pin: isLaser ? '⚡ Class 3B/4 Laser Safety' : '⚡ ±15VDC / 24VDC Supply Safety',
+          target: isLaser ? 'Keep Hardware Key-Switch & Door Interlock Intact!' : 'Power MFC from External ±15V / 24V ONLY!',
+          category: 'external',
+          notes: isLaser
+            ? 'Wear OD-rated eyewear; never defeat hardwired lab laser safety interlocks!'
+            : 'NEVER tie external ±15VDC or 24VDC rails to Raspberry Pi Pico power pins!',
+        },
+        { pin: '[DAC] MCP4725 SDA', target: fmtGp(4), category: 'gpio', pin_role: 'sda', notes: 'I2C0 data (0x60) — native MCUHive MCP4725 driver.' },
+        { pin: '[DAC] MCP4725 SCL', target: fmtGp(5), category: 'gpio', pin_role: 'scl', notes: 'I2C0 clock.' },
+        { pin: '[DAC] LM358 Out', target: isLaser ? 'Controller BNC Ext Mod In' : 'DB15 Pin 8 / DB9 Pin 4 (Setpoint)', category: 'external', notes: 'Buffered analog setpoint voltage.' },
+      ],
+      parts: [
+        {
+          name: 'MCP4725 12-bit I2C DAC + LM358 Op-Amp + Gain Resistors',
+          role: 'Precision Analog Setpoint Output',
+          required: true,
+          connection: 'Wire MCP4725 to Pico GP4/GP5/3V3/GND; feed VOUT into LM358 gain stage powered from +12V/+15V.',
+          purchase_url: 'https://www.adafruit.com/product/935',
+          vendor: 'Adafruit',
+        },
+      ],
+      wiringNote: `MCP4725 (GP4/GP5, 0x60) → LM358 Op-Amp → ${isLaser ? 'BNC External Modulation' : 'DB15 Pin 8 / DB9 Pin 4 (0–5V Setpoint)'}.`,
+      formulaHint: 'Native MCP4725 12-bit I2C DAC (0–100% → 0–5V / 0–10V)',
+    };
+  } else if (control === 'mfc_rs232_db9') {
+    controlChannel = {
+      name: `${baseName} — RS-232 Serial`.slice(0, 64),
+      hardwareLabel: `${baseName} via MAX3232 DB9 RS-232`,
+      kind: 'analog_sensor',
+      pins: [
+        { role: 'tx', gpio: 0, mode: 'uart_tx' },
+        { role: 'rx', gpio: 1, mode: 'uart_rx' },
+      ],
+      config: {
+        unit: 'sccm',
+        scale: 1,
+        offset: 0,
+        min_value: 0,
+        max_value: 1000,
+        pwm_freq_hz: null,
+        poll_interval_ms: 1000,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('mfc_m32'),
+          catalog_id: 'passive_basic_max3232',
+          name: 'MAX3232 3.3V RS-232 to TTL Serial Transceiver Module',
+          part_type: 'transceiver',
+          value: 'MAX3232 (3.3V)',
+          placement: 'level_shift',
+          gpio: 0,
+          pin_role: 'tx',
+          quantity: 1,
+          notes: 'Mandatory 3.3V RS-232 transceiver translating ±12V DB9 serial safely to Pico UART0.',
+          purchase_url: 'https://www.sparkfun.com/products/11189',
+          vendor: 'SparkFun',
+        },
+        {
+          id: idGen('mfc_db9'),
+          catalog_id: 'passive_basic_db9_breakout',
+          name: 'DB9 Male/Female Screw-Terminal Breakout Board (9-Pin D-Sub)',
+          part_type: 'connector',
+          value: 'DB9 9-Pin',
+          placement: 'custom',
+          gpio: 1,
+          pin_role: 'rx',
+          quantity: 1,
+          notes: 'Bronkhorst DB9: Pin 1=TxD, Pin 6=RxD, Pin 7=+15..24VDC, Pin 8=GND.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        { pin: '⚡ ±12V RS-232 & 24V Safety', target: 'Use 3.3V MAX3232 + External 24V PSU!', category: 'external', notes: 'NEVER connect DB9 Pin 1/6 (±12V) or Pin 7 (+24V) straight to Pico!' },
+        { pin: '[RS232] MAX3232 T1IN', target: fmtGp(0), category: 'gpio', pin_role: 'tx', notes: 'Pico UART0 TX → DB9 Pin 6 (RxD).' },
+        { pin: '[RS232] MAX3232 R1OUT', target: fmtGp(1), category: 'gpio', pin_role: 'rx', notes: 'Pico UART0 RX ← DB9 Pin 1 (TxD).' },
+        { pin: '[RS232] MAX3232 VCC/GND', target: 'Pico 3V3 (Pin 36) / GND (Pin 38)', category: 'power', notes: '3.3V-native MAX3232 supply.' },
+      ],
+      parts: [
+        {
+          name: 'MAX3232 3.3V RS-232 Module + DB9 Screw-Terminal Breakout',
+          role: 'Digital RS-232 ProPar / ASCII Bridge',
+          required: true,
+          connection: 'Wire MAX3232 to GP0/GP1/3V3/GND and DB9 Pins 1/6/8 (power MFC externally on Pin 7/8).',
+          purchase_url: 'https://www.sparkfun.com/products/11189',
+          vendor: 'SparkFun',
+        },
+      ],
+      wiringNote: 'DB9 RS-232: MAX3232 (3.3V) on GP0/GP1 → Bronkhorst DB9 Pins 1/6/8; power MFC externally on Pin 7/8.',
+      formulaHint: 'Native `uart_scpi_ascii` (38400 8N1 ProPar / 19200 Alicat)',
+    };
+  } else if (control === 'mfc_rs485') {
+    controlChannel = {
+      name: `${baseName} — RS-485 Bus`.slice(0, 64),
+      hardwareLabel: `${baseName} via SP3485 RS-485`,
+      kind: 'analog_sensor',
+      pins: [
+        { role: 'tx', gpio: 0, mode: 'uart_tx' },
+        { role: 'rx', gpio: 1, mode: 'uart_rx' },
+        { role: 'de_re', gpio: 2, mode: 'digital_out' },
+      ],
+      config: {
+        unit: 'sccm',
+        scale: 1,
+        offset: 0,
+        min_value: 0,
+        max_value: 1000,
+        pwm_freq_hz: null,
+        poll_interval_ms: 1000,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('mfc_sp'),
+          catalog_id: 'passive_basic_sp3485',
+          name: 'SP3485 / MAX3485 3.3V Half-Duplex RS-485 Transceiver Breakout',
+          part_type: 'transceiver',
+          value: 'SP3485 (3.3V)',
+          placement: 'level_shift',
+          gpio: 0,
+          pin_role: 'tx',
+          quantity: 1,
+          notes: 'Native 3.3V RS-485 transceiver on GP0/GP1/GP2.',
+          purchase_url: 'https://www.sparkfun.com/products/10124',
+          vendor: 'SparkFun',
+        },
+        {
+          id: idGen('mfc_120'),
+          catalog_id: 'passive_res_120_ohm',
+          name: '120 Ω 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '120 Ω',
+          placement: 'inline_series',
+          gpio: 0,
+          pin_role: 'tx',
+          quantity: 1,
+          notes: 'RS-485 termination across A+ and B-.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        { pin: '[RS485] SP3485 DI/RO/DE', target: 'GP0 / GP1 / GP2', category: 'gpio', pin_role: 'tx', notes: 'Half-duplex Modbus/RS-485 on UART0.' },
+        { pin: '[RS485] A+ / B-', target: 'MFC RS-485 Bus (+ 120 Ω)', category: 'external', notes: 'Differential twisted pair.' },
+      ],
+      parts: [
+        {
+          name: 'SP3485 3.3V RS-485 Breakout + 120 Ω Termination Resistor',
+          role: 'Industrial RS-485 Bus',
+          required: true,
+          connection: 'Wire SP3485 to GP0/GP1/GP2 and bridge 120 Ω across A+ and B-.',
+          purchase_url: 'https://www.sparkfun.com/products/10124',
+          vendor: 'SparkFun',
+        },
+      ],
+      wiringNote: 'RS-485 MFC: SP3485 (3.3V) on GP0/GP1/GP2 + 120 Ω across A+/B-.',
+      formulaHint: 'Native MicroPython Modbus RTU Master',
+    };
+  } else if (control === 'det_tia_zero_bias' || control === 'det_bnc_load_clamp') {
+    const isTia = control === 'det_tia_zero_bias';
+    controlChannel = {
+      name: `${baseName} — ${isTia ? 'Zero-Bias TIA' : 'Biased DET BNC'}`.slice(0, 64),
+      hardwareLabel: isTia ? 'Si/Ge Photodiode + TIA Op-Amp' : 'Biased DET BNC (22k/10k + Clamp)',
+      kind: 'analog_sensor',
+      pins: [{ role: 'vout', gpio: 26, mode: 'adc' }],
+      config: {
+        unit: 'mW',
+        scale: 1,
+        offset: 0,
+        min_value: 0,
+        max_value: 100,
+        pwm_freq_hz: null,
+        poll_interval_ms: 250,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: isTia
+        ? [
+            {
+              id: idGen('det_bnc'),
+              catalog_id: 'passive_basic_bnc_breakout',
+              name: 'BNC Female Coaxial Terminal Breakout Adapter',
+              part_type: 'connector',
+              value: 'BNC Coax',
+              placement: 'custom',
+              gpio: 26,
+              pin_role: 'vout',
+              quantity: 1,
+              notes: 'Shielded coaxial adapter for Thorlabs/Hamamatsu photodiode.',
+              purchase_url: null,
+              vendor: null,
+            },
+            {
+              id: idGen('det_tia'),
+              catalog_id: 'passive_basic_lm358_opamp',
+              name: 'LM358 / Low-Noise TIA Op-Amp Stage',
+              part_type: 'ic',
+              value: 'TIA Op-Amp',
+              placement: 'inline_series',
+              gpio: 26,
+              pin_role: 'vout',
+              quantity: 1,
+              notes: 'Zero-bias photovoltaic TIA eliminates Ge dark-current drift.',
+              purchase_url: null,
+              vendor: null,
+            },
+            {
+              id: idGen('det_rf'),
+              catalog_id: 'passive_res_100k',
+              name: '100 kΩ 1/4W 1% Metal Film Resistor',
+              part_type: 'resistor',
+              value: '100 kΩ',
+              placement: 'inline_series',
+              gpio: 26,
+              pin_role: 'vout',
+              quantity: 1,
+              notes: 'TIA gain resistor Rf (Vout = I_photo × 100 kΩ).',
+              purchase_url: null,
+              vendor: null,
+            },
+            {
+              id: idGen('det_cf'),
+              catalog_id: 'passive_cap_100pf',
+              name: '100 pF 50V C0G Capacitor',
+              part_type: 'capacitor',
+              value: '100 pF',
+              placement: 'decoupling',
+              gpio: 26,
+              pin_role: 'vout',
+              quantity: 1,
+              notes: 'Parallel feedback stability cap across Rf.',
+              purchase_url: null,
+              vendor: null,
+            },
+          ]
+        : [
+            {
+              id: idGen('det_bnc2'),
+              catalog_id: 'passive_basic_bnc_breakout',
+              name: 'BNC Female Coaxial Terminal Breakout Adapter',
+              part_type: 'connector',
+              value: 'BNC Coax',
+              placement: 'custom',
+              gpio: 26,
+              pin_role: 'vout',
+              quantity: 1,
+              notes: 'Coaxial input from biased Thorlabs DET detector.',
+              purchase_url: null,
+              vendor: null,
+            },
+            {
+              id: idGen('det_rtop'),
+              catalog_id: 'passive_res_22k',
+              name: '22 kΩ 1/4W 1% Metal Film Resistor',
+              part_type: 'resistor',
+              value: '22 kΩ',
+              placement: 'voltage_divider',
+              gpio: 26,
+              pin_role: 'vout',
+              quantity: 1,
+              notes: 'Upper 10V→3.125V divider resistor.',
+              purchase_url: null,
+              vendor: null,
+            },
+            {
+              id: idGen('det_rbot'),
+              catalog_id: 'passive_res_10k',
+              name: '10 kΩ 1/4W 1% Metal Film Resistor',
+              part_type: 'resistor',
+              value: '10 kΩ',
+              placement: 'voltage_divider',
+              gpio: 26,
+              pin_role: 'vout',
+              quantity: 1,
+              notes: 'Lower divider resistor to Pico AGND (Pin 33).',
+              purchase_url: null,
+              vendor: null,
+            },
+            {
+              id: idGen('det_zen'),
+              catalog_id: 'passive_diode_zener_3v3',
+              name: '1N4728A / BZX55C3V3 3.3V Zener Clamp Diode',
+              part_type: 'diode',
+              value: '3.3V Zener',
+              placement: 'voltage_divider',
+              gpio: 26,
+              pin_role: 'vout',
+              quantity: 1,
+              notes: 'Clamps laser saturation peaks safely at 3.3V.',
+              purchase_url: null,
+              vendor: null,
+            },
+          ],
+      pinGuide: [
+        { pin: '[Detector] BNC Signal → GP26', target: fmtGp(26), category: 'gpio', pin_role: 'vout', notes: isTia ? 'Photovoltaic TIA output (0–3.3V).' : '10V→3.125V divided DET output + 3.3V Zener clamp.' },
+        { pin: '[Detector] BNC Shield', target: 'Pico AGND (Pin 33)', category: 'ground', notes: 'Quiet shielded analog ground.' },
+      ],
+      parts: [
+        {
+          name: isTia ? 'BNC Breakout + TIA Op-Amp + 100 kΩ / 100 pF Feedback' : 'BNC Breakout + 22 kΩ / 10 kΩ Divider + 3.3V Zener',
+          role: 'Optical Detector Conditioning',
+          required: true,
+          connection: 'Connect photodiode BNC through conditioning stage into Pico GP26 + AGND.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      wiringNote: isTia
+        ? 'Photovoltaic TIA: BNC → Op-Amp (-IN) w/ 100 kΩ || 100 pF feedback → Pico GP26 + AGND.'
+        : 'Biased DET BNC: 22 kΩ / 10 kΩ divider + 3.3V Zener clamp → Pico GP26 + AGND.',
+      formulaHint: isTia ? 'V_out = I_photo × 100 kΩ' : 'V_det = V_adc × 3.2 (0–10V full scale)',
+    };
+  } else if (control === 'det_photon_pulse') {
+    controlChannel = {
+      name: `${baseName} — Photon Pulse Counter`.slice(0, 64),
+      hardwareLabel: 'BNC Discriminator TTL → Pico Pulse Counter',
+      kind: 'analog_sensor',
+      pins: [{ role: 'pulse', gpio: controlGpio, mode: 'pulse_counter' }],
+      config: {
+        unit: 'cps',
+        scale: 1,
+        offset: 0,
+        min_value: 0,
+        max_value: 1000000,
+        pwm_freq_hz: null,
+        poll_interval_ms: 1000,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('dp_bnc'),
+          catalog_id: 'passive_basic_bnc_breakout',
+          name: 'BNC Female Coaxial Terminal Breakout Adapter',
+          part_type: 'connector',
+          value: 'BNC Coax',
+          placement: 'custom',
+          gpio: controlGpio,
+          pin_role: 'pulse',
+          quantity: 1,
+          notes: 'Receives 5V NIM/TTL photon discriminator output.',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('dp_rt'),
+          catalog_id: 'passive_res_2_2k',
+          name: '2.2 kΩ 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '2.2 kΩ',
+          placement: 'voltage_divider',
+          gpio: controlGpio,
+          pin_role: 'pulse',
+          quantity: 1,
+          notes: 'Upper 5V→3.0V divider resistor.',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('dp_rb'),
+          catalog_id: 'passive_res_3_3k',
+          name: '3.3 kΩ 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '3.3 kΩ',
+          placement: 'voltage_divider',
+          gpio: controlGpio,
+          pin_role: 'pulse',
+          quantity: 1,
+          notes: 'Lower divider resistor to Pico GND.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        { pin: '[Counter] BNC TTL Out', target: `${fmtGp(controlGpio)} via 2.2 kΩ / 3.3 kΩ`, category: 'gpio', pin_role: 'pulse', notes: 'Native `pulse_counter` (CPS/CPM).' },
+        { pin: '[Counter] BNC Shield', target: 'Pico GND (Pin 38)', category: 'ground', notes: 'Common signal return.' },
+      ],
+      parts: [
+        {
+          name: 'BNC Breakout + 2.2 kΩ / 3.3 kΩ 5V→3.0V Divider',
+          role: 'TTL Photon Count Input',
+          required: true,
+          connection: `Scale 5V discriminator TTL through 2.2 kΩ / 3.3 kΩ into Pico GP${controlGpio}.`,
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      wiringNote: `BNC TTL Discriminator → 2.2 kΩ / 3.3 kΩ divider → Pico GP${controlGpio} (pulse_counter).`,
+      formulaHint: 'Native `pulse_counter`: Counts Per Second (CPS)',
+    };
+  } else if (control === 'laser_opto_shutter') {
+    controlChannel = {
+      name: `${baseName} — Isolated Shutter / Enable`.slice(0, 64),
+      hardwareLabel: 'PC817 5 kV Isolated Laser Shutter / DB9 Enable',
+      kind: 'relay_switch',
+      pins: [{ role: 'shutter', gpio: controlGpio, mode: 'digital_out' }],
+      config: {
+        unit: 'state',
+        scale: 1,
+        offset: 0,
+        min_value: 0,
+        max_value: 1,
+        pwm_freq_hz: null,
+        poll_interval_ms: 500,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('ls_pc'),
+          catalog_id: 'passive_basic_pc817',
+          name: 'PC817 1-Channel Optocoupler Isolator (DIP-4)',
+          part_type: 'optocoupler',
+          value: 'PC817',
+          placement: 'inline_series',
+          gpio: controlGpio,
+          pin_role: 'shutter',
+          quantity: 1,
+          notes: '5 kV galvanic isolation between Pico and laser/TEC controller DB9.',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('ls_r'),
+          catalog_id: 'passive_res_220_ohm',
+          name: '220 Ω 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '220 Ω',
+          placement: 'inline_series',
+          gpio: controlGpio,
+          pin_role: 'shutter',
+          quantity: 1,
+          notes: 'Current limiter on PC817 LED Pin 1.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        { pin: '⚡ Class 3B/4 Laser Safety', target: 'Wire STRICTLY IN SERIES w/ Key-Switch & Door Interlock!', category: 'external', notes: 'Never bypass hardware safety interlocks! Wear OD-rated eyewear.' },
+        { pin: '[Shutter] PC817 Pin 1 (Anode)', target: `${fmtGp(controlGpio)} via 220 Ω`, category: 'gpio', pin_role: 'shutter', notes: 'Drives PC817 LED (~9 mA).' },
+        { pin: '[Shutter] PC817 Pin 2 (Cathode)', target: 'Pico GND (Pin 38)', category: 'ground', notes: 'Isolated Pico ground ONLY.' },
+        { pin: '[Shutter] PC817 Pins 4 / 3', target: 'DB9 Remote Enable / Beam Shutter', category: 'external', notes: '5 kV isolated output.' },
+      ],
+      parts: [
+        {
+          name: 'PC817 5 kV Optocoupler + 220 Ω Resistor + DB9 Breakout',
+          role: 'Isolated Laser Shutter / Enable',
+          required: true,
+          connection: `Wire GP${controlGpio} → 220 Ω → PC817 Pin 1, Pin 2 → GND, Pins 4/3 → DB9 Remote Enable / Shutter.`,
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      wiringNote: `⚡ CLASS 3B/4 LASER SAFETY: GP${controlGpio} → 220 Ω → PC817 (5 kV) → DB9 Shutter/Enable IN SERIES with hardware key-switch & door interlock!`,
+      formulaHint: '5 kV Isolated Shutter / Enable (0=Blocked/Safe, 1=Open)',
+    };
   }
 
   // ==================== MONITORING CHANNEL ====================
@@ -2177,6 +2940,272 @@ export function buildApplianceRetrofitPlan(
       ],
       wiringNote: `Solar / UV Sensor: VCC→3V3, GND→AGND, OUT→GP${solGpio} (+100 nF). Scale=600 for 6450 Solar W/m² or 6.667 for 6490 UV Index.`,
       formulaHint: 'Davis 6450: W/m² = V × 600 | Davis 6490: UVI = V × 6.667',
+    };
+  } else if (monitor === 'mfc_analog_0_5v' || monitor === 'laser_pd_mon') {
+    const isLaser = monitor === 'laser_pd_mon';
+    const monRole = control !== 'none' ? 'monitor_adc' : 'flow_out';
+    monitorChannel = {
+      name: `${baseName} — ${isLaser ? 'Photodiode Power Monitor' : '0–5V Flow Readback'}`.slice(0, 64),
+      hardwareLabel: isLaser ? 'Cavity Photodiode BNC (2.2k/3.3k)' : 'MKS/Bronkhorst 0–5V Analog Readback',
+      kind: 'analog_sensor',
+      pins: [{ role: monRole, gpio: monitorGpio, mode: 'adc' }],
+      config: {
+        unit: isLaser ? 'mW' : '%',
+        scale: isLaser ? 33.333 : 33.333,
+        offset: 0,
+        min_value: 0,
+        max_value: 100,
+        pwm_freq_hz: null,
+        poll_interval_ms: 500,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('mon_5v_t'),
+          catalog_id: 'passive_res_2_2k',
+          name: '2.2 kΩ 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '2.2 kΩ',
+          placement: 'voltage_divider',
+          gpio: monitorGpio,
+          pin_role: monRole,
+          quantity: 1,
+          notes: 'Upper 5V→3.00V divider resistor protecting Pico ADC.',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('mon_5v_b'),
+          catalog_id: 'passive_res_3_3k',
+          name: '3.3 kΩ 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '3.3 kΩ',
+          placement: 'voltage_divider',
+          gpio: monitorGpio,
+          pin_role: monRole,
+          quantity: 1,
+          notes: 'Lower divider resistor to Pico AGND (Pin 33).',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('mon_5v_c'),
+          catalog_id: 'passive_cap_100nf',
+          name: '100 nF (0.1 µF) 50V X7R Ceramic Capacitor',
+          part_type: 'capacitor',
+          value: '100 nF',
+          placement: 'decoupling',
+          gpio: monitorGpio,
+          pin_role: monRole,
+          quantity: 1,
+          notes: 'Anti-aliasing filter cap across GP26 & AGND.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        { pin: isLaser ? '[Power Mon] BNC Monitor Out' : '[Flow] DB15/DB9 Pin 2 (0–5V)', target: `${fmtGp(monitorGpio)} via 2.2 kΩ / 3.3 kΩ`, category: 'gpio', pin_role: monRole, notes: '0–5.00V scaled linearly to 0–3.00V.' },
+        { pin: '[Monitor] Signal Common', target: 'Pico AGND (Pin 33)', category: 'ground', notes: 'Analog return ground.' },
+      ],
+      parts: [
+        {
+          name: '2.2 kΩ + 3.3 kΩ 1% Divider + 100 nF Filter Cap',
+          role: '0–5V → 0–3.00V Readback Conditioning',
+          required: true,
+          connection: `Divide 0–5V output through 2.2 kΩ / 3.3 kΩ into Pico GP${monitorGpio} + AGND.`,
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      wiringNote: `0–5V Readback: 2.2 kΩ + 3.3 kΩ divider + 100 nF cap → Pico GP${monitorGpio} + AGND (0–3.00V FS).`,
+      formulaHint: 'Full-Scale % = (V_adc / 3.00V) × 100%',
+    };
+  } else if (monitor === 'mfc_loop_4_20ma') {
+    const monRole = control !== 'none' ? 'monitor_loop' : 'loop';
+    monitorChannel = {
+      name: `${baseName} — 4–20 mA Readback`.slice(0, 64),
+      hardwareLabel: '4–20 mA Loop Receiver (150 Ω 0.1% Shunt)',
+      kind: 'analog_sensor',
+      pins: [{ role: monRole, gpio: monitorGpio, mode: 'adc_4_20ma' }],
+      config: {
+        unit: 'mA',
+        scale: 1,
+        offset: 0,
+        min_value: 4,
+        max_value: 20,
+        pwm_freq_hz: null,
+        poll_interval_ms: 500,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('mon_420_r'),
+          catalog_id: 'passive_res_150_01pct',
+          name: '150 Ω 0.1% Precision Metal Film Resistor (4–20 mA Loop Shunt)',
+          part_type: 'resistor',
+          value: '150 Ω 0.1%',
+          placement: 'voltage_divider',
+          gpio: monitorGpio,
+          pin_role: monRole,
+          quantity: 1,
+          notes: '4–20 mA → 0.600V–3.000V directly into Pico ADC (headroom to 22 mA = 3.30V).',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('mon_420_c'),
+          catalog_id: 'passive_cap_100nf',
+          name: '100 nF (0.1 µF) 50V X7R Ceramic Capacitor',
+          part_type: 'capacitor',
+          value: '100 nF',
+          placement: 'decoupling',
+          gpio: monitorGpio,
+          pin_role: monRole,
+          quantity: 1,
+          notes: 'Filters 50/60 Hz plant EMI across GP26 & AGND.',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('mon_420_z'),
+          catalog_id: 'passive_diode_zener_3v3',
+          name: '1N4728A / BZX55C3V3 3.3V Zener Clamp Diode',
+          part_type: 'diode',
+          value: '3.3V Zener',
+          placement: 'voltage_divider',
+          gpio: monitorGpio,
+          pin_role: monRole,
+          quantity: 1,
+          notes: 'Protects Pico ADC against >22 mA short-circuit faults.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        { pin: '[4–20 mA] Loop Return', target: `${fmtGp(monitorGpio)} + 150 Ω Shunt Top`, category: 'gpio', pin_role: monRole, notes: 'Native `adc_4_20ma` w/ NAMUR NE43 open-wire (<3.2 mA) & short (>21 mA) alerts.' },
+        { pin: '[4–20 mA] Shunt Bottom', target: 'Pico AGND (Pin 33) + 24V (-)', category: 'ground', notes: 'Single-point star ground.' },
+      ],
+      parts: [
+        {
+          name: '150 Ω 0.1% Precision Shunt + 100 nF Cap + 3.3V Zener',
+          role: '4–20 mA Loop Readback',
+          required: true,
+          connection: `Wire loop return across 150 Ω shunt to AGND and tap top into GP${monitorGpio} (adc_4_20ma).`,
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      wiringNote: `4–20 mA Loop: 150 Ω 0.1% shunt + 100 nF + 3.3V Zener across Pico GP${monitorGpio} & AGND.`,
+      formulaHint: 'Native `adc_4_20ma`: I(mA) = V/150Ω×1000 + NAMUR fault status',
+    };
+  } else if (monitor === 'det_rtd_temp' || monitor === 'laser_tec_rtd') {
+    monitorChannel = {
+      name: `${baseName} — PT100 RTD Temp`.slice(0, 64),
+      hardwareLabel: 'MAX31865 PT100/PT1000 RTD (SPI0)',
+      kind: 'temperature_sensor',
+      pins: [
+        { role: 'sck', gpio: 18, mode: 'digital_out' },
+        { role: 'mosi', gpio: 19, mode: 'digital_out' },
+        { role: 'miso', gpio: 16, mode: 'digital_in' },
+        { role: 'cs', gpio: 17, mode: 'digital_out' },
+      ],
+      config: {
+        unit: '°C',
+        scale: 1,
+        offset: 0,
+        min_value: -200,
+        max_value: 850,
+        pwm_freq_hz: null,
+        poll_interval_ms: 1000,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('mon_rtd'),
+          catalog_id: 'passive_basic_max31865',
+          name: 'MAX31865 PT100 / PT1000 Platinum RTD Amplifier Breakout',
+          part_type: 'module',
+          value: 'MAX31865 SPI',
+          placement: 'inline_series',
+          gpio: 17,
+          pin_role: 'cs',
+          quantity: 1,
+          notes: 'Native 0.8.0-mpy Callendar–Van Dusen RTD driver on SPI0 (GP18/19/16/17).',
+          purchase_url: 'https://www.adafruit.com/product/3328',
+          vendor: 'Adafruit',
+        },
+      ],
+      pinGuide: [
+        { pin: '[RTD] MAX31865 3V3 / GND', target: 'Pico 3V3 (Pin 36) / GND (Pin 38)', category: 'power', notes: '3.3V native SPI.' },
+        { pin: '[RTD] SCK / SDI / SDO / CS', target: 'GP18 / GP19 / GP16 / GP17', category: 'gpio', pin_role: 'cs', notes: 'SPI0 bus.' },
+        { pin: '[RTD] F+ / RTD+ / RTD- / F-', target: '2/3/4-Wire PT100/PT1000 Probe', category: 'external', notes: 'Kelvin RTD sensing eliminates lead resistance error.' },
+      ],
+      parts: [
+        {
+          name: 'Adafruit MAX31865 PT100/PT1000 RTD Breakout (SPI0)',
+          role: 'Cryostat / Cavity Precision Temperature',
+          required: true,
+          connection: 'Wire SPI0 GP18/19/16/17 + 3V3/GND; attach 2/3/4-wire PT100 probe.',
+          purchase_url: 'https://www.adafruit.com/product/3328',
+          vendor: 'Adafruit',
+        },
+      ],
+      wiringNote: 'MAX31865 RTD (SPI0): SCK→GP18, SDI→GP19, SDO→GP16, CS→GP17, 3V3/GND.',
+      formulaHint: 'Native MAX31865 Callendar–Van Dusen RTD (°C + Ω)',
+    };
+  } else if (monitor === 'det_interlock_in') {
+    const monRole = control !== 'none' ? 'monitor_in' : 'interlock';
+    monitorChannel = {
+      name: `${baseName} — Enclosure Lid Interlock`.slice(0, 64),
+      hardwareLabel: 'Dark-Box / Lid Safety Switch',
+      kind: 'digital_input',
+      pins: [{ role: monRole, gpio: 16, mode: 'digital_in' }],
+      config: {
+        unit: 'state',
+        scale: 1,
+        offset: 0,
+        min_value: 0,
+        max_value: 1,
+        pwm_freq_hz: null,
+        poll_interval_ms: 250,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('mon_lid_c'),
+          catalog_id: 'passive_cap_100nf',
+          name: '100 nF (0.1 µF) 50V X7R Ceramic Capacitor',
+          part_type: 'capacitor',
+          value: '100 nF',
+          placement: 'decoupling',
+          gpio: 16,
+          pin_role: monRole,
+          quantity: 1,
+          notes: 'Switch debounce capacitor across GP16 & GND.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        { pin: '[Interlock] Lid Switch A', target: `${fmtGp(16)} (+ 100nF → GND)`, category: 'gpio', pin_role: monRole, notes: 'Pico internal pull-up detects lid open/closed.' },
+        { pin: '[Interlock] Lid Switch B', target: 'Pico GND (Pin 38)', category: 'ground', notes: 'Dry-contact return.' },
+      ],
+      parts: [
+        {
+          name: 'Dry-Contact Enclosure Lid Microswitch + 100 nF Cap',
+          role: 'Dark-Box Safety Interlock Sense',
+          required: true,
+          connection: 'Wire microswitch across Pico GP16 and GND (+100 nF debounce).',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      wiringNote: 'Enclosure Lid Switch: dry contact across Pico GP16 (internal pull-up) and GND (+100 nF).',
+      formulaHint: 'Digital State: 0 = Closed/Dark, 1 = Lid Open!',
     };
   }
 

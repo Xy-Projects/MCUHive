@@ -21,7 +21,7 @@ try:
 except ImportError:
     drivers = None
 
-FIRMWARE_VERSION = "0.7.8-mpy"
+FIRMWARE_VERSION = "0.8.0-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -163,6 +163,10 @@ class HardwareManager:
         self.total_pulses = {}  # cumulative debounced pulse counters (rain buckets, flow meters)
         self.last_edge_ms = {}  # per-GPIO debounce timestamp for pulse_counter
         self.last_pulse_ms = {}
+        self.quad_counts = {}  # component_id -> signed quadrature step count
+        self.quad_prev_ab = {}  # component_id -> 2-bit previous (A<<1)|B state
+        self.quad_last_counts = {}  # component_id -> previous telemetry count (for velocity cnt/s)
+        self.quad_last_ms = {}
         self._hw_sig = None
         self.led = None
         try:
@@ -205,6 +209,10 @@ class HardwareManager:
         self.total_pulses.clear()
         self.last_edge_ms.clear()
         self.last_pulse_ms.clear()
+        self.quad_counts.clear()
+        self.quad_prev_ab.clear()
+        self.quad_last_counts.clear()
+        self.quad_last_ms.clear()
 
     def _compute_hw_sig(self, components_list):
         sig = []
@@ -246,22 +254,8 @@ class HardwareManager:
             uart_tx_gpio = None
             uart_rx_gpio = None
             de_re_pin = None
-
-            # Native RS-485 / Modbus RTU over Pico UART + SP3485
-            if cid in self.uart_buses and drivers is not None:
-                u_obj, de_pin, _baud = self.uart_buses[cid]
-                st_u = self.driver_states.setdefault(cid, {})
-                if any(k in ident for k in ("modbus", "rs485", "rs-485", "eastron", "sdm", "renogy", "epever", "pylontech", "soil", "7in1", "evcc", "mbmap", "mbdb")):
-                    try:
-                        mb_val, mb_ch = drivers.read_modbus_sensor(u_obj, de_pin, st_u, ident)
-                        if mb_val is not None:
-                            raw_val = mb_val
-                        if mb_ch:
-                            channels = mb_ch
-                    except Exception as e:
-                        print("Modbus RTU error ({}): {}".format(cat_id or comp.get("name"), e))
-
-            has_pulse_counter = any(b.get("mode") == "pulse_counter" for b in comp.get("pins", []))
+            quad_a_pin = None
+            quad_b_pin = None
 
             for binding in comp.get("pins", []):
                 gpio = int(binding["gpio"])
@@ -282,8 +276,16 @@ class HardwareManager:
                     elif mode == "digital_in":
                         pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
                         comp_handles[role] = pin
-                    elif mode in ("adc", "adc_ac_rms"):
+                    elif mode in ("adc", "adc_ac_rms", "adc_4_20ma"):
                         comp_handles[role] = machine.ADC(machine.Pin(gpio))
+                    elif mode == "quadrature_a":
+                        pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
+                        comp_handles[role] = pin
+                        quad_a_pin = pin
+                    elif mode == "quadrature_b":
+                        pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
+                        comp_handles[role] = pin
+                        quad_b_pin = pin
                     elif mode == "pulse_in":
                         pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
                         self.pulse_counts[gpio] = 0
@@ -346,7 +348,15 @@ class HardwareManager:
                         comp.get("name") or "",
                     ).lower()
                     u_id = 1 if (uart_tx_gpio in (4, 8) or uart_rx_gpio in (5, 9)) else 0
-                    baud = 115200 if "epever" in ident_u else (19200 if ("davis" in ident_u or "victron" in ident_u) else (4800 if "soil" in ident_u else 9600))
+                    baud = (
+                        115200 if "epever" in ident_u else (
+                            38400 if "bronkhorst" in ident_u else (
+                                19200 if ("davis" in ident_u or "victron" in ident_u or "alicat" in ident_u) else (
+                                    4800 if "soil" in ident_u else 9600
+                                )
+                            )
+                        )
+                    )
                     kwargs = {"baudrate": baud}
                     if uart_tx_gpio is not None:
                         kwargs["tx"] = machine.Pin(uart_tx_gpio)
@@ -358,6 +368,28 @@ class HardwareManager:
                     st_u["mb_baud"] = baud
                 except Exception as e:
                     print("MCUHive UART init error on TX={} RX={}: {}".format(uart_tx_gpio, uart_rx_gpio, e))
+
+            if quad_a_pin is not None and quad_b_pin is not None:
+                self.quad_counts[cid] = 0
+                self.quad_last_counts[cid] = 0
+                self.quad_last_ms[cid] = time.ticks_ms()
+                self.quad_prev_ab[cid] = (quad_a_pin.value() << 1) | quad_b_pin.value()
+                _QLUT = (0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0)
+
+                def _make_quad_irq(comp_id, pa, pb):
+                    def _qcb(_p):
+                        cur = (pa.value() << 1) | pb.value()
+                        prev = self.quad_prev_ab.get(comp_id, cur)
+                        d = _QLUT[(prev << 2) | cur]
+                        if d:
+                            self.quad_counts[comp_id] = self.quad_counts.get(comp_id, 0) + d
+                        self.quad_prev_ab[comp_id] = cur
+                    return _qcb
+
+                q_handler = _make_quad_irq(cid, quad_a_pin, quad_b_pin)
+                trig = machine.Pin.IRQ_RISING | machine.Pin.IRQ_FALLING
+                quad_a_pin.irq(trigger=trig, handler=q_handler)
+                quad_b_pin.irq(trigger=trig, handler=q_handler)
 
             self.handles[cid] = comp_handles
             sp = state.get("setpoint")
@@ -408,6 +440,11 @@ class HardwareManager:
                     g = int(b["gpio"])
                     self.total_pulses[g] = 0
                     self.pulse_counts[g] = 0
+                    return True
+                if b.get("mode") in ("quadrature_a", "quadrature_b"):
+                    self.quad_counts[component_id] = 0
+                    self.quad_last_counts[component_id] = 0
+                    self.quad_last_ms[component_id] = time.ticks_ms()
                     return True
 
         # Specialized I2C / NeoPixel actuators
@@ -652,14 +689,38 @@ class HardwareManager:
                         cs_h = comp_handles.get("cs")
                         if sck_h is not None and miso_h is not None and cs_h is not None:
                             raw_val = drivers.read_max6675_c(sck_h, miso_h, cs_h)
+                    elif "max31855" in ident:
+                        sck_h = comp_handles.get("sck") or comp_handles.get("clk")
+                        miso_h = comp_handles.get("miso") or comp_handles.get("do") or comp_handles.get("so")
+                        cs_h = comp_handles.get("cs")
+                        if sck_h is not None and miso_h is not None and cs_h is not None:
+                            raw_val, channels = drivers.read_max31855_c(sck_h, miso_h, cs_h)
+                    elif "max31856" in ident:
+                        sck_h = comp_handles.get("sck") or comp_handles.get("clk")
+                        mosi_h = comp_handles.get("mosi") or comp_handles.get("sdi")
+                        miso_h = comp_handles.get("miso") or comp_handles.get("sdo")
+                        cs_h = comp_handles.get("cs")
+                        if sck_h is not None and mosi_h is not None and miso_h is not None and cs_h is not None:
+                            st_spi = self.driver_states.setdefault(cid, {})
+                            raw_val, channels = drivers.read_max31856_c(sck_h, mosi_h, miso_h, cs_h, st_spi)
+                    elif "max31865" in ident or "pt100" in ident or "pt1000" in ident:
+                        sck_h = comp_handles.get("sck") or comp_handles.get("clk")
+                        mosi_h = comp_handles.get("mosi") or comp_handles.get("sdi")
+                        miso_h = comp_handles.get("miso") or comp_handles.get("sdo")
+                        cs_h = comp_handles.get("cs")
+                        if sck_h is not None and mosi_h is not None and miso_h is not None and cs_h is not None:
+                            st_spi = self.driver_states.setdefault(cid, {})
+                            raw_val, channels = drivers.read_max31865_rtd_c(
+                                sck_h, mosi_h, miso_h, cs_h, st_spi, is_pt1000=("pt1000" in ident)
+                            )
                 except Exception as e:
                     print("Sensor read error ({}): {}".format(cat_id or comp.get("name"), e))
 
-            # Native RS-485 / Modbus RTU over Pico UART + SP3485
+            # Native RS-485 / Modbus RTU OR RS-232 / SCPI ASCII over Pico UART
             if cid in self.uart_buses and drivers is not None:
                 u_obj, de_pin, _baud = self.uart_buses[cid]
                 st_u = self.driver_states.setdefault(cid, {})
-                if any(k in ident for k in ("modbus", "rs485", "rs-485", "eastron", "sdm", "renogy", "epever", "pylontech", "soil", "7in1", "evcc", "mbmap", "mbdb")):
+                if any(k in ident for k in ("modbus", "rs485", "rs-485", "eastron", "sdm", "renogy", "epever", "pylontech", "soil", "7in1", "evcc", "mbmap", "mbdb", "omron", "e5cc", "e5cn")):
                     try:
                         mb_val, mb_ch = drivers.read_modbus_sensor(u_obj, de_pin, st_u, ident)
                         if mb_val is not None:
@@ -668,6 +729,15 @@ class HardwareManager:
                             channels = mb_ch
                     except Exception as e:
                         print("Modbus RTU error ({}): {}".format(cat_id or comp.get("name"), e))
+                else:
+                    try:
+                        sc_val, sc_ch = drivers.read_scpi_ascii(u_obj, st_u, ident)
+                        if sc_val is not None:
+                            raw_val = sc_val
+                        if sc_ch:
+                            channels = sc_ch
+                    except Exception as e:
+                        print("SCPI/UART error ({}): {}".format(cat_id or comp.get("name"), e))
 
             has_pulse_counter = any(b.get("mode") == "pulse_counter" for b in comp.get("pins", []))
 
@@ -727,6 +797,34 @@ class HardwareManager:
                     v_rms = round(v_rms, 4)
                     pin_states[str(gpio)] = {"mode": "adc_ac_rms", "value": v_rms}
                     raw_val = v_rms
+                elif mode == "adc_4_20ma":
+                    if drivers is not None:
+                        ma, fault_code, ch_420 = drivers.read_4_20ma_loop(handle)
+                        pin_states[str(gpio)] = {"mode": "adc_4_20ma", "value": ma}
+                        raw_val = ma
+                        sec_val = fault_code
+                        channels = ch_420
+                    else:
+                        volts = (handle.read_u16() / 65535.0) * 3.3
+                        ma = round((volts / 150.0) * 1000.0, 3)
+                        pin_states[str(gpio)] = {"mode": "adc_4_20ma", "value": ma}
+                        raw_val = ma
+                elif mode == "quadrature_a":
+                    pos = self.quad_counts.get(cid, 0)
+                    prev_pos = self.quad_last_counts.get(cid, pos)
+                    elapsed = time.ticks_diff(now_ms, self.quad_last_ms.get(cid, now_ms))
+                    vel = round(((pos - prev_pos) * 1000.0) / elapsed, 2) if elapsed > 0 else 0.0
+                    self.quad_last_counts[cid] = pos
+                    self.quad_last_ms[cid] = now_ms
+                    pin_states[str(gpio)] = {"mode": "quadrature_a", "value": float(pos)}
+                    raw_val = float(pos)
+                    sec_val = vel
+                    channels = [
+                        {"label": "Position", "value": float(pos), "unit": "cnt"},
+                        {"label": "Velocity", "value": vel, "unit": "cnt/s"},
+                    ]
+                elif mode == "quadrature_b":
+                    pin_states[str(gpio)] = {"mode": "quadrature_b", "value": float(handle.value())}
                 elif mode == "digital_in":
                     v = handle.value()
                     pin_states[str(gpio)] = {"mode": "digital_in", "value": float(v)}

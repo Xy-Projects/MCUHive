@@ -320,7 +320,7 @@ pub fn ensure_pin_guide(item: &mut CatalogHardware) {
     let is_adc = item
         .pin_requirements
         .iter()
-        .all(|p| p.mode == "adc" || p.mode == "adc_ac_rms");
+        .all(|p| p.mode == "adc" || p.mode == "adc_ac_rms" || p.mode == "adc_4_20ma");
 
     if is_ext {
         item.pin_guide.push(ModulePinGuide {
@@ -394,6 +394,7 @@ pub fn validate_catalog_item(item: &CatalogHardware, item_index: usize) -> Vec<C
         "digital_in",
         "adc",
         "adc_ac_rms",
+        "adc_4_20ma",
         "pulse_in",
         "pulse_counter",
         "i2c_sda",
@@ -403,6 +404,8 @@ pub fn validate_catalog_item(item: &CatalogHardware, item_index: usize) -> Vec<C
         "ultrasonic_echo",
         "uart_tx",
         "uart_rx",
+        "quadrature_a",
+        "quadrature_b",
     ];
     let push = |issues: &mut Vec<CatalogValidationIssue>, severity: &str, field: &str, msg: String| {
         issues.push(CatalogValidationIssue {
@@ -450,7 +453,7 @@ pub fn validate_catalog_item(item: &CatalogHardware, item_index: usize) -> Vec<C
                 format!("Duplicate recommended_gpio GP{} within the same part.", pr.recommended_gpio),
             );
         }
-        if pr.mode == "adc" || pr.mode == "adc_ac_rms" {
+        if pr.mode == "adc" || pr.mode == "adc_ac_rms" || pr.mode == "adc_4_20ma" {
             if !adc_gpios.contains(&pr.recommended_gpio) {
                 push(
                     &mut issues,
@@ -2910,6 +2913,124 @@ pub fn interfacing_recipes() -> Vec<InterfacingRecipe> {
                 recipe_part_from_catalog("rec_np_c", "passive_cap_1000uf_elec", "1000 µF 16V–25V Electrolytic Capacitor", "capacitor", "1000 µF", "decoupling", Some("power"), 1, "Across external 5V and GND at the LED strip power feed."),
             ],
         },
+        InterfacingRecipe {
+            id: "industrial_4_20ma_receiver".into(),
+            name: "4–20 mA Industrial Current Loop Receiver (150 Ω 0.1% Shunt + NAMUR NE43 Faults)".into(),
+            category: "Industrial & Scientific Conditioning".into(),
+            summary: "Converts any 24VDC 4–20 mA pressure transmitter, pyrometer, level sensor, or plant gas detector cleanly into 0.600V–3.000V for Pico GP26 (adc_4_20ma) with automatic <3.2 mA open-wire & >21 mA short detection.".into(),
+            when_to_use: "Use for ANY 2-wire or 4-wire 4–20 mA industrial process transmitter (WIKA, Rosemount, Omega, Honeywell, MSA, Dräger, Optris). 150 Ω gives exact 0.60V–3.00V span with safe headroom up to 22 mA = 3.30V!".into(),
+            wiring_diagram: "+24VDC ─▶ Sensor (+) | Sensor (-) ─┬─▶ Pico GP26 (adc_4_20ma)\n                                   ├─[150Ω 0.1%]─ AGND & 24V (-)\n                                   ├─[100nF]───── AGND\n                                   └─[3.3V Zener]─ AGND (over-current clamp)".into(),
+            pin_mode_hint: Some("adc_4_20ma".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_420_shunt", "passive_res_150_01pct", "150 Ω 0.1% Precision Metal Film Resistor (4–20 mA Loop Shunt)", "resistor", "150 Ω 0.1%", "voltage_divider", Some("loop"), 1, "Precision shunt across Pico ADC & AGND: 4 mA = 0.600V, 20 mA = 3.000V, 22 mA = 3.300V."),
+                recipe_part_from_catalog("rec_420_cap", "passive_cap_100nf", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", Some("loop"), 1, "Filters 50/60 Hz plant EMI right across Pico ADC & AGND."),
+                recipe_part_from_catalog("rec_420_zen", "passive_diode_zener_3v3", "1N4728A / BZX55C3V3 3.3V Zener Clamp Diode", "diode", "3.3V Zener", "voltage_divider", Some("loop"), 1, "Protects Pico ADC pin if sensor fails shorted (>22 mA)."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "industrial_0_10v_dac_output".into(),
+            name: "0–10V / 0–5V Industrial Analog Setpoint Output (MCP4725 I2C DAC + LM358 3× Op-Amp)".into(),
+            category: "Industrial & Scientific Conditioning".into(),
+            summary: "Amplifies a 3.3V MCP4725 12-bit I2C DAC cleanly to 0–10.0V (or 0–5.0V) to drive MKS/Bronkhorst MFC setpoints, VFDs, proportional valves, and piezo nanopositioning stages.".into(),
+            when_to_use: "Use whenever an industrial or lab controller requires a true DC 0–10V or 0–5V analog control voltage instead of raw PWM.".into(),
+            wiring_diagram: "Pico GP4/GP5 (I2C) ─▶ MCP4725 (0–3.3V) ─▶ LM358 (+IN, powered by 12–24V)\nLM358 Out (0–10V) ─┬─▶ Target Setpoint (+)  |  LM358 (-IN) ◀─[22kΩ/10kΩ]─ GND".into(),
+            pin_mode_hint: Some("i2c_sda".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_010o_op", "passive_basic_lm358_opamp", "LM358 Dual Single-Supply Op-Amp (3V–32V, DIP-8)", "ic", "LM358", "inline_series", Some("sda"), 1, "Power Pin 8 from +12V–24VDC (linear PSU recommended for piezo stages) so output swings cleanly to 10.0V."),
+                recipe_part_from_catalog("rec_010o_rf", "passive_res_22k", "22 kΩ 1/4W 1% Metal Film Resistor", "resistor", "22 kΩ", "voltage_divider", Some("sda"), 1, "Non-inverting feedback resistor Rf (Pin 1 → Pin 2)."),
+                recipe_part_from_catalog("rec_010o_rg", "passive_res_10k", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "voltage_divider", Some("sda"), 1, "Gain-setting resistor Rg (Pin 2 → GND) yielding G = 1 + 22k/10k = 3.2× headroom."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "industrial_0_10v_input_divider".into(),
+            name: "0–10V Industrial / Baratron Sensor → 3.12V Pico ADC Divider + Clamp".into(),
+            category: "Industrial & Scientific Conditioning".into(),
+            summary: "Scales a 0–10VDC analog sensor output (MKS Baratron, biased Thorlabs DET photodiode, 0–10V pressure/flow transmitter) cleanly to 0–3.125V for Pico GP26–GP28.".into(),
+            when_to_use: "Mandatory whenever reading a 0–10VDC industrial transmitter or laboratory voltage monitor on a 3.3V RP2040 ADC pin.".into(),
+            wiring_diagram: "0–10V Sensor Out ─[22kΩ 1%]─┬─▶ Pico GP26 (ADC0, max 3.125V)\n                            ├─[10kΩ 1%]── AGND\n                            ├─[100nF]──── AGND  |  └─[3.3V Zener]─ AGND".into(),
+            pin_mode_hint: Some("adc".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_010i_top", "passive_res_22k", "22 kΩ 1/4W 1% Metal Film Resistor", "resistor", "22 kΩ", "voltage_divider", Some("adc"), 1, "Upper 10V→3.125V divider resistor."),
+                recipe_part_from_catalog("rec_010i_bot", "passive_res_10k", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "voltage_divider", Some("adc"), 1, "Lower divider resistor to Pico AGND (10.0V × 10 / 32 = 3.125V)."),
+                recipe_part_from_catalog("rec_010i_cap", "passive_cap_100nf", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", Some("adc"), 1, "Anti-aliasing RC filter across GP26 & AGND."),
+                recipe_part_from_catalog("rec_010i_zen", "passive_diode_zener_3v3", "1N4728A / BZX55C3V3 3.3V Zener Clamp Diode", "diode", "3.3V Zener", "voltage_divider", Some("adc"), 1, "Clamps transient spikes >10.5V to 3.3V."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "industrial_24vdc_pnp_opto_in".into(),
+            name: "24VDC PLC / M12 Industrial Sensor → 3.3V Pico (5 kV PC817 Isolated)".into(),
+            category: "Industrial & Scientific Conditioning".into(),
+            summary: "Galvanically isolates 24VDC PNP/NPN discrete outputs from Allen-Bradley/Rockwell PLCs, Omron photoeyes, or M12 4-pin IO-Link SIO sensors into a 3.3V Pico GPIO.".into(),
+            when_to_use: "Use on ANY 24VDC industrial discrete sensor or PLC cabinet output so 24V surges and plant ground loops can never reach your Pico.".into(),
+            wiring_diagram: "24V Sensor (M12 Pin 4 Blk) ─[2.2kΩ 0.5W]─▶ PC817 P1 | P2 ─▶ 24V 0V (Pin 3 Blu)\n                                           ═══ 5kV Isolation ═══\nPico GP16 (PULL_UP) ◀─┬─ PC817 P4 (C) | P3 (E) ─▶ Pico GND  (└─[100nF]─ GND)".into(),
+            pin_mode_hint: Some("digital_in".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_24i_m12", "passive_basic_m12_4pin_breakout", "M12 4-Pin A-Coded Field Sensor Breakout / Pigtail", "connector", "M12 4-Pin", "custom", Some("signal"), 1, "IEC M12 wire colors: 1=Brown (+24V), 2=White (Aux), 3=Blue (0V), 4=Black (Signal Q/C)."),
+                recipe_part_from_catalog("rec_24i_opto", "passive_basic_pc817", "PC817 1-Channel Optocoupler Isolator (DIP-4)", "ic", "PC817", "inline_series", Some("signal"), 1, "5 kV isolation between 24V cabinet ground and Pico 3.3V ground."),
+                recipe_part_from_catalog("rec_24i_r", "passive_res_2_2k", "2.2 kΩ 1/4W 1% Metal Film Resistor", "resistor", "2.2 kΩ", "inline_series", Some("signal"), 1, "Limits 24VDC LED current to ~10 mA (parallel two 4.7 kΩ 1/4W resistors for 0.5W rating)."),
+                recipe_part_from_catalog("rec_24i_c", "passive_cap_100nf", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", Some("signal"), 1, "Hardware EMI & contact-bounce filter on Pico GP16."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "industrial_rs232_max3232_db9".into(),
+            name: "Industrial / Lab RS-232 DB9 Bridge (3.3V MAX3232 — Bronkhorst / Alicat / Fisher / SCPI)".into(),
+            category: "Industrial & Scientific Conditioning".into(),
+            summary: "Safely translates true ±12V RS-232 serial ports on Bronkhorst/Alicat MFCs, Fisher/Orion benchtop meters, and PyMeasure/QCoDeS SCPI lab instruments to 3.3V Pico UART0.".into(),
+            when_to_use: "Required for ANY DB9 RS-232 lab or plant instrument — connecting ±12V RS-232 directly to a Pico destroys the RP2040! Always use 3.3V-capable MAX3232 (not 5V-only MAX232).".into(),
+            wiring_diagram: "Pico GP0 (TX) ─▶ MAX3232 T1IN | T1OUT (±9V) ─▶ DB9 Pin 3 (or 2)\nPico GP1 (RX) ◀─ MAX3232 R1OUT | R1IN (±12V) ◀─ DB9 Pin 2 (or 3)  |  GND ↔ DB9 Pin 5".into(),
+            pin_mode_hint: Some("uart_tx".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_232_ic", "passive_basic_max3232", "MAX3232 3.3V RS-232 to TTL Serial Transceiver Module", "transceiver", "MAX3232 (3.3V)", "level_shift", Some("tx"), 1, "3.3V-native RS-232 charge-pump transceiver with ±15kV ESD protection."),
+                recipe_part_from_catalog("rec_232_db9", "passive_basic_db9_breakout", "DB9 Male/Female Screw-Terminal Breakout Board (9-Pin D-Sub)", "connector", "DB9 9-Pin", "custom", Some("rx"), 1, "Solderless screw terminals for RS-232 and Bronkhorst MFC cables."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "industrial_solenoid_24v_din43650".into(),
+            name: "24VDC Process Solenoid Valve Driver (IRLZ44N MOSFET + 1N4007 Flyback + DIN 43650)".into(),
+            category: "Industrial & Scientific Conditioning".into(),
+            summary: "Drives 24VDC ASCO, SMC, Festo, or Grainger industrial solenoid valves cleanly from a 3.3V Pico GPIO with fail-safe boot pull-down and mandatory inductive kickback clamping.".into(),
+            when_to_use: "Use for ANY 12VDC/24VDC industrial pneumatic or fluid solenoid valve (DIN 43650 Form A plug or flying leads).".into(),
+            wiring_diagram: "+24VDC ─┬─ DIN43650 P1 ─[Coil]─ P2 ─┬─ IRLZ44N Drain | Source ─▶ GND & 24V(-)\n        └──────◀[1N4007]────────────┘   Gate ◀─[100Ω]─ Pico GP14 (+[10kΩ]─GND)".into(),
+            pin_mode_hint: Some("digital_out".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_dsol_fet", "passive_trans_irlz44n", "IRLZ44N Logic-Level N-Channel Power MOSFET (55V 47A)", "mosfet", "IRLZ44N", "inline_series", Some("valve"), 1, "Low-side logic MOSFET switching 24VDC coils cleanly at 3.3V gate drive."),
+                recipe_part_from_catalog("rec_dsol_fly", "passive_diode_1n4007", "1N4007 Rectifier / Flyback Diode (1000V 1A)", "diode", "1N4007", "flyback", Some("power"), 1, "MANDATORY anti-parallel diode across DIN 43650 Pins 1 & 2 (cathode band to +24V)."),
+                recipe_part_from_catalog("rec_dsol_rg", "passive_res_100_ohm", "100 Ω 1/4W 1% Metal Film Resistor", "resistor", "100 Ω", "inline_series", Some("valve"), 1, "Limits gate charge current from Pico GPIO."),
+                recipe_part_from_catalog("rec_dsol_pd", "passive_res_10k", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "pull_down", Some("valve"), 1, "Fail-safe pull-down keeping solenoid CLOSED while Pico reboots."),
+                recipe_part_from_catalog("rec_dsol_din", "passive_basic_din43650_conn", "DIN 43650 Form A (EN 175301-803) Solenoid Connector", "connector", "DIN 43650", "custom", Some("power"), 1, "Standard 18mm industrial solenoid connector plug."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "scientific_photodiode_tia_bnc".into(),
+            name: "Si/Ge Photodiode Transimpedance Amplifier (BNC + TIA Op-Amp + 3.3V Clamp)".into(),
+            category: "Industrial & Scientific Conditioning".into(),
+            summary: "Converts nanoamp–milliamp photocurrent from Thorlabs/Hamamatsu Silicon or Germanium photodiodes into a linear, low-dark-current 0–3.3V signal for Pico GP26 ADC.".into(),
+            when_to_use: "Use for bare Si/Ge photodiodes (zero-bias photovoltaic mode eliminates Ge dark current!) or BNC lab detectors needing TIA amplification & 3.3V over-voltage clamping.".into(),
+            wiring_diagram: "BNC Photodiode (K→OpAmp -IN, A→AGND) | Feedback: [100kΩ || 100pF] Out→-IN\nOp-Amp Out ─┬─▶ Pico GP26 (ADC0)  |  └─[3.3V Zener]─ AGND (saturation clamp)".into(),
+            pin_mode_hint: Some("adc".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_tia_bnc", "passive_basic_bnc_breakout", "BNC Female Coaxial Terminal Breakout Adapter", "connector", "BNC Coaxial", "custom", Some("vout"), 1, "Shielded coaxial BNC adapter to optical photodiode housing."),
+                recipe_part_from_catalog("rec_tia_op", "passive_basic_lm358_opamp", "LM358 / Low-Noise TIA Op-Amp Stage", "ic", "TIA Op-Amp", "inline_series", Some("vout"), 1, "Virtual-ground current-to-voltage converter (upgrade to OPA380/LMC6482 for picoamp labs)."),
+                recipe_part_from_catalog("rec_tia_rf", "passive_res_100k", "100 kΩ 1/4W 1% Metal Film Resistor", "resistor", "100 kΩ", "inline_series", Some("vout"), 1, "Transimpedance gain resistor Rf (Vout = I_photo × Rf)."),
+                recipe_part_from_catalog("rec_tia_cf", "passive_cap_100pf", "100 pF 50V C0G Capacitor", "capacitor", "100 pF", "decoupling", Some("vout"), 1, "Parallel feedback stability cap preventing oscillation from Ge diode junction capacitance."),
+                recipe_part_from_catalog("rec_tia_zen", "passive_diode_zener_3v3", "1N4728A / BZX55C3V3 3.3V Zener Clamp Diode", "diode", "3.3V Zener", "voltage_divider", Some("vout"), 1, "Protects Pico ADC when laser power spikes."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "scientific_quadrature_rs422_pio".into(),
+            name: "RS-422 Differential Quadrature Receiver (Zygo Interferometer / Optical Encoder → Pico PIO)".into(),
+            category: "Industrial & Scientific Conditioning".into(),
+            summary: "Receives high-speed differential RS-422 A+/A- & B+/B- pulses from Zygo/Renishaw laser interferometers and linear encoders via AM26LS32 + 120 Ω terminators + 5V→3.0V dividers into Pico GP14/GP15.".into(),
+            when_to_use: "Use for ANY differential RS-422 laser interferometer (Zygo, Keysight, Renishaw) or industrial linear/rotary optical encoder feeding MCUHive native `quadrature_pio`!".into(),
+            wiring_diagram: "RS-422 A+/A- (120Ω) ─▶ AM26LS32 Ch1 ─[2.2k/3.3k]─▶ Pico GP14 (quadrature_a)\nRS-422 B+/B- (120Ω) ─▶ AM26LS32 Ch2 ─[2.2k/3.3k]─▶ Pico GP15 (quadrature_b)".into(),
+            pin_mode_hint: Some("quadrature_a".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_q422_rx", "passive_basic_am26ls32", "AM26LS32 Quad Differential RS-422 Line Receiver (DIP-16)", "transceiver", "AM26LS32", "level_shift", Some("quad_a"), 1, "Differential RS-422 quad receiver powered from 5V VBUS (Pin 4=5V, Pin 12=GND)."),
+                recipe_part_from_catalog("rec_q422_term", "passive_res_120_ohm", "120 Ω 1/4W 1% Metal Film Resistor", "resistor", "120 Ω", "inline_series", Some("quad_a"), 2, "Differential impedance terminators across A+/A- and B+/B-."),
+                recipe_part_from_catalog("rec_q422_top", "passive_res_2_2k", "2.2 kΩ 1/4W 1% Metal Film Resistor", "resistor", "2.2 kΩ", "voltage_divider", Some("quad_a"), 2, "Upper 5V→3.0V divider resistors on AM26LS32 Out A & Out B."),
+                recipe_part_from_catalog("rec_q422_bot", "passive_res_3_3k", "3.3 kΩ 1/4W 1% Metal Film Resistor", "resistor", "3.3 kΩ", "voltage_divider", Some("quad_b"), 2, "Lower divider resistors to Pico GND on GP14 & GP15."),
+            ],
+        },
     ]
 }
 
@@ -2976,16 +3097,68 @@ mod tests {
             assert!(lm35.pin_guide.iter().any(|g| g.category == "gpio" && g.pin == "VOUT"));
         }
 
-        // Verify recipes resolve real catalog items (23 recipes including RS-485/RJ45, RJ11 weather, Sub-GHz RF, and Diff-I2C)
+        // Verify recipes resolve real catalog items (31 recipes including Phase 8 industrial & scientific signal conditioning)
         let recipes = interfacing_recipes();
-        assert!(recipes.len() >= 23, "Expected >= 23 recipes, got {}", recipes.len());
+        assert!(recipes.len() >= 31, "Expected >= 31 recipes, got {}", recipes.len());
         assert!(recipes.iter().any(|r| r.id == "servo_button_pusher"));
         assert!(recipes.iter().any(|r| r.id == "optocoupler_button_tap"));
         assert!(recipes.iter().any(|r| r.id == "pcb_led_optocoupler_tap"));
         assert!(recipes.iter().any(|r| r.id == "acs712_inline_ac_current"));
         assert!(recipes.iter().any(|r| r.id == "rs485_modbus_rj45"));
         assert!(recipes.iter().any(|r| r.id == "rj11_weather_anemometer_rain"));
+        assert!(recipes.iter().any(|r| r.id == "industrial_4_20ma_receiver"));
+        assert!(recipes.iter().any(|r| r.id == "industrial_0_10v_dac_output"));
+        assert!(recipes.iter().any(|r| r.id == "industrial_rs232_max3232_db9"));
+        assert!(recipes.iter().any(|r| r.id == "scientific_quadrature_rs422_pio"));
         assert!(recipes.iter().all(|r| !r.components.is_empty()));
+
+        // Verify Phase 8 industrial & scientific curated blueprints + harvested brands
+        for id in [
+            "mks_1179a_1479a_mfc",
+            "bronkhorst_elflow_mfc",
+            "thermocouple_max31856_universal",
+            "rtd_max31865_pt100_pt1000",
+            "pressure_transmitter_4_20ma",
+            "solenoid_valve_24vdc_din43650",
+            "omron_e5cc_e5cn_pid_rs485",
+            "allen_bradley_24vdc_plc_io",
+            "thorlabs_si_ge_photodiode_tia",
+            "hamamatsu_pmt_detector_hv",
+            "ortec_canberra_hpge_detector",
+            "zygo_interferometer_quadrature",
+        ] {
+            let item = find_catalog_item(id, &[]).unwrap_or_else(|| panic!("Phase 8 flagship {} missing", id));
+            assert_eq!(item.verification, "verified");
+            let errs: Vec<_> = validate_catalog_item(&item, 0)
+                .into_iter()
+                .filter(|i| i.severity == "error")
+                .collect();
+            assert!(errs.is_empty(), "Unexpected validation errors for {}: {:?}", id, errs);
+        }
+        let press_420 = find_catalog_item("pressure_transmitter_4_20ma", &[]).unwrap();
+        assert!(press_420.pin_requirements.iter().any(|p| p.mode == "adc_4_20ma"));
+        let zygo = find_catalog_item("zygo_interferometer_quadrature", &[]).unwrap();
+        assert!(zygo.pin_requirements.iter().any(|p| p.mode == "quadrature_a"));
+        assert!(zygo.pin_requirements.iter().any(|p| p.mode == "quadrature_b"));
+
+        let thorlabs = search_catalog(
+            &CatalogSearchParams {
+                q: Some("thorlabs".into()),
+                limit: 20,
+                ..Default::default()
+            },
+            &[],
+        );
+        assert!(thorlabs.total >= 10, "Expected >= 10 Thorlabs matches, got {}", thorlabs.total);
+        let omron = search_catalog(
+            &CatalogSearchParams {
+                q: Some("omron".into()),
+                limit: 20,
+                ..Default::default()
+            },
+            &[],
+        );
+        assert!(omron.total >= 15, "Expected >= 15 Omron matches, got {}", omron.total);
 
         // Verify Davis Vantage Pro2 weather suite & RJ45/RS-485 Modbus catalog entries
         let davis = find_catalog_item("davis_vantage_pro2_iss", &[])

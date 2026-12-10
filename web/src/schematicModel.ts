@@ -191,7 +191,7 @@ function isMultiPinInlineType(inl: InlineComponent): boolean {
   ) {
     return true;
   }
-  return /\b(pc817|ltv-?817|2n2222|bc547|irlz44|2n7000|bss138|74ahct125|txs0108|uln2803|ams1117|lm7805|ads1115|l298n|sp3485|max3485|max485|rj45|rj11|rj12|rfm69|cc1101|pca9615|mcp2515)\b/i.test(
+  return /\b(pc817|ltv-?817|2n2222|bc547|irlz44|2n7000|bss138|74ahct125|txs0108|uln2803|ams1117|lm7805|ads1115|l298n|sp3485|max3485|max485|rj45|rj11|rj12|rfm69|cc1101|pca9615|mcp2515|max3232|lm358|am26ls32|max31855|max31856|max31865|db15|db9|m12|din43650|bnc|shv|gp8403)\b/i.test(
     blob,
   );
 }
@@ -222,7 +222,13 @@ function buildRetrofitSchematic(
   const railBridges: RailBridgePart[] = [];
   const busBridges: BusBridgePart[] = [];
 
-  const usesTwoStages = plan.control === 'dry_relay' || plan.control === 'wx_rs485';
+  const usesTwoStages =
+    plan.control === 'dry_relay' ||
+    plan.control === 'wx_rs485' ||
+    plan.control === 'mfc_dac_0_5v' ||
+    plan.control === 'laser_dac_mod' ||
+    plan.control === 'mfc_rs232_db9' ||
+    plan.control === 'mfc_rs485';
   const mainCol: 0 | 1 = usesTwoStages ? 1 : 0;
   let hasIsolation = false;
 
@@ -880,6 +886,318 @@ function buildRetrofitSchematic(
       { id: 'bt_485_a', fromBoxId: 'wx_rj45', fromPinId: 'out_a', toTargetId: 't_485_a', color: '#f59e0b' },
       { id: 'bt_485_b', fromBoxId: 'wx_rj45', fromPinId: 'out_b', toTargetId: 't_485_b', color: '#38bdf8' },
       { id: 'bt_485_g', fromBoxId: 'wx_rj45', fromPinId: 'out_g', toTargetId: 't_485_g', color: '#94a3b8', dashed: true },
+    );
+  } else if (plan.control === 'mfc_dac_0_5v' || plan.control === 'laser_dac_mod') {
+    const isLaser = plan.control === 'laser_dac_mod';
+    boxes.push(
+      {
+        id: 'ind_mcp4725',
+        column: 0,
+        title: 'MCP4725 (0x60)',
+        subtitle: '12-Bit I2C DAC · 0–3.3V',
+        accentColor: '#38bdf8',
+        leftPins: [
+          { id: 'sda', label: 'SDA', side: 'left', color: '#38bdf8' },
+          { id: 'scl', label: 'SCL', side: 'left', color: '#10b981' },
+          { id: 'vcc', label: 'VCC (3V3)', side: 'left', color: '#f59e0b' },
+          { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'vout', label: 'VOUT (0–3.3V)', side: 'right', color: '#38bdf8' },
+          { id: 'ognd', label: 'GND', side: 'right', color: '#94a3b8' },
+        ],
+      },
+      {
+        id: 'ind_lm358',
+        column: 1,
+        title: 'LM358 Op-Amp',
+        subtitle: isLaser ? 'G=3.0× · 0–10V (+12–15V)' : 'G=1.52× · 0–5V (+12–15V)',
+        accentColor: '#f59e0b',
+        leftPins: [
+          { id: 'inp', label: 'Pin 3 (+IN)', side: 'left', color: '#38bdf8' },
+          { id: 'gnd', label: 'Pin 4 (GND)', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'out', label: isLaser ? 'Pin 1 · 0–10V' : 'Pin 1 · 0–5V', side: 'right', color: '#f59e0b' },
+          { id: 'ret', label: 'Sig Common', side: 'right', color: '#94a3b8' },
+        ],
+      },
+    );
+    picoToBox.push(
+      { id: 'w_idac_sda', picoPhys: 6, picoTag: 'GP4', toBoxId: 'ind_mcp4725', toPinId: 'sda', color: '#38bdf8' },
+      { id: 'w_idac_scl', picoPhys: 7, picoTag: 'GP5', toBoxId: 'ind_mcp4725', toPinId: 'scl', color: '#10b981' },
+      { id: 'w_idac_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'ind_mcp4725', toPinId: 'vcc', color: '#f59e0b' },
+      { id: 'w_idac_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'ind_mcp4725', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    );
+    boxToBox.push(
+      { id: 'bb_idac_v', fromBoxId: 'ind_mcp4725', fromPinId: 'vout', toBoxId: 'ind_lm358', toPinId: 'inp', color: '#38bdf8' },
+      { id: 'bb_idac_g', fromBoxId: 'ind_mcp4725', fromPinId: 'ognd', toBoxId: 'ind_lm358', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    );
+    targets.push(
+      {
+        id: 't_idac_sp',
+        label: isLaser ? 'BNC Ext Modulation In' : 'DB15 P8 / DB9 P4 Setpoint',
+        sublabel: isLaser ? '0–10V analog power/current mod' : '0–5.00VDC flow setpoint (+15V ext PSU)',
+        color: '#f59e0b',
+        badge: isLaser ? '0–10V BNC' : '0–5V SP',
+        alignBoxId: 'ind_lm358',
+        alignPinId: 'out',
+      },
+      {
+        id: 't_idac_ret',
+        label: 'Analog Setpoint Return',
+        sublabel: isLaser ? 'BNC shield / AGND' : 'DB15 Pin 11 / DB9 Pin 5',
+        color: '#94a3b8',
+        alignBoxId: 'ind_lm358',
+        alignPinId: 'ret',
+      },
+    );
+    boxToTarget.push(
+      { id: 'bt_idac_sp', fromBoxId: 'ind_lm358', fromPinId: 'out', toTargetId: 't_idac_sp', color: '#f59e0b', wireTag: isLaser ? '0–10V' : '0–5V' },
+      { id: 'bt_idac_ret', fromBoxId: 'ind_lm358', fromPinId: 'ret', toTargetId: 't_idac_ret', color: '#94a3b8', dashed: true },
+    );
+  } else if (plan.control === 'mfc_rs232_db9') {
+    boxes.push(
+      {
+        id: 'mfc_max3232',
+        column: 0,
+        title: 'MAX3232 (3.3V)',
+        subtitle: '±12V RS-232 ↔ 3.3V TTL',
+        accentColor: '#38bdf8',
+        leftPins: [
+          { id: 'tx', label: 'T1IN (TX)', side: 'left', color: '#38bdf8' },
+          { id: 'rx', label: 'R1OUT (RX)', side: 'left', color: '#10b981' },
+          { id: 'vcc', label: 'VCC (3V3)', side: 'left', color: '#f59e0b' },
+          { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 't1o', label: 'T1OUT (±9V)', side: 'right', color: '#38bdf8' },
+          { id: 'r1i', label: 'R1IN (±12V)', side: 'right', color: '#10b981' },
+          { id: 'og', label: 'GND', side: 'right', color: '#94a3b8' },
+        ],
+      },
+      {
+        id: 'mfc_db9',
+        column: 1,
+        title: 'DB9 9-Pin Breakout',
+        subtitle: 'Bronkhorst / RS-232 Pinout',
+        accentColor: '#f59e0b',
+        leftPins: [
+          { id: 'p6', label: 'Pin 6 · RxD', side: 'left', color: '#38bdf8' },
+          { id: 'p1', label: 'Pin 1 · TxD', side: 'left', color: '#10b981' },
+          { id: 'p8', label: 'Pin 8 · GND', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'o_rx', label: 'MFC RxD', side: 'right', color: '#38bdf8' },
+          { id: 'o_tx', label: 'MFC TxD', side: 'right', color: '#10b981' },
+          { id: 'o_g', label: 'Common (+24V Ext)', side: 'right', color: '#94a3b8' },
+        ],
+      },
+    );
+    picoToBox.push(
+      { id: 'w_m232_tx', picoPhys: 1, picoTag: 'GP0', toBoxId: 'mfc_max3232', toPinId: 'tx', color: '#38bdf8' },
+      { id: 'w_m232_rx', picoPhys: 2, picoTag: 'GP1', toBoxId: 'mfc_max3232', toPinId: 'rx', color: '#10b981' },
+      { id: 'w_m232_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'mfc_max3232', toPinId: 'vcc', color: '#f59e0b' },
+      { id: 'w_m232_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'mfc_max3232', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    );
+    boxToBox.push(
+      { id: 'bb_m232_tx', fromBoxId: 'mfc_max3232', fromPinId: 't1o', toBoxId: 'mfc_db9', toPinId: 'p6', color: '#38bdf8' },
+      { id: 'bb_m232_rx', fromBoxId: 'mfc_max3232', fromPinId: 'r1i', toBoxId: 'mfc_db9', toPinId: 'p1', color: '#10b981' },
+      { id: 'bb_m232_g', fromBoxId: 'mfc_max3232', fromPinId: 'og', toBoxId: 'mfc_db9', toPinId: 'p8', color: '#94a3b8', dashed: true },
+    );
+    targets.push(
+      { id: 't_m232_rx', label: 'MFC RS-232 RxD', sublabel: '38400 8N1 ProPar / ASCII', color: '#38bdf8', badge: 'RS-232', alignBoxId: 'mfc_db9', alignPinId: 'o_rx' },
+      { id: 't_m232_tx', label: 'MFC RS-232 TxD', sublabel: 'Live digital flow + setpoint', color: '#10b981', badge: 'RS-232', alignBoxId: 'mfc_db9', alignPinId: 'o_tx' },
+      { id: 't_m232_g', label: 'DB9 Pin 8 Com / Pin 7 +24V', sublabel: 'External +15–24VDC PSU ONLY', color: '#94a3b8', alignBoxId: 'mfc_db9', alignPinId: 'o_g' },
+    );
+    boxToTarget.push(
+      { id: 'bt_m232_rx', fromBoxId: 'mfc_db9', fromPinId: 'o_rx', toTargetId: 't_m232_rx', color: '#38bdf8' },
+      { id: 'bt_m232_tx', fromBoxId: 'mfc_db9', fromPinId: 'o_tx', toTargetId: 't_m232_tx', color: '#10b981' },
+      { id: 'bt_m232_g', fromBoxId: 'mfc_db9', fromPinId: 'o_g', toTargetId: 't_m232_g', color: '#94a3b8', dashed: true },
+    );
+  } else if (plan.control === 'mfc_rs485') {
+    boxes.push(
+      {
+        id: 'mfc_sp3485',
+        column: 0,
+        title: 'SP3485 (3.3V)',
+        subtitle: 'RS-485 Transceiver',
+        accentColor: '#38bdf8',
+        leftPins: [
+          { id: 'di', label: 'DI (TX)', side: 'left', color: '#38bdf8' },
+          { id: 'ro', label: 'RO (RX)', side: 'left', color: '#10b981' },
+          { id: 'de', label: 'DE + /RE', side: 'left', color: '#a78bfa' },
+          { id: 'vcc', label: 'VCC (3V3)', side: 'left', color: '#f59e0b' },
+          { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'a', label: 'A (D+)', side: 'right', color: '#f59e0b' },
+          { id: 'b', label: 'B (D-)', side: 'right', color: '#38bdf8' },
+          { id: 'rg', label: 'GND', side: 'right', color: '#94a3b8' },
+        ],
+        rowGaps: { 0: 48 },
+      },
+      {
+        id: 'mfc_bus_term',
+        column: 1,
+        title: 'DB9 / RJ45 RS-485',
+        subtitle: '120 Ω Terminated Bus',
+        accentColor: '#f59e0b',
+        leftPins: [
+          { id: 'pa', label: 'Bus A (D+)', side: 'left', color: '#f59e0b' },
+          { id: 'pb', label: 'Bus B (D-)', side: 'left', color: '#38bdf8' },
+          { id: 'pg', label: 'Ref GND', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'oa', label: 'MFC A+', side: 'right', color: '#f59e0b' },
+          { id: 'ob', label: 'MFC B-', side: 'right', color: '#38bdf8' },
+          { id: 'og', label: 'MFC GND', side: 'right', color: '#94a3b8' },
+        ],
+        rowGaps: { 0: 48 },
+      },
+    );
+    picoToBox.push(
+      { id: 'w_m485_tx', picoPhys: 1, picoTag: 'GP0', toBoxId: 'mfc_sp3485', toPinId: 'di', color: '#38bdf8' },
+      { id: 'w_m485_rx', picoPhys: 2, picoTag: 'GP1', toBoxId: 'mfc_sp3485', toPinId: 'ro', color: '#10b981' },
+      { id: 'w_m485_de', picoPhys: 4, picoTag: 'GP2', toBoxId: 'mfc_sp3485', toPinId: 'de', color: '#a78bfa' },
+      { id: 'w_m485_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'mfc_sp3485', toPinId: 'vcc', color: '#f59e0b' },
+      { id: 'w_m485_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'mfc_sp3485', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    );
+    boxToBox.push(
+      { id: 'bb_m485_a', fromBoxId: 'mfc_sp3485', fromPinId: 'a', toBoxId: 'mfc_bus_term', toPinId: 'pa', color: '#f59e0b' },
+      { id: 'bb_m485_b', fromBoxId: 'mfc_sp3485', fromPinId: 'b', toBoxId: 'mfc_bus_term', toPinId: 'pb', color: '#38bdf8' },
+      { id: 'bb_m485_g', fromBoxId: 'mfc_sp3485', fromPinId: 'rg', toBoxId: 'mfc_bus_term', toPinId: 'pg', color: '#94a3b8', dashed: true },
+    );
+    busBridges.push({ id: 'bbr_mfc_120', label: '120 Ω', partType: 'resistor', fromWireId: 'bb_m485_a', toWireId: 'bb_m485_b' });
+    targets.push(
+      { id: 't_m485_a', label: 'MFC RS-485 A+', sublabel: 'Modbus / FLOW-BUS', color: '#f59e0b', badge: 'RS-485', alignBoxId: 'mfc_bus_term', alignPinId: 'oa' },
+      { id: 't_m485_b', label: 'MFC RS-485 B-', sublabel: 'Twisted pair', color: '#38bdf8', badge: 'RS-485', alignBoxId: 'mfc_bus_term', alignPinId: 'ob' },
+      { id: 't_m485_g', label: 'MFC Reference GND', sublabel: 'External 24V stays off Pico!', color: '#94a3b8', alignBoxId: 'mfc_bus_term', alignPinId: 'og' },
+    );
+    boxToTarget.push(
+      { id: 'bt_m485_a', fromBoxId: 'mfc_bus_term', fromPinId: 'oa', toTargetId: 't_m485_a', color: '#f59e0b' },
+      { id: 'bt_m485_b', fromBoxId: 'mfc_bus_term', fromPinId: 'ob', toTargetId: 't_m485_b', color: '#38bdf8' },
+      { id: 'bt_m485_g', fromBoxId: 'mfc_bus_term', fromPinId: 'og', toTargetId: 't_m485_g', color: '#94a3b8', dashed: true },
+    );
+  } else if (plan.control === 'det_tia_zero_bias' || plan.control === 'det_bnc_load_clamp') {
+    const isTia = plan.control === 'det_tia_zero_bias';
+    boxes.push({
+      id: 'det_bnc_box',
+      column: mainCol,
+      title: isTia ? 'Photovoltaic TIA + BNC' : 'BNC Breakout (0–10V)',
+      subtitle: isTia ? '100 kΩ || 100 pF · Zero Ge Bias' : '22 kΩ / 10 kΩ + 3.3V Zener',
+      accentColor: '#38bdf8',
+      leftPins: [
+        { id: 'out', label: isTia ? 'TIA Out (0–3.3V)' : 'BNC Center (0–10V)', side: 'left', color: '#38bdf8' },
+        { id: 'gnd', label: 'BNC Shield / AGND', side: 'left', color: '#94a3b8' },
+      ],
+      rightPins: [
+        { id: 'sig', label: 'Coax Center', side: 'right', color: '#f59e0b' },
+        { id: 'shd', label: 'Coax Shield', side: 'right', color: '#94a3b8' },
+      ],
+      rowGaps: { 0: 54 },
+    });
+    picoToBox.push(
+      {
+        id: 'w_det_sig',
+        picoPhys: 31,
+        picoTag: 'GP26',
+        toBoxId: 'det_bnc_box',
+        toPinId: 'out',
+        color: '#38bdf8',
+        seriesParts: isTia ? [] : [{ label: '22 kΩ', partType: 'resistor' }],
+      },
+      { id: 'w_det_gnd', picoPhys: 33, picoTag: 'AGND', toBoxId: 'det_bnc_box', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    );
+    railBridges.push({
+      id: 'br_det_clamp',
+      label: isTia ? '3.3V Zener' : '10 kΩ',
+      partType: 'resistor',
+      fromWireId: 'w_det_sig',
+      toRailPhys: 33,
+      toRailTag: 'AGND',
+      toWireId: 'w_det_gnd',
+      sideOfSeries: 'pico',
+    });
+    targets.push(
+      { id: 't_det_pd', label: 'Si / Ge Photodiode Element', sublabel: isTia ? 'Photocurrent → Vout = I × 100 kΩ' : 'Biased DET BNC (clamped ≤3.3V)', color: '#f59e0b', badge: 'BNC', alignBoxId: 'det_bnc_box', alignPinId: 'sig' },
+      { id: 't_det_sh', label: 'Optical Housing Shield', sublabel: 'Single-point AGND return', color: '#94a3b8', alignBoxId: 'det_bnc_box', alignPinId: 'shd' },
+    );
+    boxToTarget.push(
+      { id: 'bt_det_pd', fromBoxId: 'det_bnc_box', fromPinId: 'sig', toTargetId: 't_det_pd', color: '#f59e0b', wireTag: 'Coax' },
+      { id: 'bt_det_sh', fromBoxId: 'det_bnc_box', fromPinId: 'shd', toTargetId: 't_det_sh', color: '#94a3b8', dashed: true },
+    );
+  } else if (plan.control === 'det_photon_pulse') {
+    const p = resolveGpioPhys(activePins, ['pulse'], 14);
+    boxes.push({
+      id: 'det_ttl_bnc',
+      column: mainCol,
+      title: 'BNC Discriminator Tap',
+      subtitle: '5V NIM/TTL → 3.0V Pico',
+      accentColor: '#38bdf8',
+      leftPins: [
+        { id: 'ttl', label: 'BNC TTL (5V)', side: 'left', color: '#38bdf8' },
+        { id: 'gnd', label: 'BNC Shield', side: 'left', color: '#94a3b8' },
+      ],
+      rightPins: [
+        { id: 'in', label: 'Fast Pulse In', side: 'right', color: '#f59e0b' },
+        { id: 'ret', label: 'Shield', side: 'right', color: '#94a3b8' },
+      ],
+      rowGaps: { 0: 54 },
+    });
+    picoToBox.push(
+      { id: 'w_dttl_p', picoPhys: p.phys, picoTag: `GP${p.gpio}`, toBoxId: 'det_ttl_bnc', toPinId: 'ttl', color: '#38bdf8', seriesParts: [{ label: '2.2 kΩ', partType: 'resistor' }] },
+      { id: 'w_dttl_g', picoPhys: 38, picoTag: 'GND', toBoxId: 'det_ttl_bnc', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    );
+    railBridges.push({
+      id: 'br_dttl_r',
+      label: '3.3 kΩ',
+      partType: 'resistor',
+      fromWireId: 'w_dttl_p',
+      toRailPhys: 38,
+      toRailTag: 'GND',
+      toWireId: 'w_dttl_g',
+      sideOfSeries: 'pico',
+    });
+    targets.push(
+      { id: 't_dttl_in', label: 'Discriminator / SCA Out', sublabel: 'Photon pulses counted in CPS', color: '#f59e0b', badge: 'CPS', alignBoxId: 'det_ttl_bnc', alignPinId: 'in' },
+      { id: 't_dttl_ret', label: 'NIM / Table Ground', sublabel: 'Coax shield', color: '#94a3b8', alignBoxId: 'det_ttl_bnc', alignPinId: 'ret' },
+    );
+    boxToTarget.push(
+      { id: 'bt_dttl_in', fromBoxId: 'det_ttl_bnc', fromPinId: 'in', toTargetId: 't_dttl_in', color: '#f59e0b' },
+      { id: 'bt_dttl_ret', fromBoxId: 'det_ttl_bnc', fromPinId: 'ret', toTargetId: 't_dttl_ret', color: '#94a3b8', dashed: true },
+    );
+  } else if (plan.control === 'laser_opto_shutter') {
+    hasIsolation = true;
+    const sh = resolveGpioPhys(activePins, ['shutter'], 14);
+    boxes.push({
+      id: 'las_pc817',
+      column: mainCol,
+      title: 'PC817 · Laser Shutter',
+      subtitle: '5 kV Isolated · Series w/ Interlock',
+      accentColor: '#38bdf8',
+      isolated: true,
+      isolationLabel: '5 kV',
+      leftPins: [
+        { id: 'p1', label: '1 · Anode (+)', side: 'left', color: '#38bdf8', dot: true },
+        { id: 'p2', label: '2 · Cathode (-)', side: 'left', color: '#94a3b8' },
+      ],
+      rightPins: [
+        { id: 'p4', label: '4 · Collector', side: 'right', color: '#f43f5e' },
+        { id: 'p3', label: '3 · Emitter', side: 'right', color: '#fb7185' },
+      ],
+    });
+    picoToBox.push(
+      { id: 'w_las_a', picoPhys: sh.phys, picoTag: `GP${sh.gpio}`, toBoxId: 'las_pc817', toPinId: 'p1', color: '#38bdf8', seriesParts: [{ label: '220 Ω', partType: 'resistor' }] },
+      { id: 'w_las_k', picoPhys: 38, picoTag: 'GND', toBoxId: 'las_pc817', toPinId: 'p2', color: '#94a3b8', dashed: true },
+    );
+    targets.push(
+      { id: 't_las_en', label: 'DB9 Enable / Beam Shutter (+)', sublabel: 'Keep hardware key-switch IN SERIES!', color: '#f43f5e', isolated: true, badge: '⚡ LASER', alignBoxId: 'las_pc817', alignPinId: 'p4' },
+      { id: 't_las_ret', label: 'DB9 Enable / Shutter (-)', sublabel: 'Isolated from Pico GND', color: '#fb7185', isolated: true, badge: 'ISOLATED', alignBoxId: 'las_pc817', alignPinId: 'p3' },
+    );
+    boxToTarget.push(
+      { id: 'bt_las_en', fromBoxId: 'las_pc817', fromPinId: 'p4', toTargetId: 't_las_en', color: '#f43f5e' },
+      { id: 'bt_las_ret', fromBoxId: 'las_pc817', fromPinId: 'p3', toTargetId: 't_las_ret', color: '#fb7185' },
     );
   }
 
@@ -1564,6 +1882,154 @@ function buildRetrofitSchematic(
       color: '#f59e0b',
       dashed: true,
       wireTag: 'Sun',
+    });
+  } else if (plan.monitor === 'mfc_analog_0_5v' || plan.monitor === 'laser_pd_mon') {
+    const isLaser = plan.monitor === 'laser_pd_mon';
+    const mon = resolveGpioPhys(activePins, ['monitor_adc', 'flow_out'], 26);
+    boxes.push({
+      id: 'mon_05v_box',
+      column: mainCol,
+      title: isLaser ? 'BNC Photodiode Mon' : 'DB15/DB9 Flow Out',
+      subtitle: '0–5V → 0–3.00V Divider',
+      accentColor: '#10b981',
+      leftPins: [
+        { id: 'sig', label: isLaser ? 'Mon Out (0–5V)' : 'Pin 2 (0–5V)', side: 'left', color: '#10b981' },
+        { id: 'gnd', label: 'Sig Common', side: 'left', color: '#94a3b8' },
+      ],
+      rightPins: [
+        { id: 'o_sig', label: isLaser ? 'Cavity Monitor' : 'Flow Readback', side: 'right', color: '#10b981' },
+        { id: 'o_gnd', label: 'Return', side: 'right', color: '#94a3b8' },
+      ],
+      rowGaps: { 0: 54 },
+    });
+    picoToBox.push(
+      { id: 'w_m5v_sig', picoPhys: mon.phys, picoTag: `GP${mon.gpio}`, toBoxId: 'mon_05v_box', toPinId: 'sig', color: '#10b981', seriesParts: [{ label: '2.2 kΩ', partType: 'resistor' }] },
+      { id: 'w_m5v_gnd', picoPhys: 33, picoTag: 'AGND', toBoxId: 'mon_05v_box', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    );
+    railBridges.push(
+      { id: 'br_m5v_r', label: '3.3 kΩ', partType: 'resistor', fromWireId: 'w_m5v_sig', toRailPhys: 33, toRailTag: 'AGND', toWireId: 'w_m5v_gnd', sideOfSeries: 'pico', slot: 0 },
+      { id: 'br_m5v_c', label: '100 nF', partType: 'capacitor', fromWireId: 'w_m5v_sig', toRailPhys: 33, toRailTag: 'AGND', toWireId: 'w_m5v_gnd', sideOfSeries: 'pico', slot: 1 },
+    );
+    targets.push(
+      { id: 't_m5v_o', label: isLaser ? 'Cavity Power Readout' : 'Actual Mass Flow (%)', sublabel: '0–5V scaled cleanly to 0–3.00V', color: '#10b981', badge: 'ADC', alignBoxId: 'mon_05v_box', alignPinId: 'o_sig' },
+      { id: 't_m5v_g', label: 'Analog Reference Com', sublabel: 'Tied to Pico AGND', color: '#94a3b8', alignBoxId: 'mon_05v_box', alignPinId: 'o_gnd' },
+    );
+    boxToTarget.push(
+      { id: 'bt_m5v_o', fromBoxId: 'mon_05v_box', fromPinId: 'o_sig', toTargetId: 't_m5v_o', color: '#10b981' },
+      { id: 'bt_m5v_g', fromBoxId: 'mon_05v_box', fromPinId: 'o_gnd', toTargetId: 't_m5v_g', color: '#94a3b8', dashed: true },
+    );
+  } else if (plan.monitor === 'mfc_loop_4_20ma') {
+    const mon = resolveGpioPhys(activePins, ['monitor_loop', 'loop'], 26);
+    boxes.push({
+      id: 'mon_420_box',
+      column: mainCol,
+      title: '4–20 mA Receiver',
+      subtitle: '150 Ω 0.1% → 0.60–3.00V',
+      accentColor: '#10b981',
+      leftPins: [
+        { id: 'shunt', label: 'Shunt Top (+)', side: 'left', color: '#10b981' },
+        { id: 'gnd', label: 'Shunt Bot (0V)', side: 'left', color: '#94a3b8' },
+      ],
+      rightPins: [
+        { id: 'l_ret', label: 'Loop I-Out', side: 'right', color: '#f59e0b' },
+        { id: 'l_0v', label: '24V PSU (-)', side: 'right', color: '#94a3b8' },
+      ],
+      rowGaps: { 0: 54 },
+    });
+    picoToBox.push(
+      { id: 'w_m420_s', picoPhys: mon.phys, picoTag: `GP${mon.gpio}`, toBoxId: 'mon_420_box', toPinId: 'shunt', color: '#10b981' },
+      { id: 'w_m420_g', picoPhys: 33, picoTag: 'AGND', toBoxId: 'mon_420_box', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    );
+    railBridges.push(
+      { id: 'br_m420_r', label: '150 Ω', partType: 'resistor', fromWireId: 'w_m420_s', toRailPhys: 33, toRailTag: 'AGND', toWireId: 'w_m420_g', slot: 0 },
+      { id: 'br_m420_c', label: '100 nF', partType: 'capacitor', fromWireId: 'w_m420_s', toRailPhys: 33, toRailTag: 'AGND', toWireId: 'w_m420_g', slot: 1 },
+    );
+    targets.push(
+      { id: 't_m420_l', label: '4–20 mA MFC Loop Out', sublabel: 'NAMUR fault <3.2 mA / >21 mA', color: '#f59e0b', badge: '4–20mA', alignBoxId: 'mon_420_box', alignPinId: 'l_ret' },
+      { id: 't_m420_0', label: '24VDC Loop Return (0V)', sublabel: '+24V feeds transmitter (+)', color: '#94a3b8', alignBoxId: 'mon_420_box', alignPinId: 'l_0v' },
+    );
+    boxToTarget.push(
+      { id: 'bt_m420_l', fromBoxId: 'mon_420_box', fromPinId: 'l_ret', toTargetId: 't_m420_l', color: '#f59e0b' },
+      { id: 'bt_m420_0', fromBoxId: 'mon_420_box', fromPinId: 'l_0v', toTargetId: 't_m420_0', color: '#94a3b8', dashed: true },
+    );
+  } else if (plan.monitor === 'det_rtd_temp' || plan.monitor === 'laser_tec_rtd') {
+    boxes.push({
+      id: 'mon_rtd_box',
+      column: mainCol,
+      title: 'MAX31865 RTD (SPI0)',
+      subtitle: 'PT100 / PT1000 · 0.03°C',
+      accentColor: '#10b981',
+      leftPins: [
+        { id: 'sck', label: 'CLK', side: 'left', color: '#38bdf8' },
+        { id: 'mosi', label: 'SDI', side: 'left', color: '#38bdf8' },
+        { id: 'miso', label: 'SDO', side: 'left', color: '#10b981' },
+        { id: 'cs', label: 'CS', side: 'left', color: '#a78bfa' },
+        { id: 'vcc', label: '3V3 / GND', side: 'left', color: '#f59e0b' },
+      ],
+      rightPins: [
+        { id: 'rp', label: 'F+ / RTD+', side: 'right', color: '#f43f5e' },
+        { id: 'rm', label: 'RTD- / F-', side: 'right', color: '#38bdf8' },
+      ],
+    });
+    picoToBox.push(
+      { id: 'w_mrtd_sck', picoPhys: 24, picoTag: 'GP18', toBoxId: 'mon_rtd_box', toPinId: 'sck', color: '#38bdf8' },
+      { id: 'w_mrtd_mosi', picoPhys: 25, picoTag: 'GP19', toBoxId: 'mon_rtd_box', toPinId: 'mosi', color: '#38bdf8' },
+      { id: 'w_mrtd_miso', picoPhys: 21, picoTag: 'GP16', toBoxId: 'mon_rtd_box', toPinId: 'miso', color: '#10b981' },
+      { id: 'w_mrtd_cs', picoPhys: 22, picoTag: 'GP17', toBoxId: 'mon_rtd_box', toPinId: 'cs', color: '#a78bfa' },
+      { id: 'w_mrtd_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'mon_rtd_box', toPinId: 'vcc', color: '#f59e0b' },
+    );
+    targets.push(
+      { id: 't_mrtd_p', label: 'PT100 / PT1000 Probe (+)', sublabel: '3-wire / 4-wire Kelvin sense', color: '#f43f5e', badge: 'RTD', alignBoxId: 'mon_rtd_box', alignPinId: 'rp' },
+      { id: 't_mrtd_m', label: 'PT100 / PT1000 Probe (-)', sublabel: 'Cryostat / TEC block temp', color: '#38bdf8', alignBoxId: 'mon_rtd_box', alignPinId: 'rm' },
+    );
+    boxToTarget.push(
+      { id: 'bt_mrtd_p', fromBoxId: 'mon_rtd_box', fromPinId: 'rp', toTargetId: 't_mrtd_p', color: '#f43f5e' },
+      { id: 'bt_mrtd_m', fromBoxId: 'mon_rtd_box', fromPinId: 'rm', toTargetId: 't_mrtd_m', color: '#38bdf8' },
+    );
+  } else if (plan.monitor === 'det_interlock_in') {
+    boxes.push({
+      id: 'mon_lid_box',
+      column: mainCol,
+      title: 'Dark-Box Lid Switch',
+      subtitle: 'Dry Contact · PULL_UP',
+      accentColor: '#10b981',
+      leftPins: [
+        { id: 'sw', label: 'Switch Sense', side: 'left', color: '#10b981' },
+        { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+      ],
+      rightPins: [
+        { id: 'lid', label: 'Lid Microswitch', side: 'right', color: '#f59e0b' },
+      ],
+      rowGaps: { 0: 54 },
+    });
+    picoToBox.push(
+      { id: 'w_mlid_s', picoPhys: 21, picoTag: 'GP16', toBoxId: 'mon_lid_box', toPinId: 'sw', color: '#10b981' },
+      { id: 'w_mlid_g', picoPhys: 38, picoTag: 'GND', toBoxId: 'mon_lid_box', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    );
+    railBridges.push({
+      id: 'br_mlid_c',
+      label: '100 nF',
+      partType: 'capacitor',
+      fromWireId: 'w_mlid_s',
+      toRailPhys: 38,
+      toRailTag: 'GND',
+      toWireId: 'w_mlid_g',
+    });
+    targets.push({
+      id: 't_mlid_sw',
+      label: 'Detector Enclosure Lid',
+      sublabel: '0 = Closed/Dark · 1 = Lid Open!',
+      color: '#f59e0b',
+      badge: 'INTERLOCK',
+      alignBoxId: 'mon_lid_box',
+      alignPinId: 'lid',
+    });
+    boxToTarget.push({
+      id: 'bt_mlid_sw',
+      fromBoxId: 'mon_lid_box',
+      fromPinId: 'lid',
+      toTargetId: 't_mlid_sw',
+      color: '#f59e0b',
     });
   }
 
@@ -2613,6 +3079,667 @@ function buildSpecializedBusSchematic(
       railBridges: [
         { id: 'br_1w_pu', label: '4.7 kΩ', partType: 'resistor', fromWireId: 'w_1w_d', toRailPhys: 36, toRailTag: '3V3', toWireId: 'w_1w_v' },
       ],
+    };
+  }
+
+  // 7. 4–20 mA Industrial Current Loop Receiver (150 Ω 0.1% Shunt + 100 nF + 3.3V Zener + M12/Loop)
+  if (
+    activePins.some((p) => p.mode === 'adc_4_20ma') ||
+    inlineComponents.some((i) => /150_01pct|150\s*ω\s*0\.1%/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`))
+  ) {
+    const lp = resolveGpioPhys(activePins, ['loop', 'adc'], 26);
+    const hasM12 = hay.includes('m12');
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: '24VDC 4–20 mA Industrial Current Loop',
+      hasTwoStages: false,
+      hasIsolation: false,
+      safetyBanners,
+      boxes: [{
+        id: 'g_420_rx',
+        column: 0,
+        title: hasM12 ? 'M12 4-Pin · 4–20 mA' : '4–20 mA Loop Shunt',
+        subtitle: '150 Ω 0.1% → 0.60–3.00V',
+        accentColor: '#10b981',
+        leftPins: [
+          { id: 'shunt_top', label: 'Shunt Top (0.6–3V)', side: 'left', color: '#10b981' },
+          { id: 'shunt_bot', label: 'Shunt Bot (AGND)', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'p_24', label: hasM12 ? 'P1 Brn (+24V Ext)' : 'Loop (+24V Ext)', side: 'right', color: '#f43f5e' },
+          { id: 'p_ret', label: hasM12 ? 'P3 Blu (I-Return)' : 'Loop Return (-)', side: 'right', color: '#f59e0b' },
+          { id: 'p_0v', label: '24V PSU (0V)', side: 'right', color: '#94a3b8' },
+        ],
+        rowGaps: { 0: 56 },
+      }],
+      targets: [
+        { id: 't_420_24', label: 'External +24VDC Loop PSU', sublabel: 'NEVER connect +24V to Pico!', color: '#f43f5e', badge: '24VDC', alignBoxId: 'g_420_rx', alignPinId: 'p_24' },
+        { id: 't_420_sig', label: 'Transmitter 4–20 mA Out', sublabel: 'NAMUR fault <3.2 mA / >21 mA', color: '#f59e0b', badge: '4–20mA', alignBoxId: 'g_420_rx', alignPinId: 'p_ret' },
+        { id: 't_420_0v', label: '24VDC Supply Return (0V)', sublabel: 'Star-ground to Pico AGND', color: '#94a3b8', alignBoxId: 'g_420_rx', alignPinId: 'p_0v' },
+      ],
+      picoToBox: [
+        { id: 'w_420_adc', picoPhys: lp.phys, picoTag: `GP${lp.gpio}`, toBoxId: 'g_420_rx', toPinId: 'shunt_top', color: '#10b981' },
+        { id: 'w_420_gnd', picoPhys: 33, picoTag: 'AGND', toBoxId: 'g_420_rx', toPinId: 'shunt_bot', color: '#94a3b8', dashed: true },
+      ],
+      boxToBox: [],
+      boxToTarget: [
+        { id: 'bt_420_24', fromBoxId: 'g_420_rx', fromPinId: 'p_24', toTargetId: 't_420_24', color: '#f43f5e', wireTag: '+24V' },
+        { id: 'bt_420_sig', fromBoxId: 'g_420_rx', fromPinId: 'p_ret', toTargetId: 't_420_sig', color: '#f59e0b' },
+        { id: 'bt_420_0v', fromBoxId: 'g_420_rx', fromPinId: 'p_0v', toTargetId: 't_420_0v', color: '#94a3b8', dashed: true },
+      ],
+      picoToTarget: [],
+      railBridges: [
+        { id: 'br_420_r', label: '150 Ω', partType: 'resistor', fromWireId: 'w_420_adc', toRailPhys: 33, toRailTag: 'AGND', toWireId: 'w_420_gnd', slot: 0 },
+        { id: 'br_420_c', label: '100 nF', partType: 'capacitor', fromWireId: 'w_420_adc', toRailPhys: 33, toRailTag: 'AGND', toWireId: 'w_420_gnd', slot: 1 },
+      ],
+    };
+  }
+
+  // 8. RS-422 Differential Quadrature Receiver (Zygo / Renishaw Interferometer / Optical Encoder -> Pico PIO)
+  if (
+    activePins.some((p) => p.mode === 'quadrature_a' || p.mode === 'quadrature_b') ||
+    inlineComponents.some((i) => /am26ls32/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`))
+  ) {
+    const qa = resolveGpioPhys(activePins, ['quad_a'], 14);
+    const qb = resolveGpioPhys(activePins, ['quad_b'], 15);
+    const hasRx = inlineComponents.some((i) => /am26ls32/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`));
+    if (hasRx) {
+      return {
+        targetTitle: cleanTargetTitle(title),
+        targetSubtitle: 'RS-422 Differential Quadrature Output',
+        hasTwoStages: true,
+        hasIsolation: false,
+        safetyBanners,
+        boxes: [
+          {
+            id: 'g_am26',
+            column: 0,
+            title: 'AM26LS32 (5V)',
+            subtitle: 'Quad RS-422 Receiver',
+            accentColor: '#38bdf8',
+            leftPins: [
+              { id: 'oa', label: 'Pin 3 · Out A (5V)', side: 'left', color: '#38bdf8' },
+              { id: 'ob', label: 'Pin 5 · Out B (5V)', side: 'left', color: '#10b981' },
+              { id: 'vcc', label: 'Pin 16/4 · +5V', side: 'left', color: '#f43f5e' },
+              { id: 'gnd', label: 'Pin 8/12 · GND', side: 'left', color: '#94a3b8' },
+            ],
+            rightPins: [
+              { id: 'ap', label: 'Pin 1 · A+', side: 'right', color: '#38bdf8' },
+              { id: 'am', label: 'Pin 2 · A-', side: 'right', color: '#0ea5e9' },
+              { id: 'bp', label: 'Pin 6 · B+', side: 'right', color: '#10b981' },
+              { id: 'bm', label: 'Pin 7 · B-', side: 'right', color: '#34d399' },
+            ],
+            rowGaps: { 0: 48, 1: 48, 2: 48 },
+          },
+          {
+            id: 'g_qconn',
+            column: 1,
+            title: 'Interferometer / DB15',
+            subtitle: '120 Ω Diff Termination',
+            accentColor: '#f59e0b',
+            leftPins: [
+              { id: 'ia_p', label: 'Diff A+', side: 'left', color: '#38bdf8' },
+              { id: 'ia_m', label: 'Diff A-', side: 'left', color: '#0ea5e9' },
+              { id: 'ib_p', label: 'Diff B+', side: 'left', color: '#10b981' },
+              { id: 'ib_m', label: 'Diff B-', side: 'left', color: '#34d399' },
+            ],
+            rightPins: [
+              { id: 'ta', label: 'RS-422 Ch A±', side: 'right', color: '#38bdf8' },
+              { id: 'tb', label: 'RS-422 Ch B±', side: 'right', color: '#10b981' },
+            ],
+            rowGaps: { 0: 48, 2: 48 },
+          },
+        ],
+        targets: [
+          { id: 't_qa_pair', label: 'Quadrature Ch A (A+/A-)', sublabel: 'Differential RS-422 pair', color: '#38bdf8', badge: 'PIO A', alignBoxId: 'g_qconn', alignPinId: 'ta' },
+          { id: 't_qb_pair', label: 'Quadrature Ch B (B+/B-)', sublabel: '90° shifted RS-422 pair', color: '#10b981', badge: 'PIO B', alignBoxId: 'g_qconn', alignPinId: 'tb' },
+        ],
+        picoToBox: [
+          { id: 'w_q_a', picoPhys: qa.phys, picoTag: `GP${qa.gpio}`, toBoxId: 'g_am26', toPinId: 'oa', color: '#38bdf8', seriesParts: [{ label: '2.2 kΩ', partType: 'resistor' }] },
+          { id: 'w_q_b', picoPhys: qb.phys, picoTag: `GP${qb.gpio}`, toBoxId: 'g_am26', toPinId: 'ob', color: '#10b981', seriesParts: [{ label: '2.2 kΩ', partType: 'resistor' }] },
+          { id: 'w_q_5v', picoPhys: 40, picoTag: '5V', toBoxId: 'g_am26', toPinId: 'vcc', color: '#f43f5e' },
+          { id: 'w_q_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'g_am26', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+        ],
+        boxToBox: [
+          { id: 'bb_q_ap', fromBoxId: 'g_am26', fromPinId: 'ap', toBoxId: 'g_qconn', toPinId: 'ia_p', color: '#38bdf8' },
+          { id: 'bb_q_am', fromBoxId: 'g_am26', fromPinId: 'am', toBoxId: 'g_qconn', toPinId: 'ia_m', color: '#0ea5e9' },
+          { id: 'bb_q_bp', fromBoxId: 'g_am26', fromPinId: 'bp', toBoxId: 'g_qconn', toPinId: 'ib_p', color: '#10b981' },
+          { id: 'bb_q_bm', fromBoxId: 'g_am26', fromPinId: 'bm', toBoxId: 'g_qconn', toPinId: 'ib_m', color: '#34d399' },
+        ],
+        boxToTarget: [
+          { id: 'bt_q_a', fromBoxId: 'g_qconn', fromPinId: 'ta', toTargetId: 't_qa_pair', color: '#38bdf8' },
+          { id: 'bt_q_b', fromBoxId: 'g_qconn', fromPinId: 'tb', toTargetId: 't_qb_pair', color: '#10b981' },
+        ],
+        picoToTarget: [],
+        railBridges: [
+          { id: 'br_q_da', label: '3.3 kΩ', partType: 'resistor', fromWireId: 'w_q_a', toRailPhys: 38, toRailTag: 'GND', toWireId: 'w_q_gnd', sideOfSeries: 'pico' },
+          { id: 'br_q_db', label: '3.3 kΩ', partType: 'resistor', fromWireId: 'w_q_b', toRailPhys: 38, toRailTag: 'GND', toWireId: 'w_q_gnd', sideOfSeries: 'pico' },
+        ],
+        busBridges: [
+          { id: 'bbr_q_120a', label: '120 Ω', partType: 'resistor', fromWireId: 'bb_q_ap', toWireId: 'bb_q_am' },
+          { id: 'bbr_q_120b', label: '120 Ω', partType: 'resistor', fromWireId: 'bb_q_bp', toWireId: 'bb_q_bm' },
+        ],
+      };
+    }
+  }
+
+  // 9. SHV High-Voltage Safety Barrier (Hamamatsu PMT / ORTEC-Canberra HPGe Detectors!)
+  if (/pmt|photomultiplier|hpge|ortec|canberra|shv/i.test(hay)) {
+    const p = resolveGpioPhys(activePins, ['pulse', 'sca'], 14);
+    const isHpge = /hpge|ortec|canberra/i.test(hay);
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: isHpge ? 'HPGe Cryostat + NIM Spectroscopy Chain' : 'PMT Housing + Photon Discriminator',
+      hasTwoStages: false,
+      hasIsolation: true,
+      safetyBanners,
+      boxes: [{
+        id: 'g_shv_barrier',
+        column: 0,
+        title: 'BNC TTL Tap · SHV Barrier',
+        subtitle: isHpge ? '⚡ ±5kV SHV Isolated · NIM SCA' : '⚡ -2kV SHV Isolated · BNC TTL',
+        accentColor: '#f43f5e',
+        isolated: true,
+        isolationLabel: 'HV SAFE',
+        leftPins: [
+          { id: 'ttl', label: '5V TTL Out', side: 'left', color: '#38bdf8' },
+          { id: 'gnd', label: 'NIM/BNC GND', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'hv', label: isHpge ? '⚡ SHV ±5kV Bias' : '⚡ SHV -2kV HV', side: 'right', color: '#f43f5e' },
+          { id: 'sig', label: isHpge ? 'NIM SCA BNC Out' : 'Discriminator BNC', side: 'right', color: '#10b981' },
+        ],
+        rowGaps: { 0: 54 },
+      }],
+      targets: [
+        { id: 't_shv_hv', label: isHpge ? 'SHV Bias PSU w/ LN₂ Interlock' : 'External SHV High-Voltage PSU', sublabel: 'LETHAL HV — NEVER touch Pico!', color: '#f43f5e', isolated: true, badge: '⚡ HV ONLY', alignBoxId: 'g_shv_barrier', alignPinId: 'hv' },
+        { id: 't_shv_ttl', label: isHpge ? 'NIM SCA TTL Counter Out' : 'Photon Discriminator Out', sublabel: '5V→3.0V scaled CPS pulse rate', color: '#10b981', badge: 'CPS', alignBoxId: 'g_shv_barrier', alignPinId: 'sig' },
+      ],
+      picoToBox: [
+        { id: 'w_shv_p', picoPhys: p.phys, picoTag: `GP${p.gpio}`, toBoxId: 'g_shv_barrier', toPinId: 'ttl', color: '#38bdf8', seriesParts: [{ label: '2.2 kΩ', partType: 'resistor' }] },
+        { id: 'w_shv_g', picoPhys: 38, picoTag: 'GND', toBoxId: 'g_shv_barrier', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+      ],
+      boxToBox: [],
+      boxToTarget: [
+        { id: 'bt_shv_hv', fromBoxId: 'g_shv_barrier', fromPinId: 'hv', toTargetId: 't_shv_hv', color: '#f43f5e', dashed: true, wireTag: 'HV ONLY' },
+        { id: 'bt_shv_ttl', fromBoxId: 'g_shv_barrier', fromPinId: 'sig', toTargetId: 't_shv_ttl', color: '#10b981' },
+      ],
+      picoToTarget: [],
+      railBridges: [
+        { id: 'br_shv_div', label: '3.3 kΩ', partType: 'resistor', fromWireId: 'w_shv_p', toRailPhys: 38, toRailTag: 'GND', toWireId: 'w_shv_g', sideOfSeries: 'pico' },
+      ],
+    };
+  }
+
+  // 10. RS-232 DB9 Instrument Bridge (MAX3232 3.3V — PyMeasure, QCoDeS, pyLabLib, EPICS, Fisher/Orion, Alicat)
+  if (inlineComponents.some((i) => /max3232/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`))) {
+    const tx = resolveGpioPhys(activePins, ['tx'], 0);
+    const rx = resolveGpioPhys(activePins, ['rx'], 1);
+    const isBronkhorst = hay.includes('bronkhorst');
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: 'RS-232 / SCPI Lab & Plant Instrument',
+      hasTwoStages: true,
+      hasIsolation: false,
+      safetyBanners,
+      boxes: [
+        {
+          id: 'g_m3232',
+          column: 0,
+          title: 'MAX3232 (3.3V)',
+          subtitle: '±12V RS-232 ↔ 3.3V TTL',
+          accentColor: '#38bdf8',
+          leftPins: [
+            { id: 'tx', label: 'T1IN (TX)', side: 'left', color: '#38bdf8' },
+            { id: 'rx', label: 'R1OUT (RX)', side: 'left', color: '#10b981' },
+            { id: 'vcc', label: 'VCC (3V3)', side: 'left', color: '#f59e0b' },
+            { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 't1o', label: 'T1OUT (±9V)', side: 'right', color: '#38bdf8' },
+            { id: 'r1i', label: 'R1IN (±12V)', side: 'right', color: '#10b981' },
+            { id: 'og', label: 'GND', side: 'right', color: '#94a3b8' },
+          ],
+        },
+        {
+          id: 'g_db9',
+          column: 1,
+          title: 'DB9 9-Pin Breakout',
+          subtitle: isBronkhorst ? 'Bronkhorst Pinout' : 'Standard EIA-232 DB9',
+          accentColor: '#f59e0b',
+          leftPins: [
+            { id: 'prx', label: isBronkhorst ? 'Pin 6 · RxD' : 'Pin 3 · Tx/Rx', side: 'left', color: '#38bdf8' },
+            { id: 'ptx', label: isBronkhorst ? 'Pin 1 · TxD' : 'Pin 2 · Rx/Tx', side: 'left', color: '#10b981' },
+            { id: 'pg', label: isBronkhorst ? 'Pin 8 · GND' : 'Pin 5 · GND', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'orx', label: 'Instr RxD', side: 'right', color: '#38bdf8' },
+            { id: 'otx', label: 'Instr TxD', side: 'right', color: '#10b981' },
+            { id: 'og', label: 'Instr GND', side: 'right', color: '#94a3b8' },
+          ],
+        },
+      ],
+      targets: [
+        { id: 't_232_rx', label: 'Instrument RS-232 RxD', sublabel: 'SCPI / ASCII query TX', color: '#38bdf8', badge: 'RS-232', alignBoxId: 'g_db9', alignPinId: 'orx' },
+        { id: 't_232_tx', label: 'Instrument RS-232 TxD', sublabel: 'Live measurement RX', color: '#10b981', badge: 'RS-232', alignBoxId: 'g_db9', alignPinId: 'otx' },
+        { id: 't_232_g', label: 'Signal Ground (DB9)', sublabel: 'Swap Pins 2/3 if null-modem', color: '#94a3b8', alignBoxId: 'g_db9', alignPinId: 'og' },
+      ],
+      picoToBox: [
+        { id: 'w_232_tx', picoPhys: tx.phys, picoTag: `GP${tx.gpio}`, toBoxId: 'g_m3232', toPinId: 'tx', color: '#38bdf8' },
+        { id: 'w_232_rx', picoPhys: rx.phys, picoTag: `GP${rx.gpio}`, toBoxId: 'g_m3232', toPinId: 'rx', color: '#10b981' },
+        { id: 'w_232_v', picoPhys: 36, picoTag: '3V3', toBoxId: 'g_m3232', toPinId: 'vcc', color: '#f59e0b' },
+        { id: 'w_232_g', picoPhys: 38, picoTag: 'GND', toBoxId: 'g_m3232', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+      ],
+      boxToBox: [
+        { id: 'bb_232_tx', fromBoxId: 'g_m3232', fromPinId: 't1o', toBoxId: 'g_db9', toPinId: 'prx', color: '#38bdf8' },
+        { id: 'bb_232_rx', fromBoxId: 'g_m3232', fromPinId: 'r1i', toBoxId: 'g_db9', toPinId: 'ptx', color: '#10b981' },
+        { id: 'bb_232_g', fromBoxId: 'g_m3232', fromPinId: 'og', toBoxId: 'g_db9', toPinId: 'pg', color: '#94a3b8', dashed: true },
+      ],
+      boxToTarget: [
+        { id: 'bt_232_rx', fromBoxId: 'g_db9', fromPinId: 'orx', toTargetId: 't_232_rx', color: '#38bdf8' },
+        { id: 'bt_232_tx', fromBoxId: 'g_db9', fromPinId: 'otx', toTargetId: 't_232_tx', color: '#10b981' },
+        { id: 'bt_232_g', fromBoxId: 'g_db9', fromPinId: 'og', toTargetId: 't_232_g', color: '#94a3b8', dashed: true },
+      ],
+      picoToTarget: [],
+      railBridges: [],
+    };
+  }
+
+  // 11. 24VDC Industrial Solenoid Valve (IRLZ44N + 1N4007 Flyback + DIN 43650 Form A)
+  if (
+    inlineComponents.some((i) => /din43650/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`)) ||
+    (inlineComponents.some((i) => /irlz44n/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`)) &&
+      /solenoid|valve|din\s*43650/i.test(hay))
+  ) {
+    const gv = resolveGpioPhys(activePins, ['valve', 'signal'], 14);
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: '24VDC Process Solenoid Coil',
+      hasTwoStages: true,
+      hasIsolation: false,
+      safetyBanners,
+      boxes: [
+        {
+          id: 'g_sol_fet',
+          column: 0,
+          title: 'IRLZ44N MOSFET',
+          subtitle: '3.3V Logic NMOS · 55V 47A',
+          accentColor: '#38bdf8',
+          leftPins: [
+            { id: 'g', label: 'Gate (3.3V)', side: 'left', color: '#38bdf8' },
+            { id: 's', label: 'Source (GND)', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'd', label: 'Drain (Sw -)', side: 'right', color: '#f59e0b' },
+            { id: 'sg', label: '24V Return', side: 'right', color: '#94a3b8' },
+          ],
+          rowGaps: { 0: 54 },
+        },
+        {
+          id: 'g_din43650',
+          column: 1,
+          title: 'DIN 43650 Form A',
+          subtitle: '1N4007 Flyback Across P1/P2!',
+          accentColor: '#f59e0b',
+          leftPins: [
+            { id: 'p2', label: 'Pin 2 · Coil (-)', side: 'left', color: '#f59e0b' },
+            { id: 'p1', label: 'Pin 1 · +24V Ext', side: 'left', color: '#f43f5e' },
+          ],
+          rightPins: [
+            { id: 'c2', label: 'Coil Low (-)', side: 'right', color: '#f59e0b' },
+            { id: 'c1', label: 'Coil High (+24V)', side: 'right', color: '#f43f5e' },
+            { id: 'pe', label: 'PE (⏚ Earth)', side: 'right', color: '#94a3b8' },
+          ],
+          rowGaps: { 0: 48 },
+        },
+      ],
+      targets: [
+        { id: 't_sol_c2', label: 'Solenoid Coil Pin 2 (-)', sublabel: '1N4007 Anode → Pin 2, Cathode → +24V', color: '#f59e0b', badge: 'FLYBACK', alignBoxId: 'g_din43650', alignPinId: 'c2' },
+        { id: 't_sol_c1', label: 'External +24VDC Supply', sublabel: 'NEVER feed +24V to Pico!', color: '#f43f5e', badge: '24VDC', alignBoxId: 'g_din43650', alignPinId: 'c1' },
+        { id: 't_sol_pe', label: 'Valve Body Earth (⏚)', sublabel: 'Protective chassis ground', color: '#94a3b8', alignBoxId: 'g_din43650', alignPinId: 'pe' },
+      ],
+      picoToBox: [
+        { id: 'w_sol_g', picoPhys: gv.phys, picoTag: `GP${gv.gpio}`, toBoxId: 'g_sol_fet', toPinId: 'g', color: '#38bdf8', seriesParts: [{ label: '100 Ω', partType: 'resistor' }] },
+        { id: 'w_sol_s', picoPhys: 38, picoTag: 'GND', toBoxId: 'g_sol_fet', toPinId: 's', color: '#94a3b8', dashed: true },
+      ],
+      boxToBox: [
+        { id: 'bb_sol_d', fromBoxId: 'g_sol_fet', fromPinId: 'd', toBoxId: 'g_din43650', toPinId: 'p2', color: '#f59e0b' },
+      ],
+      boxToTarget: [
+        { id: 'bt_sol_c2', fromBoxId: 'g_din43650', fromPinId: 'c2', toTargetId: 't_sol_c2', color: '#f59e0b' },
+        { id: 'bt_sol_c1', fromBoxId: 'g_din43650', fromPinId: 'c1', toTargetId: 't_sol_c1', color: '#f43f5e', wireTag: '+24V' },
+        { id: 'bt_sol_pe', fromBoxId: 'g_din43650', fromPinId: 'pe', toTargetId: 't_sol_pe', color: '#94a3b8', dashed: true },
+      ],
+      picoToTarget: [],
+      railBridges: [
+        { id: 'br_sol_pd', label: '10 kΩ', partType: 'resistor', fromWireId: 'w_sol_g', toRailPhys: 38, toRailTag: 'GND', toWireId: 'w_sol_s', sideOfSeries: 'box' },
+      ],
+      busBridges: [
+        { id: 'bbr_sol_fly', label: '1N4007', partType: 'resistor', fromWireId: 'bt_sol_c2', toWireId: 'bt_sol_c1' },
+      ],
+    };
+  }
+
+  // 12. M12 4-Pin A-Coded 24VDC Sensor + PC817 5 kV Isolator (1,619 IODDfinder + Allen-Bradley / Rockwell!)
+  if (
+    inlineComponents.some((i) => /pc817/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`)) &&
+    (/m12|24vdc|io-?link|plc|allen-?bradley|rockwell/i.test(hay) ||
+      inlineComponents.some((i) => /m12/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`)))
+  ) {
+    const sig = resolveGpioPhys(activePins, ['sio', 'signal'], 16);
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: '24VDC Industrial Field Sensor / PLC',
+      hasTwoStages: true,
+      hasIsolation: true,
+      safetyBanners,
+      boxes: [
+        {
+          id: 'g_m12_opto',
+          column: 0,
+          title: 'PC817 (5 kV Isolator)',
+          subtitle: '24VDC Field → 3.3V Pico',
+          accentColor: '#10b981',
+          isolated: true,
+          isolationLabel: '5 kV',
+          leftPins: [
+            { id: 'p4', label: '4 · Collector', side: 'left', color: '#10b981' },
+            { id: 'p3', label: '3 · Emitter', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'p1', label: '1 · Anode (+)', side: 'right', color: '#f43f5e', dot: true },
+            { id: 'p2', label: '2 · Cathode (-)', side: 'right', color: '#fb7185' },
+          ],
+          rowGaps: { 0: 54 },
+        },
+        {
+          id: 'g_m12_plug',
+          column: 1,
+          title: 'M12 4-Pin A-Coded',
+          subtitle: 'IEC: 1=Brn 3=Blu 4=Blk',
+          accentColor: '#f59e0b',
+          leftPins: [
+            { id: 'p4_blk', label: 'Pin 4 Blk (Q/C)', side: 'left', color: '#f43f5e' },
+            { id: 'p3_blu', label: 'Pin 3 Blu (0V)', side: 'left', color: '#fb7185' },
+          ],
+          rightPins: [
+            { id: 'o_brn', label: 'P1 Brown (+24V)', side: 'right', color: '#f43f5e' },
+            { id: 'o_blk', label: 'P4 Black (SIO)', side: 'right', color: '#f59e0b' },
+            { id: 'o_blu', label: 'P3 Blue (0V)', side: 'right', color: '#94a3b8' },
+          ],
+        },
+      ],
+      targets: [
+        { id: 't_m12_24', label: 'External +24VDC Supply', sublabel: 'M12 Pin 1 (Brown L+)', color: '#f43f5e', isolated: true, badge: '24VDC', alignBoxId: 'g_m12_plug', alignPinId: 'o_brn' },
+        { id: 't_m12_q', label: 'Sensor PNP Output (Q/C)', sublabel: 'M12 Pin 4 (Black) via 2.2 kΩ 0.5W', color: '#f59e0b', isolated: true, badge: 'ISOLATED', alignBoxId: 'g_m12_plug', alignPinId: 'o_blk' },
+        { id: 't_m12_0', label: '24VDC Field Common (0V)', sublabel: 'M12 Pin 3 (Blue — separate from Pico GND!)', color: '#94a3b8', isolated: true, alignBoxId: 'g_m12_plug', alignPinId: 'o_blu' },
+      ],
+      picoToBox: [
+        { id: 'w_m12_s', picoPhys: sig.phys, picoTag: `GP${sig.gpio}`, toBoxId: 'g_m12_opto', toPinId: 'p4', color: '#10b981' },
+        { id: 'w_m12_g', picoPhys: 38, picoTag: 'GND', toBoxId: 'g_m12_opto', toPinId: 'p3', color: '#94a3b8', dashed: true },
+      ],
+      boxToBox: [
+        { id: 'bb_m12_a', fromBoxId: 'g_m12_opto', fromPinId: 'p1', toBoxId: 'g_m12_plug', toPinId: 'p4_blk', color: '#f43f5e', seriesParts: [{ label: '2.2 kΩ', partType: 'resistor' }] },
+        { id: 'bb_m12_k', fromBoxId: 'g_m12_opto', fromPinId: 'p2', toBoxId: 'g_m12_plug', toPinId: 'p3_blu', color: '#fb7185' },
+      ],
+      boxToTarget: [
+        { id: 'bt_m12_24', fromBoxId: 'g_m12_plug', fromPinId: 'o_brn', toTargetId: 't_m12_24', color: '#f43f5e', wireTag: '+24V' },
+        { id: 'bt_m12_q', fromBoxId: 'g_m12_plug', fromPinId: 'o_blk', toTargetId: 't_m12_q', color: '#f59e0b' },
+        { id: 'bt_m12_0', fromBoxId: 'g_m12_plug', fromPinId: 'o_blu', toTargetId: 't_m12_0', color: '#94a3b8', dashed: true },
+      ],
+      picoToTarget: [],
+      railBridges: [
+        { id: 'br_m12_c', label: '100 nF', partType: 'capacitor', fromWireId: 'w_m12_s', toRailPhys: 38, toRailTag: 'GND', toWireId: 'w_m12_g' },
+      ],
+    };
+  }
+
+  // 13. MKS DB15 Analog Vacuum Manometer / MFC (0–10V / 0–5V ±15VDC)
+  if (inlineComponents.some((i) => /db15/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`))) {
+    const a = resolveGpioPhys(activePins, ['pressure', 'flow_out', 'adc'], 26);
+    const is10v = /10v|baratron|22\s*k/i.test(hay);
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: 'MKS DB15 ±15VDC Process Instrument',
+      hasTwoStages: false,
+      hasIsolation: false,
+      safetyBanners,
+      boxes: [{
+        id: 'g_db15',
+        column: 0,
+        title: 'DB15 15-Pin (MKS)',
+        subtitle: is10v ? '0–10V → 3.12V Divider' : '0–5V → 3.00V Divider',
+        accentColor: '#f59e0b',
+        leftPins: [
+          { id: 'p2', label: is10v ? 'Pin 2 · 0–10V' : 'Pin 2 · 0–5V', side: 'left', color: '#10b981' },
+          { id: 'p12', label: 'Pin 12 · Sig Com', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'o_sig', label: 'Analog Out', side: 'right', color: '#10b981' },
+          { id: 'o_p15', label: 'Pin 7/6 · ±15V', side: 'right', color: '#f43f5e' },
+          { id: 'o_com', label: 'Pin 5/12 · Com', side: 'right', color: '#94a3b8' },
+        ],
+        rowGaps: { 0: 56 },
+      }],
+      targets: [
+        { id: 't_db15_s', label: is10v ? 'Baratron Pressure Out' : 'MFC Flow Signal Out', sublabel: is10v ? '0–10VDC linear Torr' : '0–5VDC linear flow', color: '#10b981', badge: 'DB15', alignBoxId: 'g_db15', alignPinId: 'o_sig' },
+        { id: 't_db15_p', label: 'External ±15VDC Dual PSU', sublabel: 'Pin 7=+15V, Pin 6=-15V (NEVER Pico!)', color: '#f43f5e', badge: '±15VDC', alignBoxId: 'g_db15', alignPinId: 'o_p15' },
+        { id: 't_db15_c', label: 'Power & Signal Common', sublabel: 'Star-ground to Pico AGND', color: '#94a3b8', alignBoxId: 'g_db15', alignPinId: 'o_com' },
+      ],
+      picoToBox: [
+        { id: 'w_db15_a', picoPhys: a.phys, picoTag: `GP${a.gpio}`, toBoxId: 'g_db15', toPinId: 'p2', color: '#10b981', seriesParts: [{ label: is10v ? '22 kΩ' : '2.2 kΩ', partType: 'resistor' }] },
+        { id: 'w_db15_g', picoPhys: 33, picoTag: 'AGND', toBoxId: 'g_db15', toPinId: 'p12', color: '#94a3b8', dashed: true },
+      ],
+      boxToBox: [],
+      boxToTarget: [
+        { id: 'bt_db15_s', fromBoxId: 'g_db15', fromPinId: 'o_sig', toTargetId: 't_db15_s', color: '#10b981' },
+        { id: 'bt_db15_p', fromBoxId: 'g_db15', fromPinId: 'o_p15', toTargetId: 't_db15_p', color: '#f43f5e', wireTag: '±15V' },
+        { id: 'bt_db15_c', fromBoxId: 'g_db15', fromPinId: 'o_com', toTargetId: 't_db15_c', color: '#94a3b8', dashed: true },
+      ],
+      picoToTarget: [],
+      railBridges: [
+        { id: 'br_db15_r', label: is10v ? '10 kΩ' : '3.3 kΩ', partType: 'resistor', fromWireId: 'w_db15_a', toRailPhys: 33, toRailTag: 'AGND', toWireId: 'w_db15_g', sideOfSeries: 'pico', slot: 0 },
+        { id: 'br_db15_c', label: '100 nF', partType: 'capacitor', fromWireId: 'w_db15_a', toRailPhys: 33, toRailTag: 'AGND', toWireId: 'w_db15_g', sideOfSeries: 'pico', slot: 1 },
+      ],
+    };
+  }
+
+  // 14. 0–10V Analog Setpoint Output (MCP4725 I2C DAC + LM358 3× Op-Amp — Piezo Stages, VFDs, Valves)
+  if (
+    activePins.some((p) => p.mode === 'i2c_sda') &&
+    inlineComponents.some((i) => /lm358/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`))
+  ) {
+    const sda = resolveGpioPhys(activePins, ['sda'], 4);
+    const scl = resolveGpioPhys(activePins, ['scl'], 5);
+    const hasBnc = inlineComponents.some((i) => /bnc/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`));
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: hasBnc ? '0–10V BNC External Modulation' : '0–10V Industrial Analog Setpoint',
+      hasTwoStages: true,
+      hasIsolation: false,
+      safetyBanners,
+      boxes: [
+        {
+          id: 'g_dac_4725',
+          column: 0,
+          title: 'MCP4725 (0x60)',
+          subtitle: '12-Bit I2C DAC · 0–3.3V',
+          accentColor: '#38bdf8',
+          leftPins: [
+            { id: 'sda', label: 'SDA', side: 'left', color: '#38bdf8' },
+            { id: 'scl', label: 'SCL', side: 'left', color: '#10b981' },
+            { id: 'vcc', label: '3V3', side: 'left', color: '#f59e0b' },
+            { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'vout', label: 'VOUT (0–3.3V)', side: 'right', color: '#38bdf8' },
+            { id: 'og', label: 'GND', side: 'right', color: '#94a3b8' },
+          ],
+        },
+        {
+          id: 'g_dac_lm358',
+          column: 1,
+          title: 'LM358 (3.03× Gain)',
+          subtitle: 'Ext +12–24V · 22k/10k',
+          accentColor: '#f59e0b',
+          leftPins: [
+            { id: 'inp', label: 'Pin 3 (+IN)', side: 'left', color: '#38bdf8' },
+            { id: 'gnd', label: 'Pin 4 (GND)', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'out', label: hasBnc ? 'BNC · 0–10V' : 'Pin 1 · 0–10V', side: 'right', color: '#f59e0b' },
+            { id: 'ret', label: 'Analog Return', side: 'right', color: '#94a3b8' },
+          ],
+        },
+      ],
+      targets: [
+        { id: 't_dac_out', label: hasBnc ? 'Piezo / Mod BNC Input' : 'VFD / Valve 0–10V Input', sublabel: '12-bit smooth DC control voltage', color: '#f59e0b', badge: '0–10V', alignBoxId: 'g_dac_lm358', alignPinId: 'out' },
+        { id: 't_dac_ret', label: 'Analog Common / Shield', sublabel: 'Shared with +12–24V op-amp PSU', color: '#94a3b8', alignBoxId: 'g_dac_lm358', alignPinId: 'ret' },
+      ],
+      picoToBox: [
+        { id: 'w_d010_sda', picoPhys: sda.phys, picoTag: `GP${sda.gpio}`, toBoxId: 'g_dac_4725', toPinId: 'sda', color: '#38bdf8' },
+        { id: 'w_d010_scl', picoPhys: scl.phys, picoTag: `GP${scl.gpio}`, toBoxId: 'g_dac_4725', toPinId: 'scl', color: '#10b981' },
+        { id: 'w_d010_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'g_dac_4725', toPinId: 'vcc', color: '#f59e0b' },
+        { id: 'w_d010_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'g_dac_4725', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+      ],
+      boxToBox: [
+        { id: 'bb_d010_v', fromBoxId: 'g_dac_4725', fromPinId: 'vout', toBoxId: 'g_dac_lm358', toPinId: 'inp', color: '#38bdf8' },
+        { id: 'bb_d010_g', fromBoxId: 'g_dac_4725', fromPinId: 'og', toBoxId: 'g_dac_lm358', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+      ],
+      boxToTarget: [
+        { id: 'bt_d010_o', fromBoxId: 'g_dac_lm358', fromPinId: 'out', toTargetId: 't_dac_out', color: '#f59e0b', wireTag: '0–10V' },
+        { id: 'bt_d010_g', fromBoxId: 'g_dac_lm358', fromPinId: 'ret', toTargetId: 't_dac_ret', color: '#94a3b8', dashed: true },
+      ],
+      picoToTarget: [],
+      railBridges: [],
+    };
+  }
+
+  // 15. BNC High-Z Glass pH Buffer / Photodiode TIA (BNC Breakout + Op-Amp -> Pico GP26)
+  if (
+    inlineComponents.some((i) => /bnc/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`)) &&
+    inlineComponents.some((i) => /lm358|tia|high-?z/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`))
+  ) {
+    const a = resolveGpioPhys(activePins, ['ph_v', 'vout', 'adc'], 26);
+    const isPh = /\bph\b|orp|electrode/i.test(hay);
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: isPh ? 'Coaxial Glass pH / ORP Electrode' : 'Coaxial Optical Photodiode',
+      hasTwoStages: true,
+      hasIsolation: false,
+      safetyBanners,
+      boxes: [
+        {
+          id: 'g_bnc_amp',
+          column: 0,
+          title: isPh ? 'High-Z pH Buffer' : 'Photodiode TIA',
+          subtitle: isPh ? '>10¹² Ω Input · 0–3.0V' : '100 kΩ || 100 pF Feedback',
+          accentColor: '#10b981',
+          leftPins: [
+            { id: 'vout', label: 'Buffered Out', side: 'left', color: '#10b981' },
+            { id: 'vcc', label: '3V3', side: 'left', color: '#f59e0b' },
+            { id: 'gnd', label: 'AGND', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'in_c', label: isPh ? 'Glass Bulb (+)' : 'Op-Amp (-IN)', side: 'right', color: '#38bdf8' },
+            { id: 'in_s', label: isPh ? 'Ref / Shield' : 'Virtual GND', side: 'right', color: '#94a3b8' },
+          ],
+          rowGaps: { 0: 54 },
+        },
+        {
+          id: 'g_bnc_jack',
+          column: 1,
+          title: 'BNC Coax Breakout',
+          subtitle: 'Shielded Coaxial Tap',
+          accentColor: '#38bdf8',
+          leftPins: [
+            { id: 'lc', label: 'Center Pin', side: 'left', color: '#38bdf8' },
+            { id: 'ls', label: 'Outer Shield', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'rc', label: 'Coax Core', side: 'right', color: '#38bdf8' },
+            { id: 'rs', label: 'Coax Braid', side: 'right', color: '#94a3b8' },
+          ],
+        },
+      ],
+      targets: [
+        { id: 't_bnc_c', label: isPh ? 'pH / ORP Glass Bulb' : 'Si / Ge Photodiode', sublabel: isPh ? '±414 mV Nernst · 2-pt buffer cal' : 'Linear photocurrent readout', color: '#38bdf8', badge: 'BNC', alignBoxId: 'g_bnc_jack', alignPinId: 'rc' },
+        { id: 't_bnc_s', label: 'Reference / Coax Shield', sublabel: 'Keep free of tank earth loops', color: '#94a3b8', alignBoxId: 'g_bnc_jack', alignPinId: 'rs' },
+      ],
+      picoToBox: [
+        { id: 'w_bnc_o', picoPhys: a.phys, picoTag: `GP${a.gpio}`, toBoxId: 'g_bnc_amp', toPinId: 'vout', color: '#10b981' },
+        { id: 'w_bnc_v', picoPhys: 36, picoTag: '3V3', toBoxId: 'g_bnc_amp', toPinId: 'vcc', color: '#f59e0b' },
+        { id: 'w_bnc_g', picoPhys: 33, picoTag: 'AGND', toBoxId: 'g_bnc_amp', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+      ],
+      boxToBox: [
+        { id: 'bb_bnc_c', fromBoxId: 'g_bnc_amp', fromPinId: 'in_c', toBoxId: 'g_bnc_jack', toPinId: 'lc', color: '#38bdf8' },
+        { id: 'bb_bnc_s', fromBoxId: 'g_bnc_amp', fromPinId: 'in_s', toBoxId: 'g_bnc_jack', toPinId: 'ls', color: '#94a3b8', dashed: true },
+      ],
+      boxToTarget: [
+        { id: 'bt_bnc_c', fromBoxId: 'g_bnc_jack', fromPinId: 'rc', toTargetId: 't_bnc_c', color: '#38bdf8', wireTag: 'Coax' },
+        { id: 'bt_bnc_s', fromBoxId: 'g_bnc_jack', fromPinId: 'rs', toTargetId: 't_bnc_s', color: '#94a3b8', dashed: true },
+      ],
+      picoToTarget: [],
+      railBridges: [
+        { id: 'br_bnc_c', label: '100 nF', partType: 'capacitor', fromWireId: 'w_bnc_o', toRailPhys: 33, toRailTag: 'AGND', toWireId: 'w_bnc_g' },
+      ],
+    };
+  }
+
+  // 16. MAX31856 / MAX31855 Industrial Thermocouple & MAX31865 PT100/PT1000 RTD (SPI0)
+  if (/max31855|max31856|max31865/i.test(hay)) {
+    const isRtd = /max31865/i.test(hay);
+    const isM55 = /max31855/i.test(hay);
+    const leftPins: SchematicPin[] = [
+      { id: 'sck', label: 'CLK / SCK', side: 'left', color: '#38bdf8' },
+      ...(!isM55 ? [{ id: 'mosi', label: 'SDI (MOSI)', side: 'left' as const, color: '#38bdf8' }] : []),
+      { id: 'miso', label: 'SDO (MISO)', side: 'left', color: '#10b981' },
+      { id: 'cs', label: 'CS', side: 'left', color: '#a78bfa' },
+      { id: 'vcc', label: '3V3 / GND', side: 'left', color: '#f59e0b' },
+    ];
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: isRtd ? '2/3/4-Wire Platinum RTD Probe' : 'Industrial Thermocouple Probe',
+      hasTwoStages: false,
+      hasIsolation: false,
+      safetyBanners,
+      boxes: [{
+        id: 'g_max_temp',
+        column: 0,
+        title: isRtd ? 'MAX31865 RTD' : isM55 ? 'MAX31855 K-Type' : 'MAX31856 Universal',
+        subtitle: isRtd ? 'SPI · PT100 / PT1000' : 'SPI · Cold-Junction Comp',
+        accentColor: '#38bdf8',
+        leftPins,
+        rightPins: isRtd
+          ? [
+              { id: 'tp', label: 'F+ / RTD+', side: 'right', color: '#f43f5e' },
+              { id: 'tm', label: 'RTD- / F-', side: 'right', color: '#38bdf8' },
+            ]
+          : [
+              { id: 'tp', label: 'T+ (Alloy +)', side: 'right', color: '#f59e0b' },
+              { id: 'tm', label: 'T- (Alloy -)', side: 'right', color: '#f43f5e' },
+            ],
+        rowGaps: { 0: 48 },
+      }],
+      targets: [
+        { id: 't_mt_p', label: isRtd ? 'RTD Lead (+ / Force+)' : 'Thermocouple Lead (+)', sublabel: isRtd ? 'Set 2/3/4-wire solder jumpers' : 'ANSI Yellow (+) for Type K', color: isRtd ? '#f43f5e' : '#f59e0b', badge: isRtd ? 'RTD' : 'TC+', alignBoxId: 'g_max_temp', alignPinId: 'tp' },
+        { id: 't_mt_m', label: isRtd ? 'RTD Lead (- / Force-)' : 'Thermocouple Lead (-)', sublabel: isRtd ? 'Verify Rref (430Ω / 4.3kΩ)' : 'ANSI Red (-) · Ungrounded probe!', color: isRtd ? '#38bdf8' : '#f43f5e', badge: isRtd ? 'KELVIN' : 'TC-', alignBoxId: 'g_max_temp', alignPinId: 'tm' },
+      ],
+      picoToBox: [
+        { id: 'w_mt_sck', picoPhys: 24, picoTag: 'GP18', toBoxId: 'g_max_temp', toPinId: 'sck', color: '#38bdf8' },
+        ...(!isM55 ? [{ id: 'w_mt_mosi', picoPhys: 25, picoTag: 'GP19', toBoxId: 'g_max_temp', toPinId: 'mosi', color: '#38bdf8' }] : []),
+        { id: 'w_mt_miso', picoPhys: 21, picoTag: 'GP16', toBoxId: 'g_max_temp', toPinId: 'miso', color: '#10b981' },
+        { id: 'w_mt_cs', picoPhys: 22, picoTag: 'GP17', toBoxId: 'g_max_temp', toPinId: 'cs', color: '#a78bfa' },
+        { id: 'w_mt_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'g_max_temp', toPinId: 'vcc', color: '#f59e0b' },
+      ],
+      boxToBox: [],
+      boxToTarget: [
+        { id: 'bt_mt_p', fromBoxId: 'g_max_temp', fromPinId: 'tp', toTargetId: 't_mt_p', color: isRtd ? '#f43f5e' : '#f59e0b' },
+        { id: 'bt_mt_m', fromBoxId: 'g_max_temp', fromPinId: 'tm', toTargetId: 't_mt_m', color: isRtd ? '#38bdf8' : '#f43f5e' },
+      ],
+      picoToTarget: [],
+      railBridges: [],
+      busBridges: isRtd ? [] : [{ id: 'bbr_tc_10n', label: '10 nF', partType: 'capacitor', fromWireId: 'bt_mt_p', toWireId: 'bt_mt_m' }],
     };
   }
 

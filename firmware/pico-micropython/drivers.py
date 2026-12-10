@@ -665,6 +665,218 @@ def read_max6675_c(sck_pin, miso_pin, cs_pin):
     return round((val >> 3) * 0.25, 2)
 
 
+def _spi_mode1_rw(sck_pin, mosi_pin, miso_pin, cs_pin, tx_bytes, rx_len=0):
+    """Compact bit-banged SPI Mode 1 (CPOL=0, CPHA=1) transfer for MAX31856 / MAX31865 on any Pico GPIOs."""
+    sck_pin.value(0)
+    cs_pin.value(0)
+    time.sleep_us(2)
+    for b in tx_bytes:
+        for bit in range(7, -1, -1):
+            sck_pin.value(1)
+            if mosi_pin is not None:
+                mosi_pin.value((b >> bit) & 1)
+            time.sleep_us(1)
+            sck_pin.value(0)
+            time.sleep_us(1)
+    rx = bytearray(rx_len)
+    for idx in range(rx_len):
+        v = 0
+        for _ in range(8):
+            sck_pin.value(1)
+            time.sleep_us(1)
+            sck_pin.value(0)
+            time.sleep_us(1)
+            v = (v << 1) | (miso_pin.value() if miso_pin is not None else 0)
+        rx[idx] = v
+    cs_pin.value(1)
+    time.sleep_us(2)
+    return rx
+
+
+def read_max31855_c(sck_pin, miso_pin, cs_pin):
+    """MAX31855 K-type thermocouple SPI amplifier (-200 to +1350 °C, 0.25 °C/LSB + CJ + fault bits)."""
+    cs_pin.value(0)
+    time.sleep_us(2)
+    val = 0
+    for _ in range(32):
+        sck_pin.value(1)
+        time.sleep_us(2)
+        val = (val << 1) | miso_pin.value()
+        sck_pin.value(0)
+        time.sleep_us(2)
+    cs_pin.value(1)
+    if val == 0 or val == 0xFFFFFFFF:
+        return None, [{"label": "MAX31855", "value": 0.0, "unit": "no reply"}]
+    fault = val & 0x07
+    cj_raw = (val >> 4) & 0xFFF
+    if cj_raw & 0x800:
+        cj_raw -= 0x1000
+    cj_c = round(cj_raw * 0.0625, 2)
+    if (val & 0x10000) or fault:
+        ftxt = "OPEN" if (fault & 1) else ("SHORT GND" if (fault & 2) else "SHORT VCC")
+        return None, [{"label": "TC Fault", "value": float(fault), "unit": ftxt}, {"label": "Cold Junc", "value": cj_c, "unit": "°C"}]
+    tc_raw = (val >> 18) & 0x3FFF
+    if tc_raw & 0x2000:
+        tc_raw -= 0x4000
+    tc_c = round(tc_raw * 0.25, 2)
+    return tc_c, [{"label": "Thermocouple", "value": tc_c, "unit": "°C"}, {"label": "Cold Junc", "value": cj_c, "unit": "°C"}]
+
+
+def read_max31856_c(sck_pin, mosi_pin, miso_pin, cs_pin, state, tc_type=3):
+    """MAX31856 universal 19-bit thermocouple SPI driver (Types B/E/J/K/N/R/S/T, K=3 default)."""
+    if not state.get("m56_init"):
+        # Write CR0 (0x80): Auto-convert (0x80) + 60Hz filter (0x00); CR1 (0x81): 2-avg (0x10) + tc_type
+        _spi_mode1_rw(sck_pin, mosi_pin, miso_pin, cs_pin, bytes([0x80, 0x80, 0x10 | (tc_type & 0x0F)]), 0)
+        state["m56_init"] = True
+        time.sleep_ms(120)
+    raw = _spi_mode1_rw(sck_pin, mosi_pin, miso_pin, cs_pin, b"\x0A", 6)
+    if raw == b"\x00\x00\x00\x00\x00\x00" or raw == b"\xFF\xFF\xFF\xFF\xFF\xFF":
+        state["m56_init"] = False
+        return None, [{"label": "MAX31856", "value": 0.0, "unit": "no reply"}]
+    cj_raw = ((raw[0] << 8) | raw[1]) >> 2
+    if cj_raw & 0x2000:
+        cj_raw -= 0x4000
+    cj_c = round(cj_raw * 0.015625, 2)
+    tc_raw = ((raw[2] << 16) | (raw[3] << 8) | raw[4]) >> 5
+    if tc_raw & 0x40000:
+        tc_raw -= 0x80000
+    tc_c = round(tc_raw * 0.0078125, 2)
+    sr = raw[5]
+    if sr & 0x01:
+        return None, [{"label": "TC Fault", "value": float(sr), "unit": "OPEN"}, {"label": "Cold Junc", "value": cj_c, "unit": "°C"}]
+    return tc_c, [{"label": "Thermocouple", "value": tc_c, "unit": "°C"}, {"label": "Cold Junc", "value": cj_c, "unit": "°C"}]
+
+
+def read_max31865_rtd_c(sck_pin, mosi_pin, miso_pin, cs_pin, state, is_pt1000=False, wires=3):
+    """MAX31865 15-bit Platinum RTD (PT100/PT1000) SPI driver with Callendar-Van Dusen conversion."""
+    if not state.get("m65_init"):
+        cfg_b = 0xC2 | (0x10 if wires == 3 else 0x00)  # Vbias ON + Auto + 60Hz + fault clear
+        _spi_mode1_rw(sck_pin, mosi_pin, miso_pin, cs_pin, bytes([0x80, cfg_b]), 0)
+        state["m65_init"] = True
+        time.sleep_ms(65)
+    raw = _spi_mode1_rw(sck_pin, mosi_pin, miso_pin, cs_pin, b"\x01", 7)
+    rtd_word = (raw[0] << 8) | raw[1]
+    fault_reg = raw[6]
+    if rtd_word == 0 or rtd_word == 0xFFFF:
+        state["m65_init"] = False
+        return None, [{"label": "MAX31865", "value": 0.0, "unit": "no reply"}]
+    if (rtd_word & 1) or fault_reg:
+        _spi_mode1_rw(sck_pin, mosi_pin, miso_pin, cs_pin, bytes([0x80, 0xC2 | (0x10 if wires == 3 else 0x00)]), 0)
+        return None, [{"label": "RTD Fault", "value": float(fault_reg or 1), "unit": "FAULT"}]
+    adc_code = rtd_word >> 1
+    r_ref = 4300.0 if is_pt1000 else 430.0
+    r_nom = 1000.0 if is_pt1000 else 100.0
+    ohms = (adc_code / 32768.0) * r_ref
+    # Callendar-Van Dusen exact quadratic for T >= 0 °C (accurate to <0.1°C down to -100°C as well)
+    a = 3.9083e-3
+    b = -5.775e-7
+    z1 = -a
+    z2 = a * a - (4.0 * b)
+    z3 = (4.0 * b) / r_nom
+    z4 = 2.0 * b
+    disc = z2 + z3 * ohms
+    if disc < 0.0:
+        temp_c = (ohms / r_nom - 1.0) / a
+    else:
+        temp_c = (math.sqrt(disc) + z1) / z4
+    if temp_c < 0.0:
+        r_poly = (ohms / r_nom) * 100.0
+        temp_c = -242.02 + 2.2228 * r_poly + 2.5859e-3 * (r_poly ** 2) - 4.8260e-6 * (r_poly ** 3)
+    temp_c = round(temp_c, 2)
+    return temp_c, [{"label": "RTD Temp", "value": temp_c, "unit": "°C"}, {"label": "Resistance", "value": round(ohms, 2), "unit": "Ω"}]
+
+
+def read_4_20ma_loop(adc, r_shunt=150.0):
+    """Oversampled 4-20 mA industrial current-loop receiver (150 Ω 0.1% shunt -> 0.60-3.00V) w/ NAMUR NE43 diagnostics."""
+    total = 0
+    for _ in range(16):
+        total += adc.read_u16()
+        time.sleep_us(250)
+    volts = ((total / 16.0) / 65535.0) * 3.3
+    ma = round((volts / r_shunt) * 1000.0, 3)
+    if ma < 3.2:
+        fault_code, st_lbl = -1.0, "OPEN WIRE"
+    elif ma > 21.0:
+        fault_code, st_lbl = 1.0, "SHORT"
+    else:
+        fault_code, st_lbl = 0.0, "OK"
+    channels = [
+        {"label": "Loop Current", "value": ma, "unit": "mA"},
+        {"label": "Shunt V", "value": round(volts, 4), "unit": "V"},
+        {"label": "NAMUR Status", "value": fault_code, "unit": st_lbl},
+    ]
+    return ma, fault_code, channels
+
+
+def read_scpi_ascii(uart, state, ident):
+    """Watchdog-safe RS-232 / UART SCPI & ASCII numeric instrument poller (Alicat, Bronkhorst, Fisher, PyMeasure/QCoDeS)."""
+    now_ms = time.ticks_ms()
+    nxt = state.get("scpi_next_ms")
+    if nxt is not None and time.ticks_diff(now_ms, nxt) < 0:
+        return state.get("scpi_last_val"), state.get("scpi_last_ch") or []
+
+    # Flush old RX buffer only if we are actively polling
+    if "alicat" in ident:
+        cmd = b"A\r"
+    elif "fisher" in ident or "orion" in ident:
+        cmd = b"GETMEAS\r\n"
+    elif "bronkhorst" in ident:
+        cmd = b":06800401210120\r\n"  # ProPar ASCII read fMeasure
+    else:
+        cmd = b"MEAS?\n"
+
+    try:
+        while uart.any():
+            uart.read()
+        uart.write(cmd)
+    except Exception:
+        pass
+
+    buf = bytearray()
+    t0 = time.ticks_ms()
+    while time.ticks_diff(time.ticks_ms(), t0) < 140:
+        if uart.any():
+            chunk = uart.read()
+            if chunk:
+                buf.extend(chunk)
+                if b"\n" in buf or b"\r" in buf or len(buf) >= 96:
+                    break
+        time.sleep_ms(5)
+
+    if not buf:
+        state["scpi_next_ms"] = time.ticks_add(now_ms, 5000)
+        return None, [{"label": "Serial SCPI", "value": 0.0, "unit": "no reply"}]
+
+    state["scpi_next_ms"] = None
+    txt = buf.decode("utf-8", "ignore").strip()
+    # Extract first signed float (handles scientific notation like +1.234E-02)
+    num = None
+    cur = []
+    for ch in txt:
+        if ch in "0123456789.-+eE":
+            cur.append(ch)
+        else:
+            if cur:
+                try:
+                    num = float("".join(cur))
+                    break
+                except Exception:
+                    cur = []
+    if num is None and cur:
+        try:
+            num = float("".join(cur))
+        except Exception:
+            num = None
+
+    if num is None:
+        return None, [{"label": "Serial RX", "value": float(len(txt)), "unit": "bytes"}]
+    val = round(num, 4)
+    ch = [{"label": "SCPI Val", "value": val, "unit": ""}]
+    state["scpi_last_val"] = val
+    state["scpi_last_ch"] = ch
+    return val, ch
+
+
 def modbus_crc16(data):
     """Standard Modbus RTU CRC-16 (polynomial 0xA001, init 0xFFFF)."""
     crc = 0xFFFF
@@ -763,6 +975,8 @@ def read_modbus_sensor(uart, de_pin, state, ident):
         func, reg, count, mode_tag = 3, 0x0000, 4, "soil"
     elif "7in1" in ident or "weather" in ident:
         func, reg, count, mode_tag = 3, 0x0000, 4, "wx7"
+    elif "omron" in ident or "e5cc" in ident or "e5cn" in ident or "e5dc" in ident:
+        func, reg, count, mode_tag = 3, 0x2000, 2, "omron"
 
     regs = read_modbus_rtu_regs(uart, de_pin, slave_id=slave, func=func, reg=reg, count=count, baud=baud)
     if regs is None and mode_tag == "generic":

@@ -235,6 +235,81 @@ const INLINE_QUICK_PRESETS: Array<{
       vendor: 'Amazon',
     },
   },
+  {
+    label: '+ 150 Ω 0.1% (4–20 mA)',
+    item: {
+      catalog_id: 'passive_res_150_01pct',
+      name: '150 Ω 0.1% Precision Metal Film Resistor (4–20 mA Loop Shunt)',
+      part_type: 'resistor',
+      value: '150 Ω 0.1%',
+      placement: 'voltage_divider',
+      pin_role: 'loop',
+      quantity: 1,
+      notes: 'Precision 4–20 mA shunt across Pico ADC & AGND (0.600V–3.000V, headroom to 22 mA).',
+      purchase_url: null,
+      vendor: null,
+    },
+  },
+  {
+    label: '+ MAX3232 (3.3V RS-232)',
+    item: {
+      catalog_id: 'passive_basic_max3232',
+      name: 'MAX3232 3.3V RS-232 to TTL Serial Transceiver Module',
+      part_type: 'transceiver',
+      value: 'MAX3232 (3.3V)',
+      placement: 'level_shift',
+      pin_role: 'tx',
+      quantity: 1,
+      notes: 'Translates ±12V DB9 RS-232 lab/plant serial safely to 3.3V Pico UART0.',
+      purchase_url: 'https://www.sparkfun.com/products/11189',
+      vendor: 'SparkFun',
+    },
+  },
+  {
+    label: '+ M12 4-Pin Cable',
+    item: {
+      catalog_id: 'passive_basic_m12_4pin_breakout',
+      name: 'M12 4-Pin A-Coded Field Sensor Breakout / Pigtail',
+      part_type: 'connector',
+      value: 'M12 4-Pin',
+      placement: 'custom',
+      pin_role: 'signal',
+      quantity: 1,
+      notes: 'IEC industrial wire colors: 1=Brown (+24V), 2=White (Aux), 3=Blue (0V), 4=Black (Signal Q/C).',
+      purchase_url: null,
+      vendor: null,
+    },
+  },
+  {
+    label: '+ DB15 / DB9 Breakout',
+    item: {
+      catalog_id: 'passive_basic_db15_breakout',
+      name: 'DB15 Male/Female Screw-Terminal Breakout Board',
+      part_type: 'connector',
+      value: 'DB15 15-Pin',
+      placement: 'custom',
+      pin_role: null,
+      quantity: 1,
+      notes: 'Solderless breakout for MKS MFC / Baratron DB15 or industrial D-Sub cables.',
+      purchase_url: null,
+      vendor: null,
+    },
+  },
+  {
+    label: '+ BNC Coax Breakout',
+    item: {
+      catalog_id: 'passive_basic_bnc_breakout',
+      name: 'BNC Female Coaxial Terminal Breakout Adapter',
+      part_type: 'connector',
+      value: 'BNC Coax',
+      placement: 'custom',
+      pin_role: null,
+      quantity: 1,
+      notes: 'Shielded coaxial BNC adapter for photodiodes, pH electrodes, piezo mods, and NIM TTL counters.',
+      purchase_url: null,
+      vendor: null,
+    },
+  },
 ];
 
 function inferInlinePartType(item: CatalogHardware): string {
@@ -258,9 +333,17 @@ function makeInlineId(): string {
 
 function suggestRecipeId(item: CatalogHardware | null): string | null {
   if (!item) return null;
-  const hay = `${item.id} ${item.name} ${item.part_number} ${item.category}`.toLowerCase();
+  const hay = `${item.id} ${item.name} ${item.part_number} ${item.category} ${item.source}`.toLowerCase();
+  if (hay.includes('4–20 ma') || hay.includes('4-20 ma') || hay.includes('4-20ma') || hay.includes('4_20ma') || hay.includes('pyrometer')) return 'industrial_4_20ma_receiver';
+  if (hay.includes('quadrature') || hay.includes('interferometer') || hay.includes('zygo') || hay.includes('rs-422') || hay.includes('rs422')) return 'scientific_quadrature_rs422_pio';
+  if (hay.includes('baratron') || (hay.includes('0–10v') && !hay.includes('dac') && !hay.includes('piezo'))) return 'industrial_0_10v_input_divider';
+  if (hay.includes('piezo') || (hay.includes('0–10v') && hay.includes('dac'))) return 'industrial_0_10v_dac_output';
+  if (hay.includes('photodiode') || hay.includes('thorlabs_si_ge')) return 'scientific_photodiode_tia_bnc';
+  if (hay.includes('rs-232') || hay.includes('rs232') || hay.includes('bronkhorst') || hay.includes('alicat') || hay.includes('fisher') || hay.includes('orion') || hay.includes('pymeasure') || hay.includes('qcodes') || hay.includes('pylablib') || hay.includes('epics')) return 'industrial_rs232_max3232_db9';
+  if (hay.includes('din43650') || hay.includes('din 43650') || (hay.includes('24vdc') && hay.includes('solenoid'))) return 'industrial_solenoid_24v_din43650';
+  if (hay.includes('ioddfinder') || hay.includes('io-link') || hay.includes('m12') || hay.includes('allen-bradley') || hay.includes('rockwell') || hay.includes('24vdc plc')) return 'industrial_24vdc_pnp_opto_in';
   if (hay.includes('davis') || hay.includes('anemometer') || hay.includes('rain collector') || hay.includes('weather meter')) return 'rj11_weather_anemometer_rain';
-  if (hay.includes('modbus') || hay.includes('rs485') || hay.includes('rs-485') || hay.includes('renogy') || hay.includes('epever') || hay.includes('eastron') || hay.includes('dmx512')) return 'rs485_modbus_rj45';
+  if (hay.includes('modbus') || hay.includes('rs485') || hay.includes('rs-485') || hay.includes('renogy') || hay.includes('epever') || hay.includes('eastron') || hay.includes('dmx512') || hay.includes('e5cc') || hay.includes('e5cn')) return 'rs485_modbus_rj45';
   if (hay.includes('qwiicbus') || hay.includes('pca9615')) return 'rj45_diff_i2c_qwiicbus';
   if (hay.includes('rfm69') || hay.includes('cc1101') || item.source === 'rtl_433') return 'subghz_davis_iss_radio';
   if (hay.includes('sct-013-000') || hay.includes('sct013_000')) return 'ac_ct_current';
@@ -1721,7 +1804,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
 
                 {pins.map((p, idx) => {
                   const conflictOwner = occupiedGpios.get(p.gpio);
-                  const adcOnly = p.mode === 'adc' || p.mode === 'adc_ac_rms';
+                  const adcOnly = p.mode === 'adc' || p.mode === 'adc_ac_rms' || p.mode === 'adc_4_20ma';
                   const allowed = adcOnly ? [26, 27, 28] : validGpios;
 
                   return (
@@ -1762,7 +1845,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                         value={p.mode}
                         onChange={(e) => {
                           const nextMode = e.target.value;
-                          const isAdcMode = nextMode === 'adc' || nextMode === 'adc_ac_rms';
+                          const isAdcMode = nextMode === 'adc' || nextMode === 'adc_ac_rms' || nextMode === 'adc_4_20ma';
                           const nextGpio =
                             isAdcMode && ![26, 27, 28].includes(p.gpio) ? 26 : p.gpio;
                           updatePin(idx, { mode: nextMode, gpio: nextGpio });
@@ -1772,8 +1855,14 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                         <option value="digital_out">digital_out</option>
                         <option value="digital_in">digital_in</option>
                         <option value="pulse_in">pulse_in (tach)</option>
+                        <option value="pulse_counter">pulse_counter (wind / rain / CPS)</option>
                         <option value="adc">adc (GP26-28)</option>
                         <option value="adc_ac_rms">adc_ac_rms (AC CT GP26-28)</option>
+                        <option value="adc_4_20ma">adc_4_20ma (4-20 mA 150Ω GP26-28)</option>
+                        <option value="quadrature_a">quadrature_a (PIO/Encoder Ch A)</option>
+                        <option value="quadrature_b">quadrature_b (PIO/Encoder Ch B)</option>
+                        <option value="uart_tx">uart_tx (RS-485 / RS-232 TX)</option>
+                        <option value="uart_rx">uart_rx (RS-485 / RS-232 RX)</option>
                         <option value="i2c_sda">i2c_sda</option>
                         <option value="i2c_scl">i2c_scl</option>
                         <option value="onewire">onewire</option>

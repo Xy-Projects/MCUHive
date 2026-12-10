@@ -35,9 +35,10 @@ VALID_VERIFICATION = {"verified", "schematic", "inferred"}
 VALID_FORM_FACTOR = {"breakout", "module", "bare_ic", "passive", "appliance"}
 VALID_DRIVER_SUPPORT = {"native", "generic_io", "wiring_only"}
 VALID_MODES = {
-    "pwm", "digital_out", "digital_in", "adc", "adc_ac_rms",
+    "pwm", "digital_out", "digital_in", "adc", "adc_ac_rms", "adc_4_20ma",
     "pulse_in", "pulse_counter", "i2c_sda", "i2c_scl", "onewire",
     "ultrasonic_1pin", "ultrasonic_echo", "uart_tx", "uart_rx",
+    "quadrature_a", "quadrature_b",
 }
 TEMP_HINT_RE = re.compile(
     r"temp|therm|bme|bmp|sht|dht|aht|ds18|mcp98|lm35|tmp36|tmp102|tmp117|lm75|ntc|"
@@ -98,7 +99,7 @@ def validate_catalog_items(items: list[dict[str, Any]], strict_builtin: bool = T
             else:
                 seen_rec_gpios.add(rec)
 
-            if mode in ("adc", "adc_ac_rms"):
+            if mode in ("adc", "adc_ac_rms", "adc_4_20ma"):
                 if rec not in VALID_ADC_SET:
                     errors.append(f"{tag}: ADC mode '{mode}' uses non-ADC GP{rec}")
                 bad_allowed = [g for g in allowed if g not in VALID_ADC_SET]

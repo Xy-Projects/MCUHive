@@ -57,6 +57,18 @@ from harvest_weather_rj45 import (
     build_modbus_database_catalog,
     build_weather_weewx_rtl433_catalog,
 )
+from harvest_enrichment_industrial import (
+    apply_cross_enrichment,
+    build_cross_enrichment_tables,
+    build_dfrobot_github_catalog,
+    build_ioddfinder_catalog,
+    build_mikroe_click_catalog,
+    build_waveshare_wiki_catalog,
+)
+from harvest_scientific_curated import (
+    build_curated_industrial_scientific_catalog,
+    build_scientific_drivers_catalog,
+)
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = ROOT_DIR / "scripts" / ".cache"
@@ -280,6 +292,16 @@ def build_basic_passive_catalog() -> list[dict[str, Any]]:
         "Wire in series on the high-side or low-side power line; measure millivolt drop across terminals.",
         supply_voltage="Passive (2W)",
     )
+    add_passive(
+        "passive_res_150_01pct",
+        "150 Ω 0.1% Precision Metal Film Resistor (4–20 mA Loop Shunt)",
+        "Vishay / Susumu / Yageo",
+        "RES-150R-0.1PCT-0.25W",
+        "150 Ω 0.1%",
+        "Precision low-tempco shunt resistor that converts an industrial 4–20 mA current loop cleanly to 0.600V–3.000V (with safe 3.30V headroom to 22 mA) for Raspberry Pi Pico 3.3V ADC inputs!",
+        "Wire from Pico ADC (GP26–GP28) to AGND (Pin 33); feed 4–20 mA transmitter return into the top of the 150 Ω resistor + add 100 nF filter cap & 3.3V Zener clamp.",
+        supply_voltage="Passive (0.25W 0.1% Precision)",
+    )
     for pot_val in ("1 kΩ", "10 kΩ", "50 kΩ", "100 kΩ"):
         pslug = pot_val.lower().replace(" ", "").replace("kω", "k")
         add_passive(
@@ -419,6 +441,17 @@ def build_basic_passive_catalog() -> list[dict[str, Any]]:
         ("mcp2515_can", "MCP2515 SPI CAN Bus Controller + TJA1050 / SN65HVD230 Transceiver", "Microchip / TI", "MCP2515-CAN", "CAN 2.0B SPI", "Bridges Pico SPI0 to differential CAN_H / CAN_L for industrial CANopen and solar BMS (Victron/Pylontech) RJ45 buses.", "Use 3.3V SN65HVD230 transceiver (or level-shift 5V TJA1050 SO/INT), add 120 Ω termination across CAN_H/CAN_L.", "https://www.amazon.com/s?k=MCP2515+CAN+bus+module+3.3V"),
         ("rfm69hcw", "RFM69HCW 915/868 MHz SPI Packet Radio Transceiver (Davis ISS Receiver)", "HopeRF / Adafruit", "ADA-3070", "915/868 MHz SPI", "3.3V SPI sub-GHz FSK/OOK radio transceiver capable of directly receiving wireless Davis Vantage Pro2 ISS and outdoor weather station broadcasts.", "VCC→3V3 (NEVER 5V!), GND→GND, SCK→GP18, MOSI→GP19, MISO→GP16, CS→GP17, attach 82mm (915 MHz) / 86mm (868 MHz) wire antenna.", "https://www.adafruit.com/product/3070"),
         ("cc1101", "TI CC1101 Sub-GHz 315/433/868/915 MHz SPI RF Transceiver", "Texas Instruments", "CC1101-SPI", "Sub-GHz SPI", "Multi-band 3.3V sub-GHz SPI transceiver for receiving 433/868/915 MHz Davis, AcuRite, Fine Offset, Ecowitt, and LaCrosse wireless weather stations.", "VCC→3V3 (strictly 3.3V!), GND→GND, SCK→GP18, MOSI→GP19, MISO→GP16, CSN→GP17.", "https://www.amazon.com/s?k=CC1101+433MHz+868MHz+SPI+module"),
+        ("max3232", "MAX3232 3.3V RS-232 to TTL Serial Transceiver Module", "Texas Instruments / SparkFun", "BOB-11189", "MAX3232 (3.3V)", "True 3.3V-compatible RS-232 charge-pump transceiver (±15kV ESD) bridging ±12V DB9 industrial/laboratory instruments safely to Pico UART0/UART1.", "VCC→Pico 3V3 (Pin 36), GND→GND, T1IN→GP0 (UART TX), R1OUT→GP1 (UART RX); DB9 Pins 2/3/5 to instrument.", "https://www.sparkfun.com/products/11189"),
+        ("lm358_opamp", "LM358 Dual Single-Supply Op-Amp (3V–32V, DIP-8)", "Texas Instruments / Onsemi", "LM358P", "Dual Op-Amp 3–32V", "Workhorse single-supply dual operational amplifier for 0–3.3V → 0–10V industrial DAC gain stages, photodiode TIAs, and analog sensor buffering.", "Pin 8 → +12V–24VDC (for 0–10V output) or 5V, Pin 4 → GND, Pin 3 → +IN, Pin 2 → feedback divider, Pin 1 → VOUT.", "https://www.digikey.com/en/products/filter/linear/amplifiers/instrumentation-op-amps-buffer-amps/687?s=N4IgTCBcDaILJgMwgBwDYAc0g"),
+        ("am26ls32", "AM26LS32 Quad Differential RS-422 Line Receiver (DIP-16)", "Texas Instruments", "AM26LS32ACN", "RS-422 Quad Rx", "Receives high-speed differential RS-422 A+/A-, B+/B-, Z+/Z- outputs from Zygo/Renishaw laser interferometers and optical linear encoders.", "Pin 16 → 5V VBUS, Pin 8 & 12 (/G) → GND, Pin 4 (G) → 5V; add 120 Ω across each differential pair and 2.2 kΩ + 3.3 kΩ dividers on 5V outputs to Pico 3.3V GPIOs!", None),
+        ("max31856", "MAX31856 Universal Thermocouple Amplifier Breakout (Types K/J/N/R/S/T/E/B)", "Analog Devices / Adafruit", "ADA-3263", "MAX31856 SPI", "19-bit universal thermocouple amplifier supporting every industrial alloy with cold-junction compensation and 50/60 Hz plant noise rejection.", "VIN→3V3, GND→GND, SCK→GP18, SDI→GP19, SDO→GP16, CS→GP17; connect probe to T+/T-.", "https://www.adafruit.com/product/3263"),
+        ("max31865", "MAX31865 PT100 / PT1000 Platinum RTD Amplifier Breakout (2/3/4-Wire)", "Analog Devices / Adafruit", "ADA-3328", "MAX31865 SPI", "15-bit industrial Platinum RTD amplifier for 2/3/4-wire PT100 (Rref=430 Ω) and PT1000 (Rref=4300 Ω) stainless thermowell probes.", "VIN→3V3, GND→GND, CLK→GP18, SDI→GP19, SDO→GP16, CS→GP17; set PCB jumpers for 2/3/4-wire probe.", "https://www.adafruit.com/product/3328"),
+        ("db9_breakout", "DB9 Male/Female Screw-Terminal Breakout Board (9-Pin D-Sub)", "SparkFun / Generic", "DB9-BOB-SCREW", "DB9 9-Pin", "Solderless screw-terminal adapter for standard RS-232 serial instruments, Bronkhorst MFCs, and Thorlabs/Newport laser controllers.", "Match pin numbering stamped next to each screw terminal (Pin 5 = standard RS-232 GND; check vendor sheet for proprietary pinouts like Bronkhorst!).", "https://www.amazon.com/s?k=DB9+screw+terminal+breakout+board"),
+        ("db15_breakout", "DB15 Male/Female Screw-Terminal Breakout Board (15-Pin D-Sub)", "Generic / Industrial", "DB15-BOB-SCREW", "DB15 15-Pin", "Solderless screw-terminal adapter for standard MKS 1179A/1479A mass flow controllers, Baratron vacuum gauges, and industrial analog I/O cables.", "Confirm MKS/vendor DB15 pin numbering before energizing ±15VDC power rails!", "https://www.amazon.com/s?k=DB15+screw+terminal+breakout+board"),
+        ("m12_4pin_breakout", "M12 4-Pin A-Coded Field Sensor Breakout / Pigtail Cable (IEC 61076-2-101)", "ifm / Phoenix / Generic", "M12-4A-PIGTAIL", "M12 4-Pin A-Coded", "Standard 4-pin industrial circular connector cable with universal IEC wire colors: 1=Brown (+24V), 2=White (Aux/NC), 3=Blue (0V), 4=Black (Signal Q/C).", "NEVER wire 24VDC Brown/Black leads directly to Pico GPIOs — isolate Pin 4 through PC817 + 2.2 kΩ or 150 Ω 4–20 mA shunt!", "https://www.amazon.com/s?k=M12+4+pin+A+coded+female+pigtail+cable"),
+        ("din43650_conn", "DIN 43650 Form A (EN 175301-803) Industrial Solenoid Valve Connector", "Hirschmann / ASCO / Generic", "DIN43650-A", "DIN 43650 Form A", "Standard square 18mm industrial solenoid valve plug (Pins 1 & 2 = Coil, Earth ⏚ = Protective Ground).", "Always place a 1N4007 flyback diode anti-parallel across Pins 1 & 2 on DC solenoid coils!", "https://www.amazon.com/s?k=DIN+43650+Form+A+solenoid+connector"),
+        ("bnc_breakout", "BNC Female Coaxial Terminal Breakout Adapter (50 Ω Lab / Optical)", "Pomona / Generic", "BNC-F-SCREW", "BNC Coaxial", "Shielded coaxial BNC-to-screw-terminal adapter for Thorlabs photodiodes, glass pH electrodes, piezo stages, and NIM/TTL counter signals.", "Center terminal = inner coaxial signal; outer shell terminal = coaxial shield (wire to Pico AGND / GND).", "https://www.amazon.com/s?k=BNC+female+to+screw+terminal+adapter"),
+        ("gp8403_dac", "DFRobot Gravity GP8403 Dual-Channel 0–10V / 0–5V I2C DAC Module", "DFRobot / Guestgood", "DFR0971", "0–10V Dual I2C DAC", "Turnkey 12-bit dual-channel I2C DAC outputting true 0–5V or 0–10V industrial analog control signals (with built-in boost converter!) directly from Pico 3.3V I2C!", "VCC→3.3V–5V, GND→GND, SDA→GP4, SCL→GP5 (I2C 0x58–0x5F); VOUT0/VOUT1 deliver calibrated 0–10V to VFDs, valves, and MFCs.", "https://www.dfrobot.com/product-2613.html"),
     ]
     for slug, name, mfr, pn, val, desc, wiring, url in misc_basics:
         add_passive(
@@ -3887,7 +3920,39 @@ def main() -> None:
     print(f"    [20/21] modbus-database Industrial RTU:     {len(mbdb)} parts")
 
     wx_oss = build_weather_weewx_rtl433_catalog(seen_titles, existing_pns)
-    print(f"    [21/21] WeeWX & rtl_433 Weather Stations:   {len(wx_oss)} parts")
+    print(f"    [21/29] WeeWX & rtl_433 Weather Stations:   {len(wx_oss)} parts")
+
+    curated_ind_sci = build_curated_industrial_scientific_catalog()
+    print(f"    [22/29] Curated Industrial & Lab Blueprints:{len(curated_ind_sci)} parts")
+    existing_pns.update(re.sub(r"[^A-Z0-9]", "", str(item["part_number"]).upper()) for item in curated_ind_sci)
+    seen_titles.update(re.sub(r"[^a-z0-9]", "", str(item["name"]).lower()) for item in curated_ind_sci)
+
+    iodd = build_ioddfinder_catalog(seen_titles, existing_pns)
+    print(f"    [23/29] IODDfinder Industrial Automation:   {len(iodd)} parts")
+
+    mikroe = build_mikroe_click_catalog(seen_titles, existing_pns)
+    print(f"    [24/29] MikroE Click Boards (mikroBUS):     {len(mikroe)} parts")
+
+    dfrobot_gh = build_dfrobot_github_catalog(seen_titles, existing_pns)
+    print(f"    [25/29] DFRobot GitHub Sensor Org:          {len(dfrobot_gh)} parts")
+
+    waveshare_wiki, waveshare_titles = build_waveshare_wiki_catalog(seen_titles, existing_pns)
+    print(f"    [26/29] Waveshare MediaWiki Industrial:     {len(waveshare_wiki)} parts")
+
+    soldered = build_shopify_vendor_catalog(
+        "Soldered", "https://soldered.com", "soldered", "soldered",
+        addr_map, existing_pns, seen_titles, max_pages=6,
+    )
+    print(f"    [27/29] Soldered Public JSON Catalog:       {len(soldered)} parts")
+
+    sci_drivers, sci_counts = build_scientific_drivers_catalog(seen_titles, existing_pns)
+    print(f"    [28/29] Scientific Instrument Drivers:      {len(sci_drivers)} parts {sci_counts}")
+
+    enrich_tables = build_cross_enrichment_tables(waveshare_titles)
+    print(
+        f"    [29/29] Cross-Enrichment Tables Loaded:     "
+        f"Zephyr={len(enrich_tables['zephyr'])}, CircuitPython={len(enrich_tables['circuitpython'])}, Waveshare={len(enrich_tables['waveshare'])}"
+    )
 
     # Merge, prune storefront noise, cross-enrich chips, classify trust tiers, and enforce unique IDs
     all_items: list[dict[str, Any]] = []
@@ -3895,10 +3960,11 @@ def main() -> None:
     pin_guided_cnt = 0
     pruned_cnt = 0
     for item in (
-        basics + commodity + appliances + curated_wx_rj45
+        basics + commodity + appliances + curated_wx_rj45 + curated_ind_sci
         + adafruit + kicad + sparkfun + fritzing + esphome + radioshack
-        + pimoroni + m5stack + pihut + blakadder + openbeken + ifixit + esphome_devs
+        + pimoroni + m5stack + pihut + soldered + blakadder + openbeken + ifixit + esphome_devs
         + mbmap + evcc + mbdb + wx_oss
+        + iodd + mikroe + dfrobot_gh + waveshare_wiki + sci_drivers
     ):
         cid = item["id"]
         if cid in seen_ids:
@@ -3912,6 +3978,9 @@ def main() -> None:
         if item.get("pin_guide"):
             pin_guided_cnt += 1
         all_items.append(item)
+
+    ds_filled, upgraded_schem = apply_cross_enrichment(all_items, enrich_tables)
+    print(f"    [Cross-Enrich] Filled {ds_filled:,} missing datasheet/doc URLs & upgraded {upgraded_schem:,} inferred entries -> schematic")
 
     OUT_GZ.parent.mkdir(parents=True, exist_ok=True)
     raw_json = json.dumps(all_items, ensure_ascii=False, separators=(",", ":")).encode("utf-8")

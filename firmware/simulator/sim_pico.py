@@ -318,6 +318,29 @@ class VirtualPico:
                     entry["raw_value"] = dist_cm
                     for p in pins:
                         pin_states[str(p["gpio"])] = {"mode": p["mode"], "value": dist_cm}
+                elif any(p["mode"] == "adc_4_20ma" for p in pins):
+                    ma = round(11.4 + math.sin(self.tick * 0.11) * 4.2 + random.uniform(-0.04, 0.04), 3)
+                    shunt_v = round((ma / 1000.0) * 150.0, 4)
+                    entry["raw_value"] = ma
+                    entry["secondary_value"] = 0.0
+                    entry["channels"] = [
+                        {"label": "Loop Current", "value": ma, "unit": "mA"},
+                        {"label": "Shunt V", "value": shunt_v, "unit": "V"},
+                        {"label": "NAMUR Status", "value": 0.0, "unit": "OK"},
+                    ]
+                    for p in pins:
+                        pin_states[str(p["gpio"])] = {"mode": "adc_4_20ma", "value": ma}
+                elif any(p["mode"] in ("quadrature_a", "quadrature_b") for p in pins):
+                    pos = float(int(round(math.sin(self.tick * 0.09) * 2500.0)))
+                    vel = round(math.cos(self.tick * 0.09) * 225.0, 2)
+                    entry["raw_value"] = pos
+                    entry["secondary_value"] = vel
+                    entry["channels"] = [
+                        {"label": "Position", "value": pos, "unit": "cnt"},
+                        {"label": "Velocity", "value": vel, "unit": "cnt/s"},
+                    ]
+                    for p in pins:
+                        pin_states[str(p["gpio"])] = {"mode": p["mode"], "value": pos if p["mode"] == "quadrature_a" else 1.0}
                 elif any(p["mode"] == "adc_ac_rms" for p in pins):
                     v_rms = round(0.18 + math.sin(self.tick * 0.12) * 0.06 + random.uniform(-0.004, 0.004), 4)
                     entry["raw_value"] = v_rms
@@ -354,7 +377,7 @@ class VirtualPico:
                     "device_id": self.device_id,
                     "token": self.token,
                     "board_type": self.board_type,
-                    "firmware_version": "0.7.8-sim",
+                    "firmware_version": "0.8.0-sim",
                     "ip_address": self.ip,
                     "rssi": -54,
                     "uptime_s": int(time.time() - boot_ts),

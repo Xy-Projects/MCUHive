@@ -994,15 +994,27 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
           })}
 
           {(graph.busBridges ?? []).map((bb) => {
-            const wFrom = graph.boxToBox.find((w) => w.id === bb.fromWireId);
-            const wTo = graph.boxToBox.find((w) => w.id === bb.toWireId);
-            if (!wFrom || !wTo) return null;
-            const p1 = placedBoxes.get(wFrom.fromBoxId)?.pinPos.get(wFrom.fromPinId);
-            const p1End = placedBoxes.get(wFrom.toBoxId)?.pinPos.get(wFrom.toPinId);
-            const p2 = placedBoxes.get(wTo.fromBoxId)?.pinPos.get(wTo.fromPinId);
-            if (!p1 || !p1End || !p2) return null;
-            const bx = p1.x + (p1End.x - p1.x) * 0.36;
-            return renderVerticalBridge(bx, p1.y, p2.y, bb.label, bb.partType, wFrom.color, wTo.color, bb.id);
+            const b2bFrom = graph.boxToBox.find((w) => w.id === bb.fromWireId);
+            const b2bTo = graph.boxToBox.find((w) => w.id === bb.toWireId);
+            if (b2bFrom && b2bTo) {
+              const p1 = placedBoxes.get(b2bFrom.fromBoxId)?.pinPos.get(b2bFrom.fromPinId);
+              const p1End = placedBoxes.get(b2bFrom.toBoxId)?.pinPos.get(b2bFrom.toPinId);
+              const p2 = placedBoxes.get(b2bTo.fromBoxId)?.pinPos.get(b2bTo.fromPinId);
+              if (!p1 || !p1End || !p2) return null;
+              const bx = p1.x + (p1End.x - p1.x) * 0.36;
+              return renderVerticalBridge(bx, p1.y, p2.y, bb.label, bb.partType, b2bFrom.color, b2bTo.color, bb.id);
+            }
+            const b2tFrom = graph.boxToTarget.find((w) => w.id === bb.fromWireId);
+            const b2tTo = graph.boxToTarget.find((w) => w.id === bb.toWireId);
+            if (b2tFrom && b2tTo) {
+              const p1 = placedBoxes.get(b2tFrom.fromBoxId)?.pinPos.get(b2tFrom.fromPinId);
+              const t1 = targetPos.get(b2tFrom.toTargetId);
+              const p2 = placedBoxes.get(b2tTo.fromBoxId)?.pinPos.get(b2tTo.fromPinId);
+              if (!p1 || !t1 || !p2) return null;
+              const bx = p1.x + (t1.x - p1.x) * 0.38;
+              return renderVerticalBridge(bx, p1.y, p2.y, bb.label, bb.partType, b2tFrom.color, b2tTo.color, bb.id);
+            }
+            return null;
           })}
 
           {graph.boxToTarget.map((w) => {
