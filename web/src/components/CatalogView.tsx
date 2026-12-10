@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Download,
   ExternalLink,
@@ -28,6 +30,7 @@ import {
 } from '../applianceRetrofit';
 import { ApplianceOptionGroups } from './ApplianceOptionGroups';
 import { PinWiringGuide } from './PinWiringGuide';
+import { VisualWiringDiagram } from './VisualWiringDiagram';
 import type {
   CatalogFacet,
   CatalogHardware,
@@ -81,6 +84,16 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   const [retrofitSelections, setRetrofitSelections] = useState<
     Record<string, { control: ControlOption; monitor: MonitorOption }>
   >({});
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+
+  const toggleExpanded = (id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const [items, setItems] = useState<CatalogHardware[]>([]);
   const [totalMatching, setTotalMatching] = useState(0);
@@ -511,14 +524,16 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
       <div className="catalog-grid">
         {items.map((item) => {
+          const isExpanded = expandedIds.has(item.id);
           const i2c = item.i2c_addresses ?? [];
           const dualPath = supportsDualPathRetrofit(item);
-          const sel = dualPath
-            ? (retrofitSelections[item.id] ?? getDefaultRetrofitSelection(item))
-            : null;
+          const sel =
+            isExpanded && dualPath
+              ? (retrofitSelections[item.id] ?? getDefaultRetrofitSelection(item))
+              : null;
           const previewMonGpio = sel && !isMonitorAdcOption(sel.monitor) ? 16 : 26;
           const plan =
-            dualPath && sel
+            isExpanded && dualPath && sel
               ? buildApplianceRetrofitPlan(item, sel.control, sel.monitor, 14, previewMonGpio)
               : null;
           const inlineDefaults = plan ? plan.combinedInline : (item.default_inline_components ?? []);
@@ -527,7 +542,14 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           const effectiveWiring = plan ? plan.wiringSummary : item.wiring_notes;
           const effectiveFormula = plan ? plan.formulaSummary : item.formula_description;
           return (
-            <div className="catalog-card" key={item.id}>
+            <div
+              className="catalog-card"
+              key={item.id}
+              style={{
+                gridColumn: isExpanded ? '1 / -1' : undefined,
+                gap: isExpanded ? 11 : 7,
+              }}
+            >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
                 <div style={{ display: 'flex', gap: 10, minWidth: 0, flex: 1 }}>
                   {item.image_url && (
@@ -709,150 +731,207 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 </div>
               </div>
 
-              <p style={{ margin: 0, fontSize: 12.2, color: 'var(--text-secondary)', lineHeight: 1.48 }}>
+              <p
+                style={{
+                  margin: 0,
+                  fontSize: 12.2,
+                  color: 'var(--text-secondary)',
+                  lineHeight: 1.45,
+                  ...(isExpanded
+                    ? {}
+                    : {
+                        display: '-webkit-box',
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: 'vertical',
+                        overflow: 'hidden',
+                      }),
+                }}
+              >
                 {item.description}
               </p>
 
-              {dualPath && sel && (
-                <ApplianceOptionGroups
-                  compact={true}
-                  control={sel.control}
-                  monitor={sel.monitor}
-                  controlGpio={14}
-                  monitorGpio={previewMonGpio}
-                  onChangeControl={(nextCtrl) =>
-                    setRetrofitSelections((prev) => ({
-                      ...prev,
-                      [item.id]: { control: nextCtrl, monitor: sel.monitor },
-                    }))
-                  }
-                  onChangeMonitor={(nextMon) =>
-                    setRetrofitSelections((prev) => ({
-                      ...prev,
-                      [item.id]: { control: sel.control, monitor: nextMon },
-                    }))
-                  }
-                />
-              )}
+              {/* Compact Collapsed Action Bar (Default — Keeps Search Clean!) */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', marginTop: isExpanded ? 0 : 'auto', paddingTop: 2 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${isExpanded ? 'btn-primary' : ''}`}
+                  onClick={() => toggleExpanded(item.id)}
+                >
+                  {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  {isExpanded
+                    ? 'Hide Wiring & Options'
+                    : dualPath
+                      ? 'Expand Options, Visual Wiring & Parts'
+                      : 'Expand Visual Wiring & Pin Guide'}
+                </button>
 
-              {plan ? (
-                <div className="pin-badges">
-                  {plan.combinedActivePins.map((p) => (
-                    <span key={`${p.role}-${p.gpio}`} className="pin-pill mono">
-                      GP{p.gpio} · {p.role} ({p.mode})
-                    </span>
-                  ))}
-                </div>
-              ) : item.pin_requirements.length > 0 ? (
-                <div className="pin-badges">
-                  {item.pin_requirements.map((req) => (
-                    <span key={req.role} className="pin-pill mono">
-                      GP{req.recommended_gpio} · {req.role} ({req.mode})
-                    </span>
-                  ))}
-                </div>
-              ) : (
-                <div className="pin-badges">
-                  <span className="pin-pill mono" style={{ opacity: 0.85 }}>
-                    Inline / Power-Rail Part (attach onto any component pin)
-                  </span>
-                </div>
-              )}
-
-              <div className="callout" style={{ fontSize: 11.5, padding: '7px 10px' }}>
-                <strong>Wiring:</strong> {effectiveWiring}
-                {effectiveFormula && (
-                  <div className="mono" style={{ marginTop: 3, color: 'var(--amber-text)', fontSize: 11 }}>
-                    {effectiveFormula}
-                  </div>
+                {selectedDevice && selectedDevice.permissions.can_configure && (
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => {
+                      if (dualPath) {
+                        const chosen = retrofitSelections[item.id] ?? getDefaultRetrofitSelection(item);
+                        setPendingRetrofitSelection(item.id, chosen);
+                      }
+                      onAttachToDevice(selectedDevice, item);
+                    }}
+                  >
+                    <Cpu size={13} />
+                    {plan?.controlChannel && plan?.monitorChannel
+                      ? `Attach Both to ${selectedDevice.name}`
+                      : `Attach to ${selectedDevice.name}`}
+                  </button>
                 )}
               </div>
 
-              {effectiveGuide && effectiveGuide.length > 0 && (
-                <PinWiringGuide
-                  guide={effectiveGuide}
-                  activePins={plan ? plan.combinedActivePins : undefined}
-                  defaultOpen={false}
-                  compact={true}
-                />
-              )}
+              {/* Expanded Details: Options, Visual Wiring Schematic, Pin Guide, Inline Passives & Parts */}
+              {isExpanded && (
+                <>
+                  {dualPath && sel && (
+                    <ApplianceOptionGroups
+                      item={item}
+                      compact={true}
+                      control={sel.control}
+                      monitor={sel.monitor}
+                      controlGpio={14}
+                      monitorGpio={previewMonGpio}
+                      onChangeControl={(nextCtrl) =>
+                        setRetrofitSelections((prev) => ({
+                          ...prev,
+                          [item.id]: { control: nextCtrl, monitor: sel.monitor },
+                        }))
+                      }
+                      onChangeMonitor={(nextMon) =>
+                        setRetrofitSelections((prev) => ({
+                          ...prev,
+                          [item.id]: { control: sel.control, monitor: nextMon },
+                        }))
+                      }
+                    />
+                  )}
 
-              {inlineDefaults.length > 0 && (
-                <div className="companion-box">
-                  <div className="companion-header">
-                    <Zap size={11} />
-                    {plan
-                      ? `Inline Passives for Selected Options (${inlineDefaults.length})`
-                      : `Recommended Inline Passives (${inlineDefaults.length})`}
-                  </div>
-                  {inlineDefaults.map((inl) => (
-                    <div key={inl.id} style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-                      <strong style={{ color: 'var(--text-primary)' }}>
-                        {inl.quantity > 1 ? `${inl.quantity}× ` : ''}
-                        {inl.value || inl.name}
-                      </strong>{' '}
-                      <span className="mono" style={{ fontSize: 10, color: 'var(--accent)' }}>
-                        [{inl.placement.replace(/_/g, ' ')}]
-                      </span>{' '}
-                      — {inl.notes}
+                  {effectiveGuide && effectiveGuide.length > 0 && (
+                    <VisualWiringDiagram
+                      title={item.name}
+                      pinGuide={effectiveGuide}
+                      activePins={
+                        plan
+                          ? plan.combinedActivePins
+                          : item.pin_requirements.map((r) => ({
+                              role: r.role,
+                              gpio: r.recommended_gpio,
+                              mode: r.mode,
+                            }))
+                      }
+                      inlineComponents={inlineDefaults}
+                      retrofitPlan={plan}
+                      imageUrl={item.image_url}
+                      datasheetUrl={item.datasheet_url}
+                    />
+                  )}
+
+                  {plan ? (
+                    <div className="pin-badges">
+                      {plan.combinedActivePins.map((p) => (
+                        <span key={`${p.role}-${p.gpio}`} className="pin-pill mono">
+                          GP{p.gpio} · {p.role} ({p.mode})
+                        </span>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              )}
+                  ) : item.pin_requirements.length > 0 ? (
+                    <div className="pin-badges">
+                      {item.pin_requirements.map((req) => (
+                        <span key={req.role} className="pin-pill mono">
+                          GP{req.recommended_gpio} · {req.role} ({req.mode})
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="pin-badges">
+                      <span className="pin-pill mono" style={{ opacity: 0.85 }}>
+                        Inline / Power-Rail Part (attach onto any component pin)
+                      </span>
+                    </div>
+                  )}
 
-              {effectiveCompanions.length > 0 && (
-                <div className="companion-box">
-                  <div className="companion-header">
-                    <Layers size={11} />
-                    {plan
-                      ? `Required Parts & Modules for Selected Options (${effectiveCompanions.length})`
-                      : `Secondary / Companion Boards (${effectiveCompanions.length})`}
+                  <div className="callout" style={{ fontSize: 11.5, padding: '7px 10px' }}>
+                    <strong>Wiring:</strong> {effectiveWiring}
+                    {effectiveFormula && (
+                      <div className="mono" style={{ marginTop: 3, color: 'var(--amber-text)', fontSize: 11 }}>
+                        {effectiveFormula}
+                      </div>
+                    )}
                   </div>
-                  {effectiveCompanions.map((sub, idx) => (
-                    <div className="companion-item" key={idx}>
-                      <div className="companion-item-top">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                          <span className={sub.required ? 'badge-required' : 'badge-optional'}>
-                            {sub.required ? 'Required' : 'Optional'}
-                          </span>
-                          <strong style={{ fontSize: 11.5 }}>{sub.name}</strong>
+
+                  {effectiveGuide && effectiveGuide.length > 0 && (
+                    <PinWiringGuide
+                      guide={effectiveGuide}
+                      activePins={plan ? plan.combinedActivePins : undefined}
+                      defaultOpen={true}
+                      compact={true}
+                    />
+                  )}
+
+                  {inlineDefaults.length > 0 && (
+                    <div className="companion-box">
+                      <div className="companion-header">
+                        <Zap size={11} />
+                        {plan
+                          ? `Inline Passives for Selected Options (${inlineDefaults.length})`
+                          : `Recommended Inline Passives (${inlineDefaults.length})`}
+                      </div>
+                      {inlineDefaults.map((inl) => (
+                        <div key={inl.id} style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                          <strong style={{ color: 'var(--text-primary)' }}>
+                            {inl.quantity > 1 ? `${inl.quantity}× ` : ''}
+                            {inl.value || inl.name}
+                          </strong>{' '}
+                          <span className="mono" style={{ fontSize: 10, color: 'var(--accent)' }}>
+                            [{inl.placement.replace(/_/g, ' ')}]
+                          </span>{' '}
+                          — {inl.notes}
                         </div>
-                        {sub.purchase_url && (
-                          <a
-                            href={sub.purchase_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="buy-link"
-                            style={{ fontSize: 10, padding: '1px 6px' }}
-                          >
-                            {sub.vendor ?? 'Buy'} <ExternalLink size={10} />
-                          </a>
-                        )}
-                      </div>
-                      <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-                        {sub.connection}
-                      </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              )}
+                  )}
 
-              {selectedDevice && selectedDevice.permissions.can_configure && (
-                <button
-                  className="btn btn-sm"
-                  style={{ marginTop: 'auto', alignSelf: 'flex-start' }}
-                  onClick={() => {
-                    if (dualPath && sel) {
-                      setPendingRetrofitSelection(item.id, sel);
-                    }
-                    onAttachToDevice(selectedDevice, item);
-                  }}
-                >
-                  <Cpu size={13} />
-                  {plan?.controlChannel && plan?.monitorChannel
-                    ? `Attach Both Channels to ${selectedDevice.name}`
-                    : `Attach to ${selectedDevice.name}`}
-                </button>
+                  {effectiveCompanions.length > 0 && (
+                    <div className="companion-box">
+                      <div className="companion-header">
+                        <Layers size={11} />
+                        {plan
+                          ? `Required Parts & Modules for Selected Options (${effectiveCompanions.length})`
+                          : `Secondary / Companion Boards (${effectiveCompanions.length})`}
+                      </div>
+                      {effectiveCompanions.map((sub, idx) => (
+                        <div className="companion-item" key={idx}>
+                          <div className="companion-item-top">
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                              <span className={sub.required ? 'badge-required' : 'badge-optional'}>
+                                {sub.required ? 'Required' : 'Optional'}
+                              </span>
+                              <strong style={{ fontSize: 11.5 }}>{sub.name}</strong>
+                            </div>
+                            {sub.purchase_url && (
+                              <a
+                                href={sub.purchase_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="buy-link"
+                                style={{ fontSize: 10, padding: '1px 6px' }}
+                              >
+                                {sub.vendor ?? 'Buy'} <ExternalLink size={10} />
+                              </a>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                            {sub.connection}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           );

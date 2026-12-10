@@ -12,6 +12,7 @@ import {
   Gauge,
   Layers,
   Lock,
+  PanelRightClose,
   Pencil,
   Plus,
   Power,
@@ -41,6 +42,7 @@ import type {
 import { PicoPinout } from './PicoPinout';
 import { PinWiringGuide } from './PinWiringGuide';
 import { TrendChart } from './TrendChart';
+import { VisualWiringDiagram } from './VisualWiringDiagram';
 
 interface DevicePanelProps {
   device: Device | null;
@@ -58,6 +60,7 @@ interface DevicePanelProps {
   onDeleteDevice: (deviceId: string) => void;
   onReplaceDevice: (device: Device) => void;
   onDeviceUpdated?: (device: Device) => void;
+  onCollapse?: () => void;
 }
 
 export const DevicePanel: React.FC<DevicePanelProps> = ({
@@ -76,6 +79,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   onDeleteDevice,
   onReplaceDevice,
   onDeviceUpdated,
+  onCollapse,
 }) => {
   const [tab, setTab] = useState<'controls' | 'trends' | 'tools'>('controls');
   const [drawerOpen, setDrawerOpen] = useState(true);
@@ -193,7 +197,17 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
 
   if (!device) {
     return (
-      <aside className="side-panel" style={{ justifyContent: 'center', alignItems: 'center', padding: 28 }}>
+      <aside className="side-panel" style={{ position: 'relative', justifyContent: 'center', alignItems: 'center', padding: 28 }}>
+        {onCollapse && (
+          <button
+            className="btn btn-icon btn-ghost"
+            style={{ position: 'absolute', top: 10, right: 10 }}
+            title="Collapse sidebar"
+            onClick={onCollapse}
+          >
+            <PanelRightClose size={15} />
+          </button>
+        )}
         <Cpu size={32} color="#64748b" />
         <p style={{ color: 'var(--text-secondary)', fontSize: 13.5, textAlign: 'center', marginTop: 12 }}>
           Select a Raspberry Pi node on the map to inspect its controls, attached hardware, GPIO pinout, and trends.
@@ -391,21 +405,32 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
               </div>
             </div>
 
-            {canConfigure && (
-              <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-                <button className="btn btn-icon btn-ghost" title="Rename / Room" onClick={startEditMeta}>
-                  <Edit3 size={14} />
-                </button>
+            <div style={{ display: 'flex', gap: 4, flexShrink: 0, alignItems: 'center' }}>
+              {canConfigure && (
+                <>
+                  <button className="btn btn-icon btn-ghost" title="Rename / Room" onClick={startEditMeta}>
+                    <Edit3 size={14} />
+                  </button>
+                  <button
+                    className="btn btn-sm btn-primary"
+                    onClick={() => onAddComponent(device)}
+                    title="Assign new hardware or purpose to pins"
+                  >
+                    <Plus size={14} />
+                    Add Hardware
+                  </button>
+                </>
+              )}
+              {onCollapse && (
                 <button
-                  className="btn btn-sm btn-primary"
-                  onClick={() => onAddComponent(device)}
-                  title="Assign new hardware or purpose to pins"
+                  className="btn btn-icon btn-ghost"
+                  title="Collapse device sidebar"
+                  onClick={onCollapse}
                 >
-                  <Plus size={14} />
-                  Add Hardware
+                  <PanelRightClose size={15} />
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -995,7 +1020,16 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                             })}
                           </div>
                           {catItem?.pin_guide && catItem.pin_guide.length > 0 && (
-                            <div style={{ marginTop: 4 }}>
+                            <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              <VisualWiringDiagram
+                                title={comp.hardware_label}
+                                pinGuide={catItem.pin_guide}
+                                activePins={comp.pins}
+                                inlineComponents={inlineParts}
+                                imageUrl={catItem.image_url}
+                                datasheetUrl={catItem.datasheet_url}
+                                compact={true}
+                              />
                               <PinWiringGuide
                                 guide={catItem.pin_guide}
                                 activePins={comp.pins}

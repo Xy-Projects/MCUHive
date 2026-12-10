@@ -8,6 +8,7 @@ import {
   Globe,
   LogOut,
   Map as MapIcon,
+  PanelRightOpen,
   Plus,
   Settings,
   Sparkles,
@@ -80,6 +81,7 @@ export default function App() {
   const [activeSiteId, setActiveSiteId] = useState<string | null>(null);
 
   const [tab, setTab] = useState<TopTab>('map');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
@@ -644,7 +646,7 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="workspace">
+      <main className="workspace" style={{ position: 'relative' }}>
         {tab === 'map' && (
           <>
             <DeviceMap
@@ -653,7 +655,10 @@ export default function App() {
               groups={siteGroups}
               selectedId={selectedDevice?.id ?? null}
               canSeedDemo={user.is_owner}
-              onSelect={(id) => setSelectedId(id)}
+              onSelect={(id) => {
+                setSelectedId(id);
+                setSidebarCollapsed(false);
+              }}
               onMoveDevice={handleMoveDevice}
               onOpenProvision={() => setShowProvision(true)}
               onOpenFloorplan={() => setShowFloorplan(true)}
@@ -662,28 +667,50 @@ export default function App() {
               onSeedDemo={handleSeedDemo}
               seedingDemo={seedingDemo}
             />
-            <DevicePanel
-              device={selectedDevice}
-              siteTelemetryMs={activeSite?.telemetry_interval_ms}
-              catalog={catalog}
-              validGpios={validGpios}
-              telemetry={selectedDevice ? telemetryByDevice[selectedDevice.id] ?? [] : []}
-              trendWindow={trendWindow}
-              onTrendWindowChange={setTrendWindow}
-              onSendCommand={handleSendCommand}
-              onAddComponent={(dev) => setWizardTarget({ device: dev, editing: null })}
-              onEditComponent={(dev, comp) => setWizardTarget({ device: dev, editing: comp })}
-              onDeleteComponent={handleDeleteComponent}
-              onUpdateDeviceMeta={handleUpdateDeviceMeta}
-              onDeleteDevice={handleDeleteDevice}
-              onReplaceDevice={(dev) => {
-                setReplaceTarget(dev);
-                setShowProvision(true);
-              }}
-              onDeviceUpdated={(updated) => {
-                setDevices((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
-              }}
-            />
+            {sidebarCollapsed ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setSidebarCollapsed(false)}
+                title="Expand Device Inspector Sidebar"
+                style={{
+                  position: 'absolute',
+                  top: 14,
+                  right: 14,
+                  zIndex: 25,
+                  boxShadow: '0 6px 18px rgba(0, 0, 0, 0.35)',
+                  background: 'var(--bg-surface)',
+                  borderColor: 'var(--accent)',
+                }}
+              >
+                <PanelRightOpen size={14} color="var(--accent)" />
+                <span>{selectedDevice ? selectedDevice.name : 'Device Panel'}</span>
+              </button>
+            ) : (
+              <DevicePanel
+                device={selectedDevice}
+                siteTelemetryMs={activeSite?.telemetry_interval_ms}
+                catalog={catalog}
+                validGpios={validGpios}
+                telemetry={selectedDevice ? telemetryByDevice[selectedDevice.id] ?? [] : []}
+                trendWindow={trendWindow}
+                onTrendWindowChange={setTrendWindow}
+                onSendCommand={handleSendCommand}
+                onAddComponent={(dev) => setWizardTarget({ device: dev, editing: null })}
+                onEditComponent={(dev, comp) => setWizardTarget({ device: dev, editing: comp })}
+                onDeleteComponent={handleDeleteComponent}
+                onUpdateDeviceMeta={handleUpdateDeviceMeta}
+                onDeleteDevice={handleDeleteDevice}
+                onReplaceDevice={(dev) => {
+                  setReplaceTarget(dev);
+                  setShowProvision(true);
+                }}
+                onDeviceUpdated={(updated) => {
+                  setDevices((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+                }}
+                onCollapse={() => setSidebarCollapsed(true)}
+              />
+            )}
           </>
         )}
 

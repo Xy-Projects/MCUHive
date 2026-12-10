@@ -1,13 +1,14 @@
 import React from 'react';
 import { Check, Cpu, Eye, Zap } from 'lucide-react';
 import {
-  CONTROL_OPTIONS,
-  MONITOR_OPTIONS,
+  getDomainOptionConfig,
   type ControlOption,
   type MonitorOption,
 } from '../applianceRetrofit';
+import type { CatalogHardware } from '../types';
 
 interface ApplianceOptionGroupsProps {
+  item: CatalogHardware;
   control: ControlOption;
   monitor: MonitorOption;
   onChangeControl: (next: ControlOption) => void;
@@ -18,6 +19,7 @@ interface ApplianceOptionGroupsProps {
 }
 
 export const ApplianceOptionGroups: React.FC<ApplianceOptionGroupsProps> = ({
+  item,
   control,
   monitor,
   onChangeControl,
@@ -26,8 +28,9 @@ export const ApplianceOptionGroups: React.FC<ApplianceOptionGroupsProps> = ({
   monitorGpio = 26,
   compact = false,
 }) => {
-  const activeCtrl = CONTROL_OPTIONS.find((o) => o.id === control);
-  const activeMon = MONITOR_OPTIONS.find((o) => o.id === monitor);
+  const cfg = getDomainOptionConfig(item);
+  const activeCtrl = cfg.controlOptions.find((o) => o.id === control);
+  const activeMon = cfg.monitorOptions.find((o) => o.id === monitor);
   const channelCount = (control !== 'none' ? 1 : 0) + (monitor !== 'none' ? 1 : 0);
 
   return (
@@ -54,7 +57,7 @@ export const ApplianceOptionGroups: React.FC<ApplianceOptionGroupsProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <Cpu size={13} color="#38bdf8" />
           <strong style={{ fontSize: compact ? 11.8 : 12.8, color: '#38bdf8' }}>
-            Configure Retrofit Options (Combine Start Control + Monitoring)
+            Configure Retrofit Options (Combine Control + Monitoring)
           </strong>
         </div>
         <span
@@ -71,7 +74,7 @@ export const ApplianceOptionGroups: React.FC<ApplianceOptionGroupsProps> = ({
         </span>
       </div>
 
-      {/* Group 1: Start Button / Power Control */}
+      {/* Group 1: Control / Trigger */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
         <div
           style={{
@@ -81,16 +84,17 @@ export const ApplianceOptionGroups: React.FC<ApplianceOptionGroupsProps> = ({
             display: 'flex',
             alignItems: 'center',
             gap: 5,
+            flexWrap: 'wrap',
           }}
         >
           <Zap size={11} color="var(--amber-text)" />
-          <span>1. Start Button / Power Control</span>
+          <span>{cfg.controlGroupTitle}</span>
           <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>
-            — pick how your Pico starts or switches this appliance
+            — {cfg.controlGroupSubtitle}
           </span>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-          {CONTROL_OPTIONS.map((opt) => {
+          {cfg.controlOptions.map((opt) => {
             const selected = control === opt.id;
             const disabled = opt.id === 'none' && monitor === 'none';
             return (
@@ -100,13 +104,13 @@ export const ApplianceOptionGroups: React.FC<ApplianceOptionGroupsProps> = ({
                 disabled={disabled}
                 className={`btn btn-sm ${selected ? 'btn-primary' : ''}`}
                 style={{
-                  fontSize: compact ? 10.8 : 11.5,
+                  fontSize: compact ? 10.6 : 11.4,
                   padding: compact ? '4px 8px' : '5px 10px',
                   opacity: disabled ? 0.45 : 1,
                 }}
                 title={
                   disabled
-                    ? 'Select a Monitoring option first before setting Start Button to None'
+                    ? 'Select a Monitoring option first before setting Control to None'
                     : opt.summary
                 }
                 onClick={() => onChangeControl(opt.id)}
@@ -136,7 +140,7 @@ export const ApplianceOptionGroups: React.FC<ApplianceOptionGroupsProps> = ({
         )}
       </div>
 
-      {/* Group 2: Monitoring / Cycle-Complete Alert */}
+      {/* Group 2: Monitoring */}
       <div
         style={{
           display: 'flex',
@@ -154,16 +158,17 @@ export const ApplianceOptionGroups: React.FC<ApplianceOptionGroupsProps> = ({
             display: 'flex',
             alignItems: 'center',
             gap: 5,
+            flexWrap: 'wrap',
           }}
         >
           <Eye size={11} color="var(--emerald)" />
-          <span>2. Cycle Monitoring (&ldquo;Ready!&rdquo; Alert)</span>
+          <span>{cfg.monitorGroupTitle}</span>
           <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>
-            — optional; combines with any Start Button option above
+            — {cfg.monitorGroupSubtitle}
           </span>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-          {MONITOR_OPTIONS.map((opt) => {
+          {cfg.monitorOptions.map((opt) => {
             const selected = monitor === opt.id;
             const disabled = opt.id === 'none' && control === 'none';
             return (
@@ -173,13 +178,13 @@ export const ApplianceOptionGroups: React.FC<ApplianceOptionGroupsProps> = ({
                 disabled={disabled}
                 className={`btn btn-sm ${selected ? 'btn-emerald' : ''}`}
                 style={{
-                  fontSize: compact ? 10.8 : 11.5,
+                  fontSize: compact ? 10.6 : 11.4,
                   padding: compact ? '4px 8px' : '5px 10px',
                   opacity: disabled ? 0.45 : 1,
                 }}
                 title={
                   disabled
-                    ? 'Select a Start Button option first before setting Monitoring to None'
+                    ? 'Select a Control option first before setting Monitoring to None'
                     : opt.summary
                 }
                 onClick={() => onChangeMonitor(opt.id)}
@@ -224,17 +229,25 @@ export const ApplianceOptionGroups: React.FC<ApplianceOptionGroupsProps> = ({
         <strong style={{ color: 'var(--text-primary)' }}>Live Wiring &amp; Parts Plan:</strong>{' '}
         {control !== 'none' && (
           <span>
-            Start Control = <span className="mono" style={{ color: '#38bdf8' }}>{activeCtrl?.shortLabel}</span> (GP{controlGpio})
+            Control ={' '}
+            <span className="mono" style={{ color: '#38bdf8' }}>
+              {activeCtrl?.shortLabel}
+            </span>{' '}
+            (GP{controlGpio})
           </span>
         )}
         {control !== 'none' && monitor !== 'none' && <span> + </span>}
         {monitor !== 'none' && (
           <span>
-            Monitoring = <span className="mono" style={{ color: 'var(--emerald)' }}>{activeMon?.shortLabel}</span> (GP{monitorGpio})
+            Monitoring ={' '}
+            <span className="mono" style={{ color: 'var(--emerald)' }}>
+              {activeMon?.shortLabel}
+            </span>{' '}
+            (GP{monitorGpio})
           </span>
         )}
         {' — '}
-        Pin guide &amp; parts list below update automatically.
+        Visual diagram, pin guide &amp; parts list below update automatically.
       </div>
     </div>
   );

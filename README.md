@@ -1,18 +1,20 @@
 # MCUHive
 
+> **Crowd source your automation.**
 > Website: **[mcuhive.net](https://mcuhive.net)** · Source: **[github.com/Xy-Projects/MCUHive](https://github.com/Xy-Projects/MCUHive)**
 
 A self-hosted central control suite for provisioning, mapping, monitoring, and automating fleets of Raspberry Pi and microcontroller devices — starting with **Raspberry Pi Pico W** and **Pico 2 W**.
 
-See [ROADMAP.md](ROADMAP.md) for planned features, architecture decisions, known bugs, and fixes.
+See [ROADMAP.md](ROADMAP.md) for planned features, architecture decisions, known bugs, and release notes.
 
 ## Architecture
 
-- **`server/`** — Single-binary Rust (`axum` + `tokio` + embedded WAL-mode `rusqlite` SQLite) hub serving REST APIs, real-time device WebSockets (`/ws/device`), live browser UI WebSockets (`/ws/ui`), the verified Hardware Catalog (24 built-in parts + custom JSON packs), non-linear calibration curves, closed-loop automation, alerts (Webhook / Discord / ntfy / SMTP), Audit Log, and the compiled web UI.
-- **`web/`** — TypeScript (`React 19` + `Vite`) web control suite featuring custom floorplan & room-zone Device Maps, dynamic Control Panels, expandable Hardware & GPIO Pinout drawers, Guided Hardware Setup Wizard, multi-device Trend Charts with CSV/JSON export, Visual Automation Rule Builder, Alerts & Audit views, and browser **WebSerial / UF2 Provisioning**.
-- **`firmware/pico-micropython/`** — MicroPython base agent (`main.py`, `ws_client.py`, `drivers.py`) for Raspberry Pi Pico W (RP2040) and Pico 2 W (RP2350) with hardware watchdog (`machine.WDT`), crash diagnostics, and on-flash disconnected failsafes (`failsafe.json`).
+- **`server/`** — Single-binary Rust (`axum` + `tokio` + embedded WAL-mode `rusqlite` SQLite) hub serving REST APIs, real-time device WebSockets (`/ws/device`), live browser UI WebSockets (`/ws/ui`), a **14,000+ part Hardware & Consumer Appliance Catalog** indexed across 16 open community sources (with trust tiers, electrical validation API, custom JSON catalog packs, and 19 interfacing circuit recipes), non-linear calibration curves, closed-loop automation & daily scheduled timers, cycle-complete & threshold alerts (Webhook / Discord / ntfy / SMTP), Audit Log, and the compiled web UI.
+- **`web/`** — TypeScript (`React 19` + `Vite`) web control suite featuring custom floorplan & room-zone Device Maps with a collapsible inspector sidebar, dynamic Control Panels, interactive **Visual Pin & Contact Wiring Maps**, grouped multi-select Appliance Retrofit options (Control + Monitoring), Guided Hardware Setup Wizard, multi-device Trend Charts with CSV/JSON export, Visual Automation Rule Builder, Alerts & Audit views, and browser **WebSerial / UF2 Provisioning**.
+- **`firmware/pico-micropython/`** — MicroPython base agent (`main.py`, `ws_client.py`, `drivers.py`) for Raspberry Pi Pico W (RP2040) and Pico 2 W (RP2350) with 25+ native I2C/1-Wire/Ultrasonic/AC-RMS/50 Hz Servo drivers, hardware-timed momentary button-tap pulses (`pulse_ms`), chunked over-Wi-Fi OTA updates, hardware watchdog (`machine.WDT`), crash diagnostics, and on-flash disconnected failsafes (`failsafe.json`).
 - **`firmware/simulator/`** — Zero-dependency Python 3 virtual Pico fleet simulator (`sim_pico.py`) with coupled fan/temperature physics for testing without physical boards.
-- **`deploy/`** — Production Ubuntu bootstrap (`setup-ubuntu.sh`), Nginx + Certbot HTTPS/WSS virtual hosts, hardened `systemd` unit, and automated `deploy.sh` + GitHub Actions CI/CD.
+- **`scripts/`** — Reproducible multi-source hardware catalog builder (`build_catalog.py`), pin-first wiring intelligence (`pin_intelligence.py`), and automated electrical validation gate (`validate_catalog.py`).
+- **`deploy/`** — Reference self-hosting templates for running MCUHive on an Ubuntu Linux server or Raspberry Pi behind Nginx HTTPS/WSS and `systemd`.
 
 ## Local Quickstart
 
@@ -39,26 +41,29 @@ python firmware/simulator/sim_pico.py --username owner --password yourpassword
 
 ### 4. Provision a Real Raspberry Pi Pico W / Pico 2 W
 1. Open your MCUHive hub in Chrome or Edge and click **Adopt Pico**.
-2. Enter your device name, room, 2.4 GHz Wi-Fi credentials, and hub WebSocket URL (`ws://<lan-ip>:8080/ws/device` or `wss://xy.mcuhive.net/ws/device`).
+2. Enter your device name, room, 2.4 GHz Wi-Fi credentials, and your hub's WebSocket URL (e.g., `ws://<your-lan-ip>:8080/ws/device` or `wss://hub.example.com/ws/device`).
 3. Flash the official MicroPython `.uf2` (or patch a single zero-touch `.uf2`), then click **Connect Pico via WebSerial & Deploy** to push `config.json`, `ws_client.py`, `drivers.py`, and `main.py` over USB and reboot.
-4. Power the Pico anywhere on Wi-Fi — it will appear online on your site map automatically.
+4. Power the Pico anywhere on Wi-Fi — it appears online on your site map automatically, and you can inspect live USB serial logs or push future firmware updates over Wi-Fi (OTA).
 
-## Automated Ubuntu Cloud Hosting (`mcuhive.net` + `xy.mcuhive.net`)
+## Self-Hosting on Linux (HTTPS / WSS)
 
-Both the public landing site (**`mcuhive.net`** from the separate private `Xy-Projects/MCUHive-Web` repo) and your personal MCUHive hub (**`xy.mcuhive.net`**) can run together on a single Ubuntu 22.04/24.04 cloud server behind **Nginx + Certbot (HTTPS/WSS) + systemd**:
+MCUHive compiles to a single Rust binary with embedded SQLite and static assets, making it easy to self-host on a home server, Raspberry Pi, or cloud VPS behind any reverse proxy (Nginx, Caddy, Traefik) with WebSocket upgrade headers for `/ws/device` and `/ws/ui`:
 
-1. **Point DNS A Records** for `mcuhive.net`, `www.mcuhive.net`, and `xy.mcuhive.net` to your Ubuntu server's public IP.
-2. **Run the One-Time Bootstrap Script** on the Ubuntu machine:
+1. **Build the release binary and frontend:**
    ```bash
-   git clone https://github.com/Xy-Projects/MCUHive.git /tmp/mcuhive-boot
-   sudo CERTBOT_EMAIL="you@example.com" bash /tmp/mcuhive-boot/deploy/setup-ubuntu.sh
-   rm -rf /tmp/mcuhive-boot
+   cd web && npm ci && npm run build
+   cd ../server && cargo build --release
    ```
-3. **Enable Automatic GitHub Actions CI/CD Deploys**:
-   - Generate a dedicated SSH deploy key (`ssh-keygen -t ed25519 -f mcuhive_deploy -N ""`) and append `mcuhive_deploy.pub` to `/home/mcuhive/.ssh/authorized_keys` on the Ubuntu server.
-   - Add these GitHub Actions Secrets to **both** `Xy-Projects/MCUHive` and `Xy-Projects/MCUHive-Web`:
-     - `DEPLOY_HOST` — your Ubuntu server IP or `mcuhive.net`
-     - `DEPLOY_USER` — `mcuhive`
-     - `DEPLOY_SSH_KEY` — contents of private key `mcuhive_deploy`
-   - Every push to `main` on `MCUHive` automatically runs tests, builds, restarts `mcuhive.service`, and verifies `/api/health`.
-   - Every push to `main` on `MCUHive-Web` automatically syncs `public/` straight to `/var/www/mcuhive-web`.
+2. **Run with persistent storage and a secret key:**
+   ```bash
+   export MCUHIVE_ADDR="127.0.0.1:8080"
+   export MCUHIVE_DB="/var/lib/mcuhive/mcuhive.db"
+   export MCUHIVE_WEB_DIST="/opt/mcuhive/web/dist"
+   export MCUHIVE_SECRET_KEY="$(openssl rand -hex 32)"
+   /opt/mcuhive/server/target/release/mcuhive-server
+   ```
+3. **Terminate TLS at your reverse proxy** (`https://hub.example.com`) and forward `/ws/device` and `/ws/ui` with `Upgrade` and `Connection: upgrade` headers. Reference `systemd` and Nginx templates are provided in `deploy/`.
+
+## Community Hardware Catalog Packs
+
+MCUHive ships with **14,000+ parts** aggregated from open community libraries (KiCad, Fritzing, iFixit, Blakadder, OpenBeken, ESPHome, Adafruit, SparkFun, Pimoroni, M5Stack, The Pi Hut, and more). Owners can also export/import validated JSON catalog packs (`GET /api/catalog/template`, `POST /api/catalog/validate`, `POST /api/catalog/custom/import`) to share verified pinouts, inline circuits, and appliance retrofits with others.

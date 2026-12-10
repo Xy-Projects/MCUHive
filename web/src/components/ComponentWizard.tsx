@@ -20,12 +20,14 @@ import {
   consumePendingRetrofitSelection,
   getDefaultRetrofitSelection,
   isMonitorAdcOption,
+  isMonitorDualPinOption,
   supportsDualPathRetrofit,
   type ControlOption,
   type MonitorOption,
 } from '../applianceRetrofit';
 import { ApplianceOptionGroups } from './ApplianceOptionGroups';
 import { PinWiringGuide } from './PinWiringGuide';
+import { VisualWiringDiagram } from './VisualWiringDiagram';
 import type {
   CalibrationCurve,
   CatalogFacet,
@@ -288,6 +290,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   const [retrofitControl, setRetrofitControl] = useState<ControlOption>('opto');
   const [retrofitMonitor, setRetrofitMonitor] = useState<MonitorOption>('none');
   const [monitorGpio, setMonitorGpio] = useState<number>(26);
+  const [monitorEchoGpio, setMonitorEchoGpio] = useState<number>(17);
   const [monitorName, setMonitorName] = useState<string>('');
 
   // Non-linear calibration helper state
@@ -329,8 +332,10 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
       retrofitMonitor,
       ctrlGpio,
       monGpio,
+      (p) => p,
+      monitorEchoGpio,
     );
-  }, [isDualPathAppliance, selectedCatalog, retrofitControl, retrofitMonitor, pins, monitorGpio]);
+  }, [isDualPathAppliance, selectedCatalog, retrofitControl, retrofitMonitor, pins, monitorGpio, monitorEchoGpio]);
 
   const applyRetrofitSelection = useCallback(
     (
@@ -366,6 +371,11 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
               (g) => !occupiedGpios.has(g) && g !== freeDigital,
             ) ?? 16;
 
+      const freeEchoPin =
+        [17, 18, 19, 16, 15, 13, 12, 20, 21, 22, 6, 7, 8, 9].find(
+          (g) => !occupiedGpios.has(g) && g !== freeDigital && g !== freeMonitorPin,
+        ) ?? 17;
+
       const plan = buildApplianceRetrofitPlan(
         item,
         nextCtrl,
@@ -373,6 +383,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
         freeDigital,
         freeMonitorPin,
         (prefix) => `${prefix}_${makeInlineId()}`,
+        freeEchoPin,
       );
 
       setRetrofitControl(nextCtrl);
@@ -390,6 +401,9 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
       }
       if (plan.monitorChannel) {
         setMonitorGpio(plan.monitorChannel.pins[0]?.gpio ?? freeMonitorPin);
+        if (plan.monitorChannel.pins[1]) {
+          setMonitorEchoGpio(plan.monitorChannel.pins[1].gpio);
+        }
         setMonitorName(plan.monitorChannel.name);
       }
       setWiringHint(plan.wiringSummary);
@@ -862,8 +876,19 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
 
       if (hasCompanionMonitor && liveRetrofitPlan?.monitorChannel) {
         const mon = liveRetrofitPlan.monitorChannel;
-        const monPinMode = mon.pins[0]?.mode ?? 'adc';
-        const monPinRole = monPinMode === 'digital_in' ? 'led_sense' : 'adc';
+        const isDual = isMonitorDualPinOption(retrofitMonitor);
+        const monPins: PinBinding[] = isDual
+          ? [
+              { role: 'trig', gpio: monitorGpio, mode: 'digital_out' },
+              { role: 'echo', gpio: monitorEchoGpio, mode: 'ultrasonic_echo' },
+            ]
+          : [
+              {
+                role: mon.pins[0]?.mode === 'digital_in' ? 'signal' : 'adc',
+                gpio: monitorGpio,
+                mode: mon.pins[0]?.mode ?? 'adc',
+              },
+            ];
         const monCatalogId =
           retrofitMonitor === 'optical_led'
             ? 'appliance_optical_led_sensor'
@@ -871,21 +896,30 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
               ? 'appliance_optocoupler_button_tapper'
               : retrofitMonitor === 'acs712'
                 ? 'acs712_20a_current'
-                : 'appliance_washer_dryer_monitor';
+                : retrofitMonitor === 'ultrasonic_level'
+                  ? 'hcsr04_ultrasonic'
+                  : retrofitMonitor === 'float_switch'
+                    ? 'appliance_sump_pump_monitor'
+                    : retrofitMonitor === 'reed_switch'
+                      ? 'reed_switch_door'
+                      : 'appliance_washer_dryer_monitor';
         const monPayload = {
           catalog_id: monCatalogId,
           name: (monitorName.trim() || mon.name).slice(0, 64),
           hardware_label: mon.hardwareLabel,
           kind: mon.kind,
-          pins: [{ role: monPinRole, gpio: monitorGpio, mode: monPinMode }],
+          pins: monPins,
           config: mon.config,
           secondary_unit: null,
-          inline_components: mon.inlineComponents.map((inl) => ({
-            ...inl,
-            id: makeInlineId(),
-            gpio: inl.pin_role === 'power' ? null : monitorGpio,
-            pin_role: inl.pin_role === 'power' ? 'power' : monPinRole,
-          })),
+          inline_components: mon.inlineComponents.map((inl) => {
+            const isEcho = inl.pin_role?.includes('echo');
+            return {
+              ...inl,
+              id: makeInlineId(),
+              gpio: inl.pin_role === 'power' ? null : isEcho ? monitorEchoGpio : monitorGpio,
+              pin_role: inl.pin_role === 'power' ? 'power' : isEcho ? 'echo' : monPins[0].role,
+            };
+          }),
         };
         updated = await api.addComponent(device.id, monPayload);
       }
@@ -1168,6 +1202,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
 
                   {isDualPathAppliance && (
                     <ApplianceOptionGroups
+                      item={selectedCatalog}
                       control={retrofitControl}
                       monitor={retrofitMonitor}
                       controlGpio={retrofitControl !== 'none' ? (pins[0]?.gpio ?? 14) : 14}
@@ -1242,25 +1277,38 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                       liveRetrofitPlan.monitorChannel
                         ? [
                             ...pins,
-                            {
-                              role: liveRetrofitPlan.monitorChannel.pins[0]?.role ?? 'monitor_adc',
-                              gpio: monitorGpio,
-                              mode: liveRetrofitPlan.monitorChannel.pins[0]?.mode ?? 'adc',
-                            },
+                            ...liveRetrofitPlan.monitorChannel.pins.map((mp, idx) => ({
+                              ...mp,
+                              gpio: idx === 0 ? monitorGpio : monitorEchoGpio,
+                            })),
                           ]
                         : pins;
+                    const effectiveInline = liveRetrofitPlan
+                      ? liveRetrofitPlan.combinedInline
+                      : inlineComponents;
                     if (!effectiveGuide || effectiveGuide.length === 0) return null;
                     return (
-                      <PinWiringGuide
-                        guide={effectiveGuide}
-                        activePins={effectiveActivePins}
-                        defaultOpen={true}
-                        title={
-                          liveRetrofitPlan
-                            ? 'Live Pin-by-Pin Wiring Guide (Updates with Your Selected Options Above)'
-                            : 'Pin-by-Pin Wiring Guide (Live Pico Pins, Straps & External Connections)'
-                        }
-                      />
+                      <>
+                        <VisualWiringDiagram
+                          title={selectedCatalog.name}
+                          pinGuide={effectiveGuide}
+                          activePins={effectiveActivePins}
+                          inlineComponents={effectiveInline}
+                          retrofitPlan={liveRetrofitPlan}
+                          imageUrl={selectedCatalog.image_url}
+                          datasheetUrl={selectedCatalog.datasheet_url}
+                        />
+                        <PinWiringGuide
+                          guide={effectiveGuide}
+                          activePins={effectiveActivePins}
+                          defaultOpen={true}
+                          title={
+                            liveRetrofitPlan
+                              ? 'Live Pin-by-Pin Wiring Guide (Updates with Your Selected Options Above)'
+                              : 'Pin-by-Pin Wiring Guide (Live Pico Pins, Straps & External Connections)'
+                          }
+                        />
+                      </>
                     );
                   })()}
 
@@ -1346,7 +1394,9 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                       <label>
                         {isMonitorAdcOption(retrofitMonitor)
                           ? 'Monitoring ADC Pin (GP26–GP28)'
-                          : 'Monitoring Digital GPIO Pin (PC817 Active-Low Pull-Up)'}
+                          : isMonitorDualPinOption(retrofitMonitor)
+                            ? 'Ultrasonic TRIG Pin'
+                            : 'Monitoring Digital GPIO Pin'}
                       </label>
                       <select
                         className="select mono"
@@ -1366,6 +1416,32 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                         })}
                       </select>
                     </div>
+                    {isMonitorDualPinOption(retrofitMonitor) && (
+                      <div className="field">
+                        <label>Ultrasonic ECHO Pin (via 2.2 kΩ / 3.3 kΩ Divider)</label>
+                        <select
+                          className="select mono"
+                          value={monitorEchoGpio}
+                          onChange={(e) => setMonitorEchoGpio(Number(e.target.value))}
+                        >
+                          {validGpios.map((g) => {
+                            const busy =
+                              occupiedGpios.get(g) ??
+                              (pins.some((p) => p.gpio === g)
+                                ? 'Channel 1'
+                                : g === monitorGpio
+                                  ? 'TRIG'
+                                  : undefined);
+                            return (
+                              <option key={g} value={g}>
+                                GP{g}
+                                {busy ? ` — busy (${busy})` : ''}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                    )}
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
                     <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Auto-included inline parts:</span>
