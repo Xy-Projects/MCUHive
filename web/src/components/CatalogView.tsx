@@ -20,6 +20,7 @@ import { api } from '../api';
 import {
   buildApplianceRetrofitPlan,
   getDefaultRetrofitSelection,
+  isMonitorAdcOption,
   setPendingRetrofitSelection,
   supportsDualPathRetrofit,
   type ControlOption,
@@ -515,9 +516,10 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           const sel = dualPath
             ? (retrofitSelections[item.id] ?? getDefaultRetrofitSelection(item))
             : null;
+          const previewMonGpio = sel && !isMonitorAdcOption(sel.monitor) ? 16 : 26;
           const plan =
             dualPath && sel
-              ? buildApplianceRetrofitPlan(item, sel.control, sel.monitor, 14, 26)
+              ? buildApplianceRetrofitPlan(item, sel.control, sel.monitor, 14, previewMonGpio)
               : null;
           const inlineDefaults = plan ? plan.combinedInline : (item.default_inline_components ?? []);
           const effectiveGuide = plan ? plan.combinedPinGuide : item.pin_guide;
@@ -717,7 +719,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   control={sel.control}
                   monitor={sel.monitor}
                   controlGpio={14}
-                  monitorGpio={26}
+                  monitorGpio={previewMonGpio}
                   onChangeControl={(nextCtrl) =>
                     setRetrofitSelections((prev) => ({
                       ...prev,

@@ -19,6 +19,7 @@ import {
   buildApplianceRetrofitPlan,
   consumePendingRetrofitSelection,
   getDefaultRetrofitSelection,
+  isMonitorAdcOption,
   supportsDualPathRetrofit,
   type ControlOption,
   type MonitorOption,
@@ -346,22 +347,31 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
           : [14, 15, 16, 17, 12, 13, 18, 19, 20, 21, 22, 2, 3, 6, 7].find(
               (g) => !occupiedGpios.has(g),
             ) ?? 14;
-      const freeAdc =
-        preferredMonGpio != null &&
-        [26, 27, 28].includes(preferredMonGpio) &&
-        !occupiedGpios.has(preferredMonGpio) &&
-        preferredMonGpio !== freeDigital
+      const needsAdcMonitor = isMonitorAdcOption(nextMon);
+      const freeMonitorPin = needsAdcMonitor
+        ? preferredMonGpio != null &&
+          [26, 27, 28].includes(preferredMonGpio) &&
+          !occupiedGpios.has(preferredMonGpio) &&
+          preferredMonGpio !== freeDigital
           ? preferredMonGpio
           : [26, 27, 28].find(
               (g) => !occupiedGpios.has(g) && g !== freeDigital,
-            ) ?? 26;
+            ) ?? 26
+        : preferredMonGpio != null &&
+          validGpios.includes(preferredMonGpio) &&
+          !occupiedGpios.has(preferredMonGpio) &&
+          preferredMonGpio !== freeDigital
+          ? preferredMonGpio
+          : [16, 17, 18, 19, 15, 13, 12, 20, 21, 22, 6, 7, 8, 9].find(
+              (g) => !occupiedGpios.has(g) && g !== freeDigital,
+            ) ?? 16;
 
       const plan = buildApplianceRetrofitPlan(
         item,
         nextCtrl,
         nextMon,
         freeDigital,
-        freeAdc,
+        freeMonitorPin,
         (prefix) => `${prefix}_${makeInlineId()}`,
       );
 
@@ -379,13 +389,13 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
         setInlineComponents(primary.inlineComponents);
       }
       if (plan.monitorChannel) {
-        setMonitorGpio(plan.monitorChannel.pins[0]?.gpio ?? freeAdc);
+        setMonitorGpio(plan.monitorChannel.pins[0]?.gpio ?? freeMonitorPin);
         setMonitorName(plan.monitorChannel.name);
       }
       setWiringHint(plan.wiringSummary);
       setFormulaHint(plan.formulaSummary);
     },
-    [occupiedGpios],
+    [occupiedGpios, validGpios],
   );
 
   // Debounce Step 1 catalog search
@@ -825,12 +835,12 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
       );
       if (hasCompanionMonitor) {
         if (pins.some((p) => p.gpio === monitorGpio)) {
-          setError(`Monitoring ADC pin GP${monitorGpio} conflicts with your Start Control pin — choose a different ADC pin (GP26–GP28).`);
+          setError(`Monitoring pin GP${monitorGpio} conflicts with your Start Control pin — choose a different free GPIO.`);
           setSaving(false);
           return;
         }
         if (occupiedGpios.has(monitorGpio)) {
-          setError(`Monitoring ADC pin GP${monitorGpio} is already used by ${occupiedGpios.get(monitorGpio)} — choose a free ADC pin.`);
+          setError(`Monitoring pin GP${monitorGpio} is already used by ${occupiedGpios.get(monitorGpio)} — choose a free GPIO.`);
           setSaving(false);
           return;
         }
@@ -853,22 +863,28 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
       if (hasCompanionMonitor && liveRetrofitPlan?.monitorChannel) {
         const mon = liveRetrofitPlan.monitorChannel;
         const monPinMode = mon.pins[0]?.mode ?? 'adc';
+        const monPinRole = monPinMode === 'digital_in' ? 'led_sense' : 'adc';
+        const monCatalogId =
+          retrofitMonitor === 'optical_led'
+            ? 'appliance_optical_led_sensor'
+            : retrofitMonitor === 'pcb_led_opto'
+              ? 'appliance_optocoupler_button_tapper'
+              : retrofitMonitor === 'acs712'
+                ? 'acs712_20a_current'
+                : 'appliance_washer_dryer_monitor';
         const monPayload = {
-          catalog_id:
-            retrofitMonitor === 'optical_led'
-              ? 'appliance_optical_led_sensor'
-              : 'appliance_washer_dryer_monitor',
+          catalog_id: monCatalogId,
           name: (monitorName.trim() || mon.name).slice(0, 64),
           hardware_label: mon.hardwareLabel,
           kind: mon.kind,
-          pins: [{ role: 'adc', gpio: monitorGpio, mode: monPinMode }],
+          pins: [{ role: monPinRole, gpio: monitorGpio, mode: monPinMode }],
           config: mon.config,
           secondary_unit: null,
           inline_components: mon.inlineComponents.map((inl) => ({
             ...inl,
             id: makeInlineId(),
             gpio: inl.pin_role === 'power' ? null : monitorGpio,
-            pin_role: inl.pin_role === 'power' ? 'power' : 'adc',
+            pin_role: inl.pin_role === 'power' ? 'power' : monPinRole,
           })),
         };
         updated = await api.addComponent(device.id, monPayload);
@@ -1227,7 +1243,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                         ? [
                             ...pins,
                             {
-                              role: 'monitor_adc',
+                              role: liveRetrofitPlan.monitorChannel.pins[0]?.role ?? 'monitor_adc',
                               gpio: monitorGpio,
                               mode: liveRetrofitPlan.monitorChannel.pins[0]?.mode ?? 'adc',
                             },
@@ -1327,17 +1343,24 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                       />
                     </div>
                     <div className="field">
-                      <label>Monitoring ADC Pin (GP26–GP28)</label>
+                      <label>
+                        {isMonitorAdcOption(retrofitMonitor)
+                          ? 'Monitoring ADC Pin (GP26–GP28)'
+                          : 'Monitoring Digital GPIO Pin (PC817 Active-Low Pull-Up)'}
+                      </label>
                       <select
                         className="select mono"
                         value={monitorGpio}
                         onChange={(e) => setMonitorGpio(Number(e.target.value))}
                       >
-                        {[26, 27, 28].map((g) => {
-                          const busy = occupiedGpios.get(g) ?? (pins.some((p) => p.gpio === g) ? 'Channel 1' : undefined);
+                        {(isMonitorAdcOption(retrofitMonitor) ? [26, 27, 28] : validGpios).map((g) => {
+                          const busy =
+                            occupiedGpios.get(g) ?? (pins.some((p) => p.gpio === g) ? 'Channel 1' : undefined);
                           return (
                             <option key={g} value={g}>
-                              GP{g} (ADC{g - 26}){busy ? ` — busy (${busy})` : ''}
+                              GP{g}
+                              {g >= 26 && g <= 28 ? ` (ADC${g - 26})` : ''}
+                              {busy ? ` — busy (${busy})` : ''}
                             </option>
                           );
                         })}

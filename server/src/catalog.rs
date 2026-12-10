@@ -2801,15 +2801,43 @@ pub fn interfacing_recipes() -> Vec<InterfacingRecipe> {
         },
         InterfacingRecipe {
             id: "appliance_led_optical_tap".into(),
-            name: "Non-Invasive Appliance 'Ready / Done' LED Optical Sensor Tap".into(),
+            name: "Monitoring Option A: Optical Ready-LED Sensor Tap (Non-Invasive LDR)".into(),
             category: "Home Appliances & Retrofits".into(),
             summary: "Reads a coffee pot, dishwasher, or oven indicator LED externally using an LDR divider taped over the bezel — zero mains contact or soldering inside the appliance.".into(),
-            when_to_use: "Use whenever an appliance lights up or turns off an LED to signal brew/cycle completion.".into(),
+            when_to_use: "Use whenever an appliance lights up or turns off an LED to signal brew/cycle completion and you prefer not to open the chassis.".into(),
             wiring_diagram: "Pico 3V3 ─[LDR over LED]─┬─▶ Pico GP26 (ADC0)\n                         ├─[10kΩ]── AGND\n                         └─[100nF]─ AGND (smooths PWM-dimmed LEDs)".into(),
             pin_mode_hint: Some("adc".into()),
             components: vec![
                 recipe_part_from_catalog("rec_ledtap_r", "passive_res_10k", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "voltage_divider", Some("adc"), 1, "Lower divider resistor from Pico GP26 to AGND."),
                 recipe_part_from_catalog("rec_ledtap_c", "passive_cap_100nf", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", Some("adc"), 1, "Filters PWM flicker on multiplexed appliance front-panel LEDs."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "pcb_led_optocoupler_tap".into(),
+            name: "Monitoring Option B: Direct PCB Status-LED Tap (PC817 Optocoupler — 5 kV Isolated)".into(),
+            category: "Home Appliances & Retrofits".into(),
+            summary: "Taps directly across an internal Brew/Ready indicator LED on an appliance control board via a 5 kV-isolated PC817 + 470 Ω resistor so the Pico stays safe from hot-chassis mains and the front-panel LED stays bright.".into(),
+            when_to_use: "Use when you are already opening the control panel and want a clean, light-tight digital input (1=ON, 0=OFF via scale=-1, offset=1) directly from an internal status LED.".into(),
+            wiring_diagram: "Appliance LED (+) ─[470Ω]─▶ PC817 Pin 1 | Pin 2 ─▶ Appliance LED (-)\n                           ═══ 5kV Optical Isolation ═══\nPico GP16 (digital_in PULL_UP) ◀─┬─ PC817 Pin 4 (C) | Pin 3 (E) ─▶ Pico GND\n                                 └─[100nF]─ Pico GND (PWM LED filter)".into(),
+            pin_mode_hint: Some("digital_in".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_pled_opto", "passive_basic_pc817", "PC817 / LTV-817 Optocoupler (4-Pin DIP, 5kV Isolation)", "other", "PC817", "inline_series", Some("led_sense"), 1, "Provides 5 kV galvanic isolation between appliance PCB LED and Pico GP16."),
+                recipe_part_from_catalog("rec_pled_r", "passive_res_470_ohm", "470 Ω 1/4W 1% Metal Film Resistor", "resistor", "470 Ω", "inline_series", Some("led_sense"), 1, "Limits PC817 IR LED current (~2–4 mA) so PC817 (1.2V Vf) does not dim or starve the appliance's own indicator LED."),
+                recipe_part_from_catalog("rec_pled_c", "passive_cap_100nf", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", Some("led_sense"), 1, "Filters PWM-dimmed/multiplexed front-panel LEDs into a steady digital state."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "acs712_inline_ac_current".into(),
+            name: "Monitoring Option D: Invasive Inline AC Current Sensor (ACS712-20A/30A + 5V→3.0V Divider)".into(),
+            category: "Home Appliances & Retrofits".into(),
+            summary: "Wires an ACS712 Hall-effect current sensor in series with the AC Live conductor inside an insulated enclosure, scaling its 0–5V output cleanly to 0–3.0V for Pico adc_ac_rms (scale=16.67 for 20A / 25.25 for 30A).".into(),
+            when_to_use: "Use when building an enclosed inline current monitor box instead of a split-core SCT-013 clamp. ALWAYS enclose bare AC screw terminals and NEVER skip the 2.2 kΩ / 3.3 kΩ Pico protection divider!".into(),
+            wiring_diagram: "AC Live (Hot) ─▶ ACS712 IP+ / IP- ─▶ Appliance (2.1 kVrms Hall Isolation — ENCLOSE!)\nPico 5V VBUS ─[100nF to GND]─▶ ACS712 VCC  |  ACS712 OUT ─[2.2kΩ]─┬─▶ Pico GP26 (adc_ac_rms)\n                                                                  [3.3kΩ]─ AGND".into(),
+            pin_mode_hint: Some("adc_ac_rms".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_acs_top", "passive_res_2_2k", "2.2 kΩ 1/4W 1% Metal Film Resistor", "resistor", "2.2 kΩ", "voltage_divider", Some("adc"), 1, "Mandatory upper 5V→3.0V divider resistor between ACS712 OUT and Pico ADC pin."),
+                recipe_part_from_catalog("rec_acs_bot", "passive_res_3_3k", "3.3 kΩ 1/4W 1% Metal Film Resistor", "resistor", "3.3 kΩ", "voltage_divider", Some("adc"), 1, "Lower divider resistor from Pico ADC pin to AGND (scales 2.5V center → 1.50V, 4.5V peak → 2.70V)."),
+                recipe_part_from_catalog("rec_acs_cap", "passive_cap_100nf", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", Some("power"), 1, "Local 5V supply decoupling capacitor across ACS712 VCC and GND."),
             ],
         },
         InterfacingRecipe {
@@ -2892,11 +2920,13 @@ mod tests {
             assert!(lm35.pin_guide.iter().any(|g| g.category == "gpio" && g.pin == "VOUT"));
         }
 
-        // Verify recipes resolve real catalog items (17 recipes including servo_button_pusher & optocoupler_button_tap)
+        // Verify recipes resolve real catalog items (19 recipes including PC817 PCB LED tap & inline ACS712)
         let recipes = interfacing_recipes();
-        assert!(recipes.len() >= 17, "Expected >= 17 recipes, got {}", recipes.len());
+        assert!(recipes.len() >= 19, "Expected >= 19 recipes, got {}", recipes.len());
         assert!(recipes.iter().any(|r| r.id == "servo_button_pusher"));
         assert!(recipes.iter().any(|r| r.id == "optocoupler_button_tap"));
+        assert!(recipes.iter().any(|r| r.id == "pcb_led_optocoupler_tap"));
+        assert!(recipes.iter().any(|r| r.id == "acs712_inline_ac_current"));
         assert!(recipes.iter().all(|r| !r.components.is_empty()));
 
         // Verify Ninja / iFixit consumer appliances & dual-path blueprints are searchable

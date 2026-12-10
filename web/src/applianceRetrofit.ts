@@ -9,7 +9,11 @@ import type {
 } from './types';
 
 export type ControlOption = 'none' | 'opto' | 'servo' | 'ac_relay';
-export type MonitorOption = 'none' | 'optical_led' | 'sct013';
+export type MonitorOption = 'none' | 'optical_led' | 'pcb_led_opto' | 'sct013' | 'acs712';
+
+export function isMonitorAdcOption(opt: MonitorOption): boolean {
+  return opt === 'optical_led' || opt === 'sct013' || opt === 'acs712';
+}
 
 export interface RetrofitOptionMeta<T extends string> {
   id: T;
@@ -58,16 +62,30 @@ export const MONITOR_OPTIONS: RetrofitOptionMeta<MonitorOption>[] = [
   {
     id: 'optical_led',
     shortLabel: 'Option A: Optical Ready-LED',
-    badge: 'Zero Contact · GL5528',
+    badge: 'Non-Invasive · GL5528',
     summary:
-      'Tape a photoresistor (LDR) + black tape over the Brew/Ready LED for zero-contact Cycle-Complete alerts.',
+      'Tape a photoresistor (LDR) + black tape over the external Brew/Ready LED for zero-contact Cycle-Complete alerts.',
+  },
+  {
+    id: 'pcb_led_opto',
+    shortLabel: 'Option B: Direct PCB LED Tap (PC817)',
+    badge: 'Internal · 5 kV Isolated',
+    summary:
+      'Tap directly across the internal Brew/Ready LED on the control board using a 5 kV-isolated PC817 optocoupler + 470 Ω resistor into a digital GPIO (keeps LED bright & Pico isolated).',
   },
   {
     id: 'sct013',
-    shortLabel: 'Option B: SCT-013 Current Clamp',
-    badge: 'AC Power Draw · Split Cord',
+    shortLabel: 'Option C: SCT-013 Current Clamp',
+    badge: 'Non-Invasive · Split Cord',
     summary:
-      'Clamp an SCT-013-030 around ONE split AC cord wire to detect brew/wash heater draw dropping to idle.',
+      'Clamp an SCT-013-030 around ONE split AC cord wire (via line splitter) to detect heater/motor draw dropping to idle.',
+  },
+  {
+    id: 'acs712',
+    shortLabel: 'Option D: Inline ACS712 Current Sensor',
+    badge: 'Invasive · Inline Series',
+    summary:
+      'Wire an ACS712-20A Hall-effect module in series with the AC Live conductor (inside an insulated enclosure) with a 2.2 kΩ + 3.3 kΩ 5V→3.0V Pico ADC divider.',
   },
 ];
 
@@ -542,7 +560,7 @@ export function buildApplianceRetrofitPlan(
       parts: [
         {
           name: 'GL5528 Photoresistor (CdS LDR Light Sensor) + Black Electrical Tape',
-          role: 'Monitoring (Option A — Zero Contact)',
+          role: 'Monitoring (Option A — Non-Invasive)',
           required: true,
           connection: `Wire LDR from Pico 3V3 (Pin 36) to GP${monitorGpio} with 10 kΩ + 100 nF to AGND (Pin 33), and tape LDR face-down over the Brew/Ready LED.`,
           purchase_url: 'https://www.adafruit.com/product/161',
@@ -551,6 +569,127 @@ export function buildApplianceRetrofitPlan(
       ],
       wiringNote: `Monitoring (Option A — Optical Ready-LED): Wire GL5528 LDR (3V3 → GP${monitorGpio}) + 10 kΩ & 100 nF (GP${monitorGpio} → AGND), tape over Brew/Ready LED with black tape, then add a Cycle-Complete Alert.`,
       formulaHint: 'Monitoring: Optical LED Voltage (0–3.3V) → pair with Cycle-Complete or Threshold Alert.',
+    };
+  } else if (monitor === 'pcb_led_opto') {
+    const monRole = control !== 'none' ? 'monitor_led' : 'led_sense';
+    const pin: PinBinding = { role: monRole, gpio: monitorGpio, mode: 'digital_in' };
+    monitorChannel = {
+      name: `${baseName} — PCB LED Tap (PC817)`.slice(0, 64),
+      hardwareLabel: `${baseName} Direct PCB LED Sense (PC817 Isolated)`,
+      kind: 'digital_input',
+      pins: [pin],
+      config: {
+        unit: 'state',
+        scale: -1,
+        offset: 1,
+        min_value: 0,
+        max_value: 1,
+        pwm_freq_hz: null,
+        poll_interval_ms: 1000,
+        pulse_ms: null,
+        invert: true,
+      },
+      inlineComponents: [
+        {
+          id: idGen('mon_opto_ic'),
+          catalog_id: 'passive_basic_pc817',
+          name: 'PC817 / LTV-817 Optocoupler (4-Pin DIP, 5kV Isolation)',
+          part_type: 'optocoupler',
+          value: 'PC817',
+          placement: 'inline_series',
+          gpio: monitorGpio,
+          pin_role: monRole,
+          quantity: 1,
+          notes:
+            'Monitoring (Direct PCB LED Tap): Pin 1 (Anode) via 470 Ω to appliance LED (+), Pin 2 (Cathode) to LED (-). Isolated Pin 4 (Collector) → Pico GPIO (pull-up), Pin 3 (Emitter) → Pico GND. NEVER tie Pico GND to appliance PCB!',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('mon_opto_r470'),
+          catalog_id: 'passive_res_470_ohm',
+          name: '470 Ω 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '470 Ω',
+          placement: 'inline_series',
+          gpio: monitorGpio,
+          pin_role: monRole,
+          quantity: 1,
+          notes:
+            'Monitoring (Direct PCB LED Tap): Mandatory series resistor on PC817 Pin 1 so PC817 (~1.2V Vf) draws only ~1.5–4 mA without dimming or starving the appliance indicator LED (use 1 kΩ if tapping a 5V upstream LED driver pin).',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('mon_opto_c100n'),
+          catalog_id: 'passive_cap_100nf',
+          name: '100 nF (0.1 µF) 50V X7R Ceramic Capacitor',
+          part_type: 'capacitor',
+          value: '100 nF',
+          placement: 'decoupling',
+          gpio: monitorGpio,
+          pin_role: monRole,
+          quantity: 1,
+          notes:
+            'Monitoring (Direct PCB LED Tap): Placed between Pico GPIO and Pico GND to filter PWM-dimmed / multiplexed appliance LEDs into a rock-steady digital reading.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        {
+          pin: '⚡ Safety (PCB LED Tap)',
+          target: '5 kV Isolated PC817 ONLY — Never Direct GPIO!',
+          category: 'external',
+          notes:
+            'Unplug appliance before soldering! Never wire an appliance PCB LED directly to a Pico GPIO — hot-chassis boards can put 120VAC on the LED pads. Always isolate through a PC817.',
+        },
+        {
+          pin: '🔍 LED Polarity Check',
+          target: 'Appliance Brew/Ready LED (+) & (-)',
+          category: 'optional',
+          notes:
+            'With a multimeter (briefly powered, insulated probes), measure across the indicator LED (typically 1.8–3.3V DC when lit, 0V when off) — or tap before its onboard resistor (3.3–5V DC) for strongest drive. Unplug before soldering!',
+        },
+        {
+          pin: '[Monitor] PC817 Pin 1 (Anode)',
+          target: 'Appliance LED (+) via 470 Ω',
+          category: 'external',
+          notes: 'Series 470 Ω prevents PC817 (1.2V Vf) from shorting/dimming a 2–3V green/blue/white front-panel LED.',
+        },
+        {
+          pin: '[Monitor] PC817 Pin 2 (Cathode)',
+          target: 'Appliance LED (-)',
+          category: 'external',
+          notes: 'Appliance-side LED return ONLY — completely isolated from Pico GND.',
+        },
+        {
+          pin: '[Monitor] PC817 Pin 4 (Collector)',
+          target: `${fmtGp(monitorGpio)} (+ 100 nF to GND)`,
+          category: 'gpio',
+          pin_role: monRole,
+          notes:
+            'Pico digital_in (internal pull-up enabled): calibrated scale=-1, offset=+1 so 1 = LED ON and 0 = LED OFF. Works with Cycle-Complete (Active ≥ 0.5 → Idle ≤ 0.5) or High alerts!',
+        },
+        {
+          pin: '[Monitor] PC817 Pin 3 (Emitter)',
+          target: 'Pico GND (Pin 38)',
+          category: 'ground',
+          notes: 'Pico-side ground ONLY (never connected to appliance PCB).',
+        },
+      ],
+      parts: [
+        {
+          name: 'PC817 / LTV-817 4-Pin Optocoupler (5 kV Isolation) + 470 Ω Resistor',
+          role: 'Monitoring (Option B — Direct PCB LED Tap)',
+          required: true,
+          connection: `Wire Pin 1 via 470 Ω to appliance Ready/Brew LED (+), Pin 2 to LED (-); isolated Pin 4 → Pico GP${monitorGpio} (+ 100 nF to GND) and Pin 3 → Pico GND.`,
+          purchase_url: 'https://www.amazon.com/s?k=PC817+optocoupler+DIP-4',
+          vendor: 'Amazon',
+        },
+      ],
+      wiringNote: `Monitoring (Option B — Direct PCB LED Tap, 5 kV Isolated): Tap appliance LED (+)/(-) into PC817 Pins 1/2 via 470 Ω (keeps LED bright & isolated), and wire isolated Pin 4 → GP${monitorGpio} (digital_in pull-up, + 100 nF to GND) & Pin 3 → Pico GND. Reads 1 = LED ON, 0 = LED OFF.`,
+      formulaHint: 'Monitoring: Direct Isolated LED State (1 = ON, 0 = OFF via scale=-1, offset=1) → Cycle-Complete or High Alert.',
     };
   } else if (monitor === 'sct013') {
     const monRole = control !== 'none' ? 'monitor_adc' : 'adc';
@@ -653,15 +792,129 @@ export function buildApplianceRetrofitPlan(
       parts: [
         {
           name: 'YHDC SCT-013-030 (30A/1V) Non-Invasive AC Current Clamp + AC Line Splitter',
-          role: 'Monitoring (Option B — Current Draw)',
+          role: 'Monitoring (Option C — Current Clamp)',
           required: true,
           connection: `Clamp around ONE cord leg using a plug-in AC line splitter; wire 10k/10k 1.65V bias + 10 µF + 1 kΩ to Pico GP${monitorGpio} (adc_ac_rms).`,
           purchase_url: 'https://www.amazon.com/s?k=SCT-013-030+AC+line+splitter',
           vendor: 'Amazon',
         },
       ],
-      wiringNote: `Monitoring (Option B — SCT-013 Current Clamp): Clamp SCT-013-030 on ONE split AC wire via line splitter; wire 10k/10k 1.65V bias + 10 µF + 1 kΩ to GP${monitorGpio} (adc_ac_rms) + Cycle-Complete Alert.`,
+      wiringNote: `Monitoring (Option C — SCT-013 Current Clamp): Clamp SCT-013-030 on ONE split AC wire via line splitter; wire 10k/10k 1.65V bias + 10 µF + 1 kΩ to GP${monitorGpio} (adc_ac_rms) + Cycle-Complete Alert.`,
       formulaHint: 'Monitoring: Amps_RMS = V_rms × 30.0 (Cycle-Complete Alert: Active >4A for 60s → Idle <1.5A).',
+    };
+  } else if (monitor === 'acs712') {
+    const monRole = control !== 'none' ? 'monitor_adc' : 'adc';
+    const pin: PinBinding = { role: monRole, gpio: monitorGpio, mode: 'adc_ac_rms' };
+    monitorChannel = {
+      name: `${baseName} — Inline Current (ACS712)`.slice(0, 64),
+      hardwareLabel: `${baseName} Inline AC Current Sensor (ACS712-20A)`,
+      kind: 'analog_sensor',
+      pins: [pin],
+      config: {
+        unit: 'A',
+        scale: 16.67,
+        offset: 0,
+        min_value: 0,
+        max_value: 20,
+        pwm_freq_hz: null,
+        poll_interval_ms: 2000,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('mon_acs_top'),
+          catalog_id: 'passive_res_2_2k',
+          name: '2.2 kΩ 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '2.2 kΩ',
+          placement: 'voltage_divider',
+          gpio: monitorGpio,
+          pin_role: monRole,
+          quantity: 1,
+          notes:
+            'Monitoring (ACS712): MANDATORY upper 5V→3.0V divider resistor between ACS712 OUT and Pico ADC pin (ACS712 swings up to 4.5V and would damage a 3.3V RP2040 pin directly!).',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('mon_acs_bot'),
+          catalog_id: 'passive_res_3_3k',
+          name: '3.3 kΩ 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '3.3 kΩ',
+          placement: 'voltage_divider',
+          gpio: monitorGpio,
+          pin_role: monRole,
+          quantity: 1,
+          notes:
+            'Monitoring (ACS712): Lower divider resistor from Pico ADC pin to AGND (×0.60 scaling: 2.5V idle → 1.50V, 4.5V peak → 2.70V).',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('mon_acs_cap'),
+          catalog_id: 'passive_cap_100nf',
+          name: '100 nF (0.1 µF) 50V X7R Ceramic Capacitor',
+          part_type: 'capacitor',
+          value: '100 nF',
+          placement: 'decoupling',
+          gpio: null,
+          pin_role: 'power',
+          quantity: 1,
+          notes: 'Monitoring (ACS712): Decoupling cap across ACS712 VCC (5V) and GND.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        {
+          pin: '⚡ Mains Safety (Invasive)',
+          target: 'Insulated Junction Box + Strain Relief ONLY!',
+          category: 'external',
+          notes:
+            'DANGER: ACS712 screw terminals carry bare 120VAC/240VAC mains! Unplug AC before wiring, keep high-voltage clearance, and enclose the module completely in a UL-rated insulated box. (Want zero mains cutting? Pick Option C SCT-013 instead.)',
+        },
+        {
+          pin: '[Monitor] ACS712 IP+ / IP-',
+          target: 'In Series with AC Live (Hot) Wire',
+          category: 'external',
+          notes:
+            'Break ONLY the Live (Black/Hot) AC wire and route it in series through the green screw terminals (2.1 kVrms internal Hall isolation from logic side).',
+        },
+        {
+          pin: '[Monitor] ACS712 VCC',
+          target: 'Pico VBUS 5V (Pin 40)',
+          category: 'power',
+          notes: 'ACS712 requires 5V supply (+ 100 nF decoupling cap to GND).',
+        },
+        {
+          pin: '[Monitor] ACS712 GND',
+          target: 'Pico AGND (Pin 33)',
+          category: 'ground',
+          notes: 'Logic-side ground return (isolated from IP+/IP- mains terminals inside the ACS712 IC).',
+        },
+        {
+          pin: '[Monitor] ACS712 OUT',
+          target: `${fmtGp(monitorGpio)} via 2.2 kΩ / 3.3 kΩ Divider`,
+          category: 'gpio',
+          pin_role: monRole,
+          notes:
+            'MANDATORY 2.2 kΩ (top) + 3.3 kΩ (to AGND) scales 0–5V → 0–3.0V (×0.60). Sampled in adc_ac_rms: scale=16.67 for ACS712-20A (100 mV/A), 25.25 for 30A (66 mV/A), or 9.01 for 5A (185 mV/A)!',
+        },
+      ],
+      parts: [
+        {
+          name: 'ACS712-20A (or -30A) Inline Hall-Effect AC/DC Current Sensor Module + Insulated Enclosure',
+          role: 'Monitoring (Option D — Invasive Inline Current)',
+          required: true,
+          connection: `Wire IP+/IP- in series with AC Hot inside an insulated box; power VCC from VBUS 5V and feed OUT through 2.2 kΩ / 3.3 kΩ divider into Pico GP${monitorGpio} (adc_ac_rms).`,
+          purchase_url: 'https://www.amazon.com/s?k=ACS712+20A+current+sensor+module',
+          vendor: 'Amazon',
+        },
+      ],
+      wiringNote: `Monitoring (Option D — Inline ACS712-20A, Invasive): UNPLUG AC! Wire IP+/IP- in series with AC Hot inside an insulated box; VCC→5V VBUS, GND→AGND, and ACS712 OUT through mandatory 2.2 kΩ + 3.3 kΩ divider into GP${monitorGpio} (adc_ac_rms, scale=16.67 for 20A / 25.25 for 30A).`,
+      formulaHint: 'Monitoring: Amps_RMS = V_rms × 16.67 (ACS712-20A w/ 0.60 divider; use 25.25 for 30A) → Cycle-Complete Alert.',
     };
   }
 
