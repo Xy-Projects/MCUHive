@@ -189,6 +189,33 @@ export const MultiDeviceTrendChart: React.FC<MultiDeviceTrendChartProps> = ({
   const formatTime = (ms: number) =>
     new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
+  const updateHoverAtClientX = (svg: SVGSVGElement, clientX: number, clientY: number) => {
+    if (!timeline.length) return;
+    let relX: number;
+    const ctm = svg.getScreenCTM();
+    if (ctm) {
+      const pt = svg.createSVGPoint();
+      pt.x = clientX;
+      pt.y = clientY;
+      relX = pt.matrixTransform(ctm.inverse()).x;
+    } else {
+      const rect = svg.getBoundingClientRect();
+      relX = ((clientX - rect.left) / Math.max(1, rect.width)) * svgW;
+    }
+    const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
+    const targetT = minT + ratio * spanT;
+    let best = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < timeline.length; i++) {
+      const d = Math.abs(timeline[i] - targetT);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    setHoverIdx(best);
+  };
+
   return (
     <div ref={containerRef} className="chart-container">
       <div className="chart-controls">
@@ -268,35 +295,18 @@ export const MultiDeviceTrendChart: React.FC<MultiDeviceTrendChartProps> = ({
             viewBox={`0 0 ${svgW} ${svgH}`}
             width={svgW}
             height={svgH}
-            style={{ width: '100%', height: svgH, display: 'block', overflow: 'visible', cursor: 'crosshair' }}
-            onMouseMove={(e) => {
-              if (!timeline.length) return;
-              const svg = e.currentTarget;
-              let relX: number;
-              const ctm = svg.getScreenCTM();
-              if (ctm) {
-                const pt = svg.createSVGPoint();
-                pt.x = e.clientX;
-                pt.y = e.clientY;
-                relX = pt.matrixTransform(ctm.inverse()).x;
-              } else {
-                const rect = svg.getBoundingClientRect();
-                relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * svgW;
-              }
-              const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
-              const targetT = minT + ratio * spanT;
-              let best = 0;
-              let bestD = Infinity;
-              for (let i = 0; i < timeline.length; i++) {
-                const d = Math.abs(timeline[i] - targetT);
-                if (d < bestD) {
-                  bestD = d;
-                  best = i;
-                }
-              }
-              setHoverIdx(best);
-            }}
+            style={{ width: '100%', height: svgH, display: 'block', overflow: 'visible', cursor: 'crosshair', touchAction: 'pan-y' }}
+            onMouseMove={(e) => updateHoverAtClientX(e.currentTarget, e.clientX, e.clientY)}
             onMouseLeave={() => setHoverIdx(null)}
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              if (t) updateHoverAtClientX(e.currentTarget, t.clientX, t.clientY);
+            }}
+            onTouchMove={(e) => {
+              const t = e.touches[0];
+              if (t) updateHoverAtClientX(e.currentTarget, t.clientX, t.clientY);
+            }}
+            onTouchEnd={() => setHoverIdx(null)}
           >
             {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
               const y = padT + frac * plotH;
@@ -326,7 +336,21 @@ export const MultiDeviceTrendChart: React.FC<MultiDeviceTrendChartProps> = ({
               </text>
             ))}
             {visibleSeries.map((s) => {
-              if (s.points.length < 2) return null;
+              if (s.points.length === 0) return null;
+              if (s.points.length === 1) {
+                const p = s.points[0];
+                return (
+                  <circle
+                    key={s.key}
+                    cx={mapX(p.t)}
+                    cy={mapY(s, p.v)}
+                    r="4"
+                    fill={s.color}
+                    stroke="var(--bg-surface)"
+                    strokeWidth="1.5"
+                  />
+                );
+              }
               const d = s.points
                 .map((p, i) => `${i === 0 ? 'M' : 'L'} ${mapX(p.t).toFixed(1)} ${mapY(s, p.v).toFixed(1)}`)
                 .join(' ');

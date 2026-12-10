@@ -1536,10 +1536,10 @@ impl Database {
         bucket_secs: Option<i64>,
         max_points: usize,
     ) -> Result<Vec<TelemetryPoint>, rusqlite::Error> {
-        let raw = self.query_telemetry(device_id, component_id, since_iso, max_points * 8)?;
         let Some(bsecs) = bucket_secs.filter(|&b| b > 0) else {
             return self.query_telemetry(device_id, component_id, since_iso, max_points);
         };
+        let raw = self.query_telemetry(device_id, component_id, since_iso, max_points * 8)?;
 
         // Group into (component_id, metric, bucket_epoch) and average values cleanly
         let mut buckets: HashMap<(String, String, i64), (f64, usize, String)> = HashMap::new();

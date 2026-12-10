@@ -1,10 +1,12 @@
-# MCUHive MicroPython Driver Suite (0.8.3-mpy) — lazy-loaded after TLS connect
+# MCUHive MicroPython Driver Suite (0.8.4-mpy)
+# Partitioned into <=4 KB `# ===DRV:<name>===` sections so RP2040 compiles ONLY
+# the active sensor's section (~8 KB peak RAM) instead of all 30+ KB after TLS!
 import math
 import struct
 import time
 import machine
 
-
+# ===DRV:core===
 def _ch(lbl, val, unit=""):
     return {"label": lbl, "value": val, "unit": unit}
 
@@ -29,10 +31,6 @@ def _probe_addrs(i2c, cands):
     return None
 
 
-def scan_i2c_bus(sda_gpio, scl_gpio):
-    return make_i2c(sda_gpio, scl_gpio).scan()
-
-
 def _throttled_probe(i2c, st, cands):
     a = st.get("addr")
     if a is not None:
@@ -53,67 +51,7 @@ def _mark_lost(st):
     st["next_probe_ms"] = time.ticks_add(time.ticks_ms(), 5000)
 
 
-def read_mcp9808_c(i2c, addr=0x18):
-    r = i2c.readfrom_mem(addr, 0x05, 2)
-    v = ((r[0] & 0x1F) << 8) | r[1]
-    if v & 0x1000:
-        v -= 0x2000
-    return round(v * 0.0625, 3)
-
-
-def read_sht40(i2c, addr=0x44):
-    i2c.writeto(addr, b"\xFD")
-    time.sleep_ms(12)
-    d = i2c.readfrom(addr, 6)
-    tc = -45.0 + 175.0 * (((d[0] << 8) | d[1]) / 65535.0)
-    rh = max(0.0, min(100.0, -6.0 + 125.0 * (((d[3] << 8) | d[4]) / 65535.0)))
-    return round(tc, 2), round(rh, 1)
-
-
-def read_aht20(i2c, addr=0x38):
-    i2c.writeto(addr, b"\xAC\x33\x00")
-    time.sleep_ms(85)
-    d = i2c.readfrom(addr, 6)
-    rh = (((d[1] << 12) | (d[2] << 4) | (d[3] >> 4)) / 1048576.0) * 100.0
-    tc = ((((d[3] & 0x0F) << 16) | (d[4] << 8) | d[5]) / 1048576.0) * 200.0 - 50.0
-    return round(tc, 2), round(rh, 1)
-
-
-def read_bme280(i2c, addr=0x76):
-    a = _probe_addrs(i2c, (addr, 0x77 if addr == 0x76 else 0x76))
-    if a is None:
-        return None
-    t1, t2, t3 = struct.unpack("<Hhh", i2c.readfrom_mem(a, 0x88, 6))
-    i2c.writeto_mem(a, 0xF2, b"\x01")
-    i2c.writeto_mem(a, 0xF4, b"\x25")
-    time.sleep_ms(12)
-    r = i2c.readfrom_mem(a, 0xFA, 3)
-    at = (r[0] << 12) | (r[1] << 4) | (r[2] >> 4)
-    v1 = ((at / 16384.0) - (t1 / 1024.0)) * t2
-    v2 = (((at / 131072.0) - (t1 / 8192.0)) ** 2) * t3
-    return round((v1 + v2) / 5120.0, 2)
-
-
-def set_emc2101_pwm(i2c, pct, addr=0x4C):
-    i2c.writeto_mem(addr, 0x03, b"\x04")
-    i2c.writeto_mem(addr, 0x4C, bytes([int(max(0.0, min(100.0, pct)) / 100.0 * 63)]))
-
-
-def read_emc2101_rpm(i2c, addr=0x4C):
-    c = (i2c.readfrom_mem(addr, 0x47, 1)[0] << 8) | i2c.readfrom_mem(addr, 0x46, 1)[0]
-    return 0.0 if (c >= 0xFFFF or c == 0) else round(5400000.0 / c, 1)
-
-
-def set_qwiic_relay(i2c, on, addr=0x18):
-    i2c.writeto(addr, b"\x01" if on else b"\x00")
-
-
-def read_ina219(i2c, addr=0x40):
-    bv = ((struct.unpack(">H", i2c.readfrom_mem(addr, 0x02, 2))[0] >> 3) * 4.0) / 1000.0
-    ma = (struct.unpack(">h", i2c.readfrom_mem(addr, 0x01, 2))[0] * 0.01) / 0.1
-    return round(ma, 1), round(bv, 2)
-
-
+# ===DRV:imu===
 def read_l3g_gyro(i2c, st):
     a = st.get("addr")
     if a is None:
@@ -158,7 +96,9 @@ def read_l3g_gyro(i2c, st):
         _mark_lost(st)
         return None, []
     bx, by, bz = st.get("bias", (0.0, 0.0, 0.0))
-    gx, gy, gz = round((rx - bx) * 0.00875, 2), round((ry - by) * 0.00875, 2), round((rz - bz) * 0.00875, 2)
+    gx = round((rx - bx) * 0.00875, 2)
+    gy = round((ry - by) * 0.00875, 2)
+    gz = round((rz - bz) * 0.00875, 2)
     now = time.ticks_ms()
     dt = time.ticks_diff(now, st.get("last_ms", now)) / 1000.0
     st["last_ms"] = now
@@ -221,14 +161,22 @@ def read_lis3dh(i2c, st):
     return round(math.sqrt(xg * xg + yg * yg + zg * zg), 2), [_ch("X", xg, "g"), _ch("Y", yg, "g"), _ch("Z", zg, "g")]
 
 
-def read_bh1750(i2c):
-    a = _probe_addrs(i2c, (0x23, 0x5C))
-    if a is None:
-        return None
-    i2c.writeto(a, b"\x10")
-    time.sleep_ms(125)
-    r = i2c.readfrom(a, 2)
-    return round(((r[0] << 8) | r[1]) / 1.2, 1)
+# ===DRV:env===
+def read_mcp9808_c(i2c, addr=0x18):
+    r = i2c.readfrom_mem(addr, 0x05, 2)
+    v = ((r[0] & 0x1F) << 8) | r[1]
+    if v & 0x1000:
+        v -= 0x2000
+    return round(v * 0.0625, 3)
+
+
+def read_sht40(i2c, addr=0x44):
+    i2c.writeto(addr, b"\xFD")
+    time.sleep_ms(12)
+    d = i2c.readfrom(addr, 6)
+    tc = -45.0 + 175.0 * (((d[0] << 8) | d[1]) / 65535.0)
+    rh = max(0.0, min(100.0, -6.0 + 125.0 * (((d[3] << 8) | d[4]) / 65535.0)))
+    return round(tc, 2), round(rh, 1)
 
 
 def read_sht3x(i2c):
@@ -241,20 +189,31 @@ def read_sht3x(i2c):
     return round(-45.0 + 175.0 * (((d[0] << 8) | d[1]) / 65535.0), 2), round(100.0 * (((d[3] << 8) | d[4]) / 65535.0), 1)
 
 
-def read_ads1115(i2c):
-    a = _probe_addrs(i2c, (0x48, 0x49, 0x4A, 0x4B))
+def read_aht20(i2c, addr=0x38):
+    i2c.writeto(addr, b"\xAC\x33\x00")
+    time.sleep_ms(85)
+    d = i2c.readfrom(addr, 6)
+    rh = (((d[1] << 12) | (d[2] << 4) | (d[3] >> 4)) / 1048576.0) * 100.0
+    tc = ((((d[3] & 0x0F) << 16) | (d[4] << 8) | d[5]) / 1048576.0) * 200.0 - 50.0
+    return round(tc, 2), round(rh, 1)
+
+
+def read_bme280(i2c, addr=0x76):
+    a = _probe_addrs(i2c, (addr, 0x77 if addr == 0x76 else 0x76))
     if a is None:
-        return None, []
-    chs = []
-    for c in range(4):
-        cfg = 0x8000 | ((0x04 + c) << 12) | 0x0383
-        i2c.writeto_mem(a, 0x01, struct.pack(">H", cfg))
-        time.sleep_ms(10)
-        v = round(struct.unpack(">h", i2c.readfrom_mem(a, 0x00, 2))[0] * (4.096 / 32768.0), 4)
-        chs.append(_ch("A" + str(c), v, "V"))
-    return chs[0]["value"], chs
+        return None
+    t1, t2, t3 = struct.unpack("<Hhh", i2c.readfrom_mem(a, 0x88, 6))
+    i2c.writeto_mem(a, 0xF2, b"\x01")
+    i2c.writeto_mem(a, 0xF4, b"\x25")
+    time.sleep_ms(12)
+    r = i2c.readfrom_mem(a, 0xFA, 3)
+    at = (r[0] << 12) | (r[1] << 4) | (r[2] >> 4)
+    v1 = ((at / 16384.0) - (t1 / 1024.0)) * t2
+    v2 = (((at / 131072.0) - (t1 / 8192.0)) ** 2) * t3
+    return round((v1 + v2) / 5120.0, 2)
 
 
+# ===DRV:env2===
 def read_tmp102_117_lm75_c(i2c, st, ident):
     a = _throttled_probe(i2c, st, (0x48, 0x49, 0x4A, 0x4B, 0x4F))
     if a is None:
@@ -302,6 +261,134 @@ def read_mlx90614(i2c, st):
     except OSError:
         _mark_lost(st)
         return None, None
+
+
+def read_ds3231_temp_c(i2c, st):
+    a = _throttled_probe(i2c, st, (0x68,))
+    if a is None:
+        return None
+    try:
+        r = i2c.readfrom_mem(a, 0x11, 2)
+        return round(struct.unpack("b", r[0:1])[0] + ((r[1] >> 6) * 0.25), 2)
+    except OSError:
+        _mark_lost(st)
+        return None
+
+
+# ===DRV:pwr===
+def set_emc2101_pwm(i2c, pct, addr=0x4C):
+    i2c.writeto_mem(addr, 0x03, b"\x04")
+    i2c.writeto_mem(addr, 0x4C, bytes([int(max(0.0, min(100.0, pct)) / 100.0 * 63)]))
+
+
+def read_emc2101_rpm(i2c, addr=0x4C):
+    c = (i2c.readfrom_mem(addr, 0x47, 1)[0] << 8) | i2c.readfrom_mem(addr, 0x46, 1)[0]
+    return 0.0 if (c >= 0xFFFF or c == 0) else round(5400000.0 / c, 1)
+
+
+def set_qwiic_relay(i2c, on, addr=0x18):
+    i2c.writeto(addr, b"\x01" if on else b"\x00")
+
+
+def read_ina219(i2c, addr=0x40):
+    bv = ((struct.unpack(">H", i2c.readfrom_mem(addr, 0x02, 2))[0] >> 3) * 4.0) / 1000.0
+    ma = (struct.unpack(">h", i2c.readfrom_mem(addr, 0x01, 2))[0] * 0.01) / 0.1
+    return round(ma, 1), round(bv, 2)
+
+
+def read_ina260(i2c, st):
+    a = _throttled_probe(i2c, st, (0x40, 0x41, 0x44, 0x45))
+    if a is None:
+        return None, None
+    try:
+        return (
+            round(struct.unpack(">h", i2c.readfrom_mem(a, 0x01, 2))[0] * 1.25, 1),
+            round(struct.unpack(">H", i2c.readfrom_mem(a, 0x02, 2))[0] * 0.00125, 2),
+        )
+    except OSError:
+        _mark_lost(st)
+        return None, None
+
+
+def read_ina3221(i2c, st):
+    a = _throttled_probe(i2c, st, (0x40, 0x41, 0x42, 0x43))
+    if a is None:
+        return None, None, []
+    try:
+        chs = []
+        m1 = v1 = 0.0
+        for c in range(3):
+            sh = struct.unpack(">h", i2c.readfrom_mem(a, 0x01 + c * 2, 2))[0] >> 3
+            bs = struct.unpack(">h", i2c.readfrom_mem(a, 0x02 + c * 2, 2))[0] >> 3
+            ma, bv = round((sh * 0.04) / 0.1, 1), round(bs * 0.008, 2)
+            if c == 0:
+                m1, v1 = ma, bv
+            chs.append(_ch("CH{} mA".format(c + 1), ma, "mA"))
+            chs.append(_ch("CH{} V".format(c + 1), bv, "V"))
+        return m1, v1, chs
+    except OSError:
+        _mark_lost(st)
+        return None, None, []
+
+
+def read_ads1115(i2c):
+    a = _probe_addrs(i2c, (0x48, 0x49, 0x4A, 0x4B))
+    if a is None:
+        return None, []
+    chs = []
+    for c in range(4):
+        cfg = 0x8000 | ((0x04 + c) << 12) | 0x0383
+        i2c.writeto_mem(a, 0x01, struct.pack(">H", cfg))
+        time.sleep_ms(10)
+        v = round(struct.unpack(">h", i2c.readfrom_mem(a, 0x00, 2))[0] * (4.096 / 32768.0), 4)
+        chs.append(_ch("A" + str(c), v, "V"))
+    return chs[0]["value"], chs
+
+
+def set_mcp4725_dac(i2c, pct, addr=0x60):
+    a = _probe_addrs(i2c, (addr, 0x61, 0x62, 0x63))
+    if a is None:
+        return False
+    v = int(max(0.0, min(100.0, float(pct))) / 100.0 * 4095)
+    i2c.writeto(a, bytes([(v >> 8) & 0x0F, v & 0xFF]))
+    return True
+
+
+def set_pca9685_pwm(i2c, pct, st, ch=0):
+    a = _throttled_probe(i2c, st, (0x40, 0x41))
+    if a is None:
+        return False
+    if not st.get("pca_init"):
+        i2c.writeto_mem(a, 0x00, b"\x10")
+        i2c.writeto_mem(a, 0xFE, b"\x79")
+        i2c.writeto_mem(a, 0x00, b"\xA0")
+        time.sleep_ms(2)
+        st["pca_init"] = True
+    off = int(max(0.0, min(100.0, float(pct))) / 100.0 * 4095)
+    i2c.writeto_mem(a, 0x06 + 4 * int(ch), struct.pack("<HH", 0, off))
+    return True
+
+
+def read_4_20ma_loop(adc, r_shunt=150.0):
+    tot = 0
+    for _ in range(16):
+        tot += adc.read_u16()
+        time.sleep_us(250)
+    v = ((tot / 16.0) / 65535.0) * 3.3
+    ma = round((v / r_shunt) * 1000.0, 3)
+    fc, sl = (-1.0, "OPEN WIRE") if ma < 3.2 else ((1.0, "SHORT") if ma > 21.0 else (0.0, "OK"))
+    return ma, fc, [_ch("Loop Current", ma, "mA"), _ch("Shunt V", round(v, 4), "V"), _ch("NAMUR Status", fc, sl)]
+
+
+# ===DRV:opt===
+def read_bh1750(i2c):
+    a = _probe_addrs(i2c, (0x23, 0x5C))
+    if a is None:
+        return None
+    i2c.writeto(a, b"\x10")
+    time.sleep_ms(125)
+    r = i2c.readfrom(a, 2)
+    return round(((r[0] << 8) | r[1]) / 1.2, 1)
 
 
 def read_veml7700(i2c, st):
@@ -368,41 +455,6 @@ def read_tcs34725(i2c, st):
         return None, []
 
 
-def read_ina260(i2c, st):
-    a = _throttled_probe(i2c, st, (0x40, 0x41, 0x44, 0x45))
-    if a is None:
-        return None, None
-    try:
-        return (
-            round(struct.unpack(">h", i2c.readfrom_mem(a, 0x01, 2))[0] * 1.25, 1),
-            round(struct.unpack(">H", i2c.readfrom_mem(a, 0x02, 2))[0] * 0.00125, 2),
-        )
-    except OSError:
-        _mark_lost(st)
-        return None, None
-
-
-def read_ina3221(i2c, st):
-    a = _throttled_probe(i2c, st, (0x40, 0x41, 0x42, 0x43))
-    if a is None:
-        return None, None, []
-    try:
-        chs = []
-        m1 = v1 = 0.0
-        for c in range(3):
-            sh = struct.unpack(">h", i2c.readfrom_mem(a, 0x01 + c * 2, 2))[0] >> 3
-            bs = struct.unpack(">h", i2c.readfrom_mem(a, 0x02 + c * 2, 2))[0] >> 3
-            ma, bv = round((sh * 0.04) / 0.1, 1), round(bs * 0.008, 2)
-            if c == 0:
-                m1, v1 = ma, bv
-            chs.append(_ch("CH{} mA".format(c + 1), ma, "mA"))
-            chs.append(_ch("CH{} V".format(c + 1), bv, "V"))
-        return m1, v1, chs
-    except OSError:
-        _mark_lost(st)
-        return None, None, []
-
-
 def read_magnetometer(i2c, st, is_qmc=False):
     a = st.get("addr")
     if a is None:
@@ -436,42 +488,21 @@ def read_magnetometer(i2c, st, is_qmc=False):
         return None, []
 
 
-def read_ds3231_temp_c(i2c, st):
-    a = _throttled_probe(i2c, st, (0x68,))
-    if a is None:
-        return None
+def set_neopixel_brightness(gpio, pct, n=30):
     try:
-        r = i2c.readfrom_mem(a, 0x11, 2)
-        return round(struct.unpack("b", r[0:1])[0] + ((r[1] >> 6) * 0.25), 2)
-    except OSError:
-        _mark_lost(st)
-        return None
-
-
-def set_mcp4725_dac(i2c, pct, addr=0x60):
-    a = _probe_addrs(i2c, (addr, 0x61, 0x62, 0x63))
-    if a is None:
+        import neopixel
+    except ImportError:
         return False
-    v = int(max(0.0, min(100.0, float(pct))) / 100.0 * 4095)
-    i2c.writeto(a, bytes([(v >> 8) & 0x0F, v & 0xFF]))
+    np = neopixel.NeoPixel(machine.Pin(int(gpio)), n)
+    lv = int(max(0.0, min(100.0, pct)) / 100.0 * 255)
+    c = (lv, int(lv * 0.9), int(lv * 0.75))
+    for i in range(n):
+        np[i] = c
+    np.write()
     return True
 
 
-def set_pca9685_pwm(i2c, pct, st, ch=0):
-    a = _throttled_probe(i2c, st, (0x40, 0x41))
-    if a is None:
-        return False
-    if not st.get("pca_init"):
-        i2c.writeto_mem(a, 0x00, b"\x10")
-        i2c.writeto_mem(a, 0xFE, b"\x79")
-        i2c.writeto_mem(a, 0x00, b"\xA0")
-        time.sleep_ms(2)
-        st["pca_init"] = True
-    off = int(max(0.0, min(100.0, float(pct))) / 100.0 * 4095)
-    i2c.writeto_mem(a, 0x06 + 4 * int(ch), struct.pack("<HH", 0, off))
-    return True
-
-
+# ===DRV:wire===
 def read_dht(gpio, is_dht11=False):
     try:
         import dht
@@ -481,6 +512,21 @@ def read_dht(gpio, is_dht11=False):
     s = dht.DHT11(p) if is_dht11 else dht.DHT22(p)
     s.measure()
     return round(float(s.temperature()), 2), round(float(s.humidity()), 1)
+
+
+def read_ds18b20_c(gpio):
+    try:
+        import onewire
+        import ds18x20
+    except ImportError:
+        return None
+    ds = ds18x20.DS18X20(onewire.OneWire(machine.Pin(int(gpio))))
+    roms = ds.scan()
+    if not roms:
+        return None
+    ds.convert_temp()
+    time.sleep_ms(750)
+    return round(ds.read_temp(roms[0]), 2)
 
 
 def read_hx711(dt_p, sck_p):
@@ -502,6 +548,7 @@ def read_hx711(dt_p, sck_p):
     return float(v - 0x1000000 if v & 0x800000 else v)
 
 
+# ===DRV:spi===
 def _spi_rd_bits(sck, miso, cs, n):
     cs.value(0)
     time.sleep_us(2)
@@ -607,17 +654,7 @@ def read_max31865_rtd_c(sck, mosi, miso, cs, st, is_pt1000=False, wires=3):
     return tc, [_ch("RTD Temp", tc, "°C"), _ch("Resistance", round(ohms, 2), "Ω")]
 
 
-def read_4_20ma_loop(adc, r_shunt=150.0):
-    tot = 0
-    for _ in range(16):
-        tot += adc.read_u16()
-        time.sleep_us(250)
-    v = ((tot / 16.0) / 65535.0) * 3.3
-    ma = round((v / r_shunt) * 1000.0, 3)
-    fc, sl = (-1.0, "OPEN WIRE") if ma < 3.2 else ((1.0, "SHORT") if ma > 21.0 else (0.0, "OK"))
-    return ma, fc, [_ch("Loop Current", ma, "mA"), _ch("Shunt V", round(v, 4), "V"), _ch("NAMUR Status", fc, sl)]
-
-
+# ===DRV:scpi===
 def read_scpi_ascii(uart, st, ident):
     now = time.ticks_ms()
     nxt = st.get("scpi_next")
@@ -668,6 +705,7 @@ def read_scpi_ascii(uart, st, ident):
     return v, chs
 
 
+# ===DRV:modbus===
 def modbus_crc16(data):
     crc = 0xFFFF
     for b in data:
@@ -760,6 +798,11 @@ def read_modbus_sensor(uart, de_pin, st, ident):
     return pri, chs
 
 
+# ===DRV:tools===
+def scan_i2c_bus(sda_gpio, scl_gpio):
+    return make_i2c(sda_gpio, scl_gpio).scan()
+
+
 def probe_i2c_wiring(i2c, st):
     a = st.get("addr")
     if a is not None:
@@ -779,35 +822,6 @@ def probe_i2c_wiring(i2c, st):
         st["addr"] = a
         return 1.0, [_ch("I2C ACK", float(a), hex(a))]
     return 0.0, [_ch("I2C ACK", 0.0, "not found")]
-
-
-def read_ds18b20_c(gpio):
-    try:
-        import onewire
-        import ds18x20
-    except ImportError:
-        return None
-    ds = ds18x20.DS18X20(onewire.OneWire(machine.Pin(int(gpio))))
-    roms = ds.scan()
-    if not roms:
-        return None
-    ds.convert_temp()
-    time.sleep_ms(750)
-    return round(ds.read_temp(roms[0]), 2)
-
-
-def set_neopixel_brightness(gpio, pct, n=30):
-    try:
-        import neopixel
-    except ImportError:
-        return False
-    np = neopixel.NeoPixel(machine.Pin(int(gpio)), n)
-    lv = int(max(0.0, min(100.0, pct)) / 100.0 * 255)
-    c = (lv, int(lv * 0.9), int(lv * 0.75))
-    for i in range(n):
-        np[i] = c
-    np.write()
-    return True
 
 
 def run_pin_test(gpio, mode, val=None, dur_ms=500):
@@ -832,118 +846,3 @@ def run_pin_test(gpio, mode, val=None, dur_ms=500):
             return round((machine.ADC(machine.Pin(g)).read_u16() / 65535.0) * 3.3, 4)
         return float(machine.Pin(g, machine.Pin.IN, machine.Pin.PULL_UP).value())
     raise ValueError("Bad mode: " + str(mode))
-
-
-def dispatch_setpoint(ident, cat_id, comp, cid, value, i2c_buses, driver_states):
-    i2c = i2c_buses.get(cid)
-    if i2c is not None:
-        if cat_id == "emc2101_fan":
-            set_emc2101_pwm(i2c, value)
-            return True
-        if cat_id == "sparkfun_qwiic_relay":
-            set_qwiic_relay(i2c, value > 0.5)
-            return True
-        if "mcp4725" in ident:
-            return set_mcp4725_dac(i2c, value)
-        if "pca9685" in ident:
-            return set_pca9685_pwm(i2c, value, driver_states.setdefault(cid, {}))
-    if cat_id == "neopixel_ws2812b" or "ws2812" in ident or "neopixel" in ident:
-        for b in comp.get("pins", []):
-            return set_neopixel_brightness(b["gpio"], value)
-    return None
-
-
-def dispatch_i2c_read(i2c, ident, st, cid, setpoints):
-    raw = val = sec = None
-    chs = []
-    if "l3g4200" in ident or "l3gd20" in ident:
-        raw, chs = read_l3g_gyro(i2c, st)
-    elif "mpu6050" in ident or "mpu-6050" in ident or "mpu6500" in ident or "mpu9250" in ident:
-        raw, chs = read_mpu6050(i2c, st)
-    elif "adxl345" in ident:
-        raw, chs = read_adxl345(i2c, st)
-    elif "lis3dh" in ident:
-        raw, chs = read_lis3dh(i2c, st)
-    elif "mcp9808" in ident:
-        raw = read_mcp9808_c(i2c)
-    elif "sht40" in ident or "sht41" in ident or "sht45" in ident:
-        raw, sec = read_sht40(i2c)
-    elif "sht30" in ident or "sht31" in ident or "sht35" in ident:
-        raw, sec = read_sht3x(i2c)
-    elif "aht20" in ident or "aht10" in ident or "aht21" in ident:
-        raw, sec = read_aht20(i2c)
-    elif "bme280" in ident or "bmp280" in ident:
-        raw = read_bme280(i2c)
-    elif "emc2101" in ident:
-        val, sec = setpoints.get(cid, 0.0), read_emc2101_rpm(i2c)
-    elif "ina219" in ident:
-        raw, sec = read_ina219(i2c)
-    elif "ina260" in ident:
-        raw, sec = read_ina260(i2c, st)
-    elif "ina3221" in ident:
-        raw, sec, chs = read_ina3221(i2c, st)
-    elif "bh1750" in ident:
-        raw = read_bh1750(i2c)
-    elif "veml7700" in ident:
-        raw = read_veml7700(i2c, st)
-    elif "tsl2591" in ident:
-        raw, chs = read_tsl2591(i2c, st)
-    elif "tcs34725" in ident:
-        raw, chs = read_tcs34725(i2c, st)
-    elif "ads1115" in ident or "ads1015" in ident:
-        raw, chs = read_ads1115(i2c)
-    elif "tmp102" in ident or "tmp117" in ident or "lm75" in ident:
-        raw = read_tmp102_117_lm75_c(i2c, st, ident)
-    elif "htu21" in ident or "si7021" in ident:
-        raw, sec = read_htu21_si7021(i2c, st)
-    elif "mlx90614" in ident:
-        raw, sec = read_mlx90614(i2c, st)
-    elif "hmc5883" in ident:
-        raw, chs = read_magnetometer(i2c, st, False)
-    elif "qmc5883" in ident:
-        raw, chs = read_magnetometer(i2c, st, True)
-    elif "ds3231" in ident:
-        raw = read_ds3231_temp_c(i2c, st)
-    elif "mcp4725" in ident or "pca9685" in ident or "qwiic_relay" in ident:
-        val = setpoints.get(cid, 0.0)
-    else:
-        raw, chs = probe_i2c_wiring(i2c, st)
-    return raw, val, sec, chs
-
-
-def dispatch_chip_read(ident, comp, hs, st, pin_states):
-    raw = sec = None
-    chs = []
-    if "dht11" in ident or "dht22" in ident or "am2302" in ident:
-        for b in comp.get("pins", []):
-            raw, sec = read_dht(b["gpio"], "dht11" in ident)
-            if raw is not None:
-                pin_states[str(int(b["gpio"]))] = {"mode": "digital_in", "value": raw}
-            break
-    elif "hx711" in ident:
-        dt, sck = hs.get("dt") or hs.get("dout"), hs.get("sck") or hs.get("pd_sck")
-        if dt is not None and sck is not None:
-            raw = read_hx711(dt, sck)
-    elif "max6675" in ident:
-        sck, mi, cs = hs.get("sck"), hs.get("miso") or hs.get("so"), hs.get("cs")
-        if sck and mi and cs:
-            raw = read_max6675_c(sck, mi, cs)
-    elif "max31855" in ident:
-        sck, mi, cs = hs.get("sck") or hs.get("clk"), hs.get("miso") or hs.get("do") or hs.get("so"), hs.get("cs")
-        if sck and mi and cs:
-            raw, chs = read_max31855_c(sck, mi, cs)
-    elif "max31856" in ident:
-        sck, mo, mi, cs = hs.get("sck") or hs.get("clk"), hs.get("mosi") or hs.get("sdi"), hs.get("miso") or hs.get("sdo"), hs.get("cs")
-        if sck and mo and mi and cs:
-            raw, chs = read_max31856_c(sck, mo, mi, cs, st)
-    elif "max31865" in ident or "pt100" in ident or "pt1000" in ident:
-        sck, mo, mi, cs = hs.get("sck") or hs.get("clk"), hs.get("mosi") or hs.get("sdi"), hs.get("miso") or hs.get("sdo"), hs.get("cs")
-        if sck and mo and mi and cs:
-            raw, chs = read_max31865_rtd_c(sck, mo, mi, cs, st, "pt1000" in ident)
-    return raw, sec, chs
-
-
-def dispatch_uart_read(u_obj, de_pin, st, ident):
-    if any(k in ident for k in ("modbus", "rs485", "rs-485", "eastron", "sdm", "renogy", "epever", "pylontech", "soil", "7in1", "evcc", "mbmap", "mbdb", "omron", "e5cc", "e5cn")):
-        return read_modbus_sensor(u_obj, de_pin, st, ident)
-    return read_scpi_ascii(u_obj, st, ident)

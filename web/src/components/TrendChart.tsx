@@ -163,19 +163,18 @@ export const TrendChart: React.FC<TrendChartProps> = ({
 
   const hoverTime = hoverIdx !== null && timeline[hoverIdx] !== undefined ? timeline[hoverIdx] : null;
 
-  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+  const updateHoverAtClientX = (svg: SVGSVGElement, clientX: number, clientY: number) => {
     if (!timeline.length) return;
-    const svg = e.currentTarget;
     let relX: number;
     const ctm = svg.getScreenCTM();
     if (ctm) {
       const pt = svg.createSVGPoint();
-      pt.x = e.clientX;
-      pt.y = e.clientY;
+      pt.x = clientX;
+      pt.y = clientY;
       relX = pt.matrixTransform(ctm.inverse()).x;
     } else {
       const rect = svg.getBoundingClientRect();
-      relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * svgW;
+      relX = ((clientX - rect.left) / Math.max(1, rect.width)) * svgW;
     }
     const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
     const targetT = minT + ratio * spanT;
@@ -189,6 +188,15 @@ export const TrendChart: React.FC<TrendChartProps> = ({
       }
     }
     setHoverIdx(best);
+  };
+
+  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    updateHoverAtClientX(e.currentTarget, e.clientX, e.clientY);
+  };
+
+  const handleTouch = (e: React.TouchEvent<SVGSVGElement>) => {
+    const t = e.touches[0];
+    if (t) updateHoverAtClientX(e.currentTarget, t.clientX, t.clientY);
   };
 
   const toggleSeries = (key: string) => {
@@ -316,9 +324,12 @@ export const TrendChart: React.FC<TrendChartProps> = ({
             viewBox={`0 0 ${svgW} ${svgH}`}
             width={svgW}
             height={svgH}
-            style={{ width: '100%', height, display: 'block', overflow: 'visible', cursor: 'crosshair' }}
+            style={{ width: '100%', height, display: 'block', overflow: 'visible', cursor: 'crosshair', touchAction: 'pan-y' }}
             onMouseMove={handleMouseMove}
             onMouseLeave={() => setHoverIdx(null)}
+            onTouchStart={handleTouch}
+            onTouchMove={handleTouch}
+            onTouchEnd={() => setHoverIdx(null)}
           >
             {/* Horizontal grid lines */}
             {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
@@ -371,7 +382,21 @@ export const TrendChart: React.FC<TrendChartProps> = ({
 
             {/* Data paths */}
             {visibleSeries.map((s) => {
-              if (s.points.length < 2) return null;
+              if (s.points.length === 0) return null;
+              if (s.points.length === 1) {
+                const p = s.points[0];
+                return (
+                  <circle
+                    key={s.key}
+                    cx={mapX(p.t)}
+                    cy={mapYForSeries(s, p.v)}
+                    r="4"
+                    fill={s.color}
+                    stroke="var(--bg-surface)"
+                    strokeWidth="1.5"
+                  />
+                );
+              }
               const d = s.points
                 .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${mapX(p.t).toFixed(1)} ${mapYForSeries(s, p.v).toFixed(1)}`)
                 .join(' ');

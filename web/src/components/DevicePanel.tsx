@@ -53,6 +53,7 @@ interface DevicePanelProps {
   telemetry: TelemetryPoint[];
   trendWindow: string;
   onTrendWindowChange: (w: string) => void;
+  onRefreshTelemetry?: () => void;
   onSendCommand: (deviceId: string, componentId: string, value: number) => void;
   onAddComponent: (device: Device) => void;
   onEditComponent: (device: Device, comp: DeviceComponent) => void;
@@ -73,6 +74,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   telemetry,
   trendWindow,
   onTrendWindowChange,
+  onRefreshTelemetry,
   onSendCommand,
   onAddComponent,
   onEditComponent,
@@ -458,7 +460,10 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
         </button>
         <button
           className={`panel-tab ${tab === 'trends' ? 'active' : ''}`}
-          onClick={() => setTab('trends')}
+          onClick={() => {
+            setTab('trends');
+            onRefreshTelemetry?.();
+          }}
         >
           Trends
         </button>

@@ -220,6 +220,14 @@
 
 ## Fixes & Changelog
 
+### v0.8.5 — Section-Selective Pico Driver Loader (`0.8.4-mpy` / `BUG-015`) & Live Trend Plotting Fixes (2026-12-10)
+- **Fix (`BUG-015`)**: Fixed telemetry plotting showing empty history on RP2040 Pico W after `0.8.3-mpy`:
+  - Compiling the full `33.2 KB` monolithic `drivers.py` via `import drivers` *after* `wss://` TLS (`mbedtls`) retained ~48 KB of RP2040 heap could trigger a swallowed `MemoryError` inside `_get_drivers()`, leaving I2C/SPI/UART/OneWire sensors returning empty readings (`{"component_id": cid}`) while keeping the Pico online.
+  - Partitioned `firmware/pico-micropython/drivers.py` (`0.8.4-mpy`) into 11 tiny `1.1–4.3 KB` `# ===DRV:<section>===` blocks (`core`, `imu`, `env`, `env2`, `pwr`, `opt`, `wire`, `spi`, `scpi`, `modbus`, `tools`) and upgraded `firmware/pico-micropython/main.py` with `_load_drv(sec)` streaming only the active sensor's block from flash (`~8–12 KB` peak compile RAM instead of `~100 KB`, with 10s retry backoff and `_unload_drivers()` cleanup before reconnects).
+- **Fix (Frontend Live Trends & Touch Scrubbing)**:
+  - Fixed `web/src/App.tsx` so live `/ws/ui` `telemetry` messages always append to `telemetryByDevice` (even before the first REST load finishes, expanding buffer to 1,600 points for multi-axis sensors) **and** stream live into `siteTelemetry` for `MultiDeviceTrendChart` when viewing `raw` data.
+  - Fixed `DevicePanel.tsx` to refresh device telemetry when opening the inner `Trends` tab, fixed `TrendChart.tsx` & `MultiDeviceTrendChart.tsx` to render single-point readings visibly instead of blank SVGs, added touch crosshair scrubbing (`onTouchStart`/`onTouchMove`) for mobile charts, and eliminated the redundant double SQLite query for `raw` telemetry in `server/src/db.rs` (`query_telemetry_rolled_up`).
+
 ### v0.8.4 — Mobile-First PWA Redesign Across MCUHive & MCUHive-Web (2026-12-10)
 - **Feature (MCUHive Mobile-First PWA — `web/`)**:
   - Added PWA installability (`web/public/manifest.webmanifest`, `web/public/icon.svg`, `viewport-fit=cover`, `apple-mobile-web-app-capable`, `theme-color`).

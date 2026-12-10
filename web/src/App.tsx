@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Bell,
@@ -111,6 +111,9 @@ export default function App() {
   const [siteTelemetry, setSiteTelemetry] = useState<TelemetryPoint[]>([]);
   const [trendWindow, setTrendWindow] = useState('1h');
   const [trendBucket, setTrendBucket] = useState('raw');
+  const activeSiteIdRef = useRef<string | null>(null);
+  const trendBucketRef = useRef<string>('raw');
+  trendBucketRef.current = trendBucket;
   const [retentionDays, setRetentionDays] = useState(30);
   const [retentionMsg, setRetentionMsg] = useState<string | null>(null);
 
@@ -238,11 +241,16 @@ export default function App() {
         );
         if (msg.points.length > 0) {
           setTelemetryByDevice((prev) => {
-            const existing = prev[msg.device_id];
-            if (!existing) return prev;
-            const merged = [...existing, ...msg.points].slice(-400);
+            const existing = prev[msg.device_id] ?? [];
+            const merged = [...existing, ...msg.points].slice(-1600);
             return { ...prev, [msg.device_id]: merged };
           });
+          if (
+            (!activeSiteIdRef.current || msg.site_id === activeSiteIdRef.current) &&
+            trendBucketRef.current === 'raw'
+          ) {
+            setSiteTelemetry((prev) => [...prev, ...msg.points].slice(-2400));
+          }
         }
       } else if (msg.type === 'sites_changed') {
         api
@@ -266,11 +274,13 @@ export default function App() {
     () => sites.find((s) => s.id === activeSiteId) ?? sites[0] ?? null,
     [sites, activeSiteId],
   );
+  activeSiteIdRef.current = activeSite?.id ?? null;
 
   const siteDevices = useMemo(
     () => (activeSite ? devices.filter((d) => d.site_id === activeSite.id) : devices),
     [devices, activeSite?.id],
   );
+  const siteDeviceIdsKey = useMemo(() => siteDevices.map((d) => d.id).join(','), [siteDevices]);
 
   const selectedDevice = useMemo(
     () => siteDevices.find((d) => d.id === selectedId) ?? siteDevices[0] ?? null,
@@ -343,7 +353,7 @@ export default function App() {
         api.getRetentionPolicy().then((r) => setRetentionDays(r.retention_days)).catch(() => {});
       }
     }
-  }, [user?.id, tab, siteDevices.length, activeSite?.id, trendWindow, trendBucket, loadTelemetryFor]);
+  }, [user?.id, tab, siteDeviceIdsKey, activeSite?.id, trendWindow, trendBucket, loadTelemetryFor]);
 
   const handleAuthenticated = (authedUser: User, userSites: Site[]) => {
     setInitialized(true);
@@ -796,6 +806,9 @@ export default function App() {
                   telemetry={selectedDevice ? telemetryByDevice[selectedDevice.id] ?? [] : []}
                   trendWindow={trendWindow}
                   onTrendWindowChange={setTrendWindow}
+                  onRefreshTelemetry={() =>
+                    selectedDevice && loadTelemetryFor(selectedDevice.id, trendWindow, trendBucket)
+                  }
                   onSendCommand={handleSendCommand}
                   onAddComponent={(dev) => setWizardTarget({ device: dev, editing: null })}
                   onEditComponent={(dev, comp) => setWizardTarget({ device: dev, editing: comp })}
@@ -843,6 +856,9 @@ export default function App() {
                 telemetry={selectedDevice ? telemetryByDevice[selectedDevice.id] ?? [] : []}
                 trendWindow={trendWindow}
                 onTrendWindowChange={setTrendWindow}
+                onRefreshTelemetry={() =>
+                  selectedDevice && loadTelemetryFor(selectedDevice.id, trendWindow, trendBucket)
+                }
                 onSendCommand={handleSendCommand}
                 onAddComponent={(dev) => setWizardTarget({ device: dev, editing: null })}
                 onEditComponent={(dev, comp) => setWizardTarget({ device: dev, editing: comp })}

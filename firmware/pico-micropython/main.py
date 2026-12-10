@@ -1,5 +1,5 @@
-# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython 0.8.3-mpy)
-# Ultra-low boot RAM: drivers.py is lazy-loaded ONLY after TLS connects & unloaded before wss:// reconnects!
+# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython 0.8.4-mpy)
+# Ultra-low RAM: compiles ONLY the active sensor's <=4 KB section from drivers.py on demand!
 import gc
 import json
 import math
@@ -13,38 +13,224 @@ gc.collect()
 from ws_client import WebSocketClient, WebSocketClosed
 gc.collect()
 
-FIRMWARE_VERSION = "0.8.3-mpy"
+FIRMWARE_VERSION = "0.8.4-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
 UF2_CFG_MAGIC = b"MCUHIVE_CFG1\x00"
 
-_drivers_mod = None
+_drv_ns = {}
+_drv_loaded = set()
+_drv_retry = {}
 
 
-def _get_drivers():
-    global _drivers_mod
-    if _drivers_mod is None:
-        gc.collect()
-        try:
-            import drivers as _d
-            _drivers_mod = _d
-            gc.collect()
-        except Exception as e:
-            print("drivers load err:", e)
+def _load_drv(sec):
+    if sec in _drv_loaded:
+        return _drv_ns
+    now = time.ticks_ms()
+    nxt = _drv_retry.get(sec)
+    if nxt is not None and time.ticks_diff(now, nxt) < 0:
+        return None
+    if sec != "core" and "core" not in _drv_loaded:
+        if _load_drv("core") is None:
             return None
-    return _drivers_mod
+    gc.collect()
+    try:
+        if not _drv_ns:
+            _drv_ns["math"] = math
+            _drv_ns["struct"] = struct
+            _drv_ns["time"] = time
+            _drv_ns["machine"] = machine
+        mark = "# ===DRV:" + sec + "==="
+        buf = []
+        cap = False
+        with open("drivers.py", "r") as f:
+            for line in f:
+                if line.startswith("# ===DRV:"):
+                    if cap:
+                        break
+                    if line.strip() == mark:
+                        cap = True
+                elif cap:
+                    buf.append(line)
+        if not buf:
+            print("drv section missing:", sec)
+            _drv_retry[sec] = time.ticks_add(now, 10000)
+            return None
+        src = "".join(buf)
+        buf = None
+        gc.collect()
+        exec(src, _drv_ns)
+        src = None
+        _drv_loaded.add(sec)
+        _drv_retry.pop(sec, None)
+        gc.collect()
+        print("drv loaded '{}' (free={} B)".format(sec, gc.mem_free()))
+        return _drv_ns
+    except Exception as e:
+        _drv_retry[sec] = time.ticks_add(now, 10000)
+        print("drv load err [{}]: {} (free={} B)".format(sec, e, gc.mem_free()))
+        gc.collect()
+        return None
+
+
+def _drv_fn(sec, name):
+    ns = _load_drv(sec)
+    return ns.get(name) if ns else None
 
 
 def _unload_drivers():
-    global _drivers_mod
-    _drivers_mod = None
+    _drv_ns.clear()
+    _drv_loaded.clear()
+    _drv_retry.clear()
     if "drivers" in sys.modules:
         try:
             del sys.modules["drivers"]
         except Exception:
             pass
     gc.collect()
+
+
+def _dispatch_setpoint(ident, cat_id, comp, cid, value, i2c_buses, driver_states):
+    i2c = i2c_buses.get(cid)
+    if i2c is not None:
+        if cat_id == "emc2101_fan":
+            fn = _drv_fn("pwr", "set_emc2101_pwm")
+            if fn:
+                fn(i2c, value)
+                return True
+        if cat_id == "sparkfun_qwiic_relay":
+            fn = _drv_fn("pwr", "set_qwiic_relay")
+            if fn:
+                fn(i2c, value > 0.5)
+                return True
+        if "mcp4725" in ident:
+            fn = _drv_fn("pwr", "set_mcp4725_dac")
+            return fn(i2c, value) if fn else False
+        if "pca9685" in ident:
+            fn = _drv_fn("pwr", "set_pca9685_pwm")
+            return fn(i2c, value, driver_states.setdefault(cid, {})) if fn else False
+    if cat_id == "neopixel_ws2812b" or "ws2812" in ident or "neopixel" in ident:
+        fn = _drv_fn("opt", "set_neopixel_brightness")
+        if fn:
+            for b in comp.get("pins", []):
+                return fn(b["gpio"], value)
+    return None
+
+
+_I2C_RT = (
+    (("l3g4200", "l3gd20"), "imu", "read_l3g_gyro", "c"),
+    (("mpu6050", "mpu-6050", "mpu6500", "mpu9250"), "imu", "read_mpu6050", "c"),
+    (("adxl345",), "imu", "read_adxl345", "c"),
+    (("lis3dh",), "imu", "read_lis3dh", "c"),
+    (("mcp9808",), "env", "read_mcp9808_c", "r"),
+    (("sht40", "sht41", "sht45"), "env", "read_sht40", "rs"),
+    (("sht30", "sht31", "sht35"), "env", "read_sht3x", "rs"),
+    (("aht20", "aht10", "aht21"), "env", "read_aht20", "rs"),
+    (("bme280", "bmp280"), "env", "read_bme280", "r"),
+    (("tmp102", "tmp117", "lm75"), "env2", "read_tmp102_117_lm75_c", "ri"),
+    (("htu21", "si7021"), "env2", "read_htu21_si7021", "rst"),
+    (("mlx90614",), "env2", "read_mlx90614", "rst"),
+    (("ds3231",), "env2", "read_ds3231_temp_c", "rt"),
+    (("ina219",), "pwr", "read_ina219", "rs"),
+    (("ina260",), "pwr", "read_ina260", "rst"),
+    (("ina3221",), "pwr", "read_ina3221", "rsc"),
+    (("ads1115", "ads1015"), "pwr", "read_ads1115", "rc"),
+    (("bh1750",), "opt", "read_bh1750", "r"),
+    (("veml7700",), "opt", "read_veml7700", "rt"),
+    (("tsl2591",), "opt", "read_tsl2591", "c"),
+    (("tcs34725",), "opt", "read_tcs34725", "c"),
+    (("hmc5883",), "opt", "read_magnetometer", "m0"),
+    (("qmc5883",), "opt", "read_magnetometer", "m1"),
+)
+
+
+def _dispatch_i2c_read(i2c, ident, st, cid, setpoints):
+    if "emc2101" in ident:
+        fn = _drv_fn("pwr", "read_emc2101_rpm")
+        return None, setpoints.get(cid, 0.0), (fn(i2c) if fn else None), []
+    if "mcp4725" in ident or "pca9685" in ident or "qwiic_relay" in ident:
+        return None, setpoints.get(cid, 0.0), None, []
+    for keys, sec_n, fn_n, mode in _I2C_RT:
+        if any(k in ident for k in keys):
+            fn = _drv_fn(sec_n, fn_n)
+            if not fn:
+                return None, None, None, []
+            if mode == "c":
+                r, ch = fn(i2c, st)
+                return r, None, None, ch
+            if mode == "r":
+                return fn(i2c), None, None, []
+            if mode == "rs":
+                r, s = fn(i2c)
+                return r, None, s, []
+            if mode == "rt":
+                return fn(i2c, st), None, None, []
+            if mode == "ri":
+                return fn(i2c, st, ident), None, None, []
+            if mode == "rst":
+                r, s = fn(i2c, st)
+                return r, None, s, []
+            if mode == "rsc":
+                r, s, ch = fn(i2c, st)
+                return r, None, s, ch
+            if mode == "rc":
+                r, ch = fn(i2c)
+                return r, None, None, ch
+            r, ch = fn(i2c, st, mode == "m1")
+            return r, None, None, ch
+    fn = _drv_fn("tools", "probe_i2c_wiring")
+    if fn:
+        r, ch = fn(i2c, st)
+        return r, None, None, ch
+    return None, None, None, []
+
+
+def _dispatch_chip_read(ident, comp, hs, st, pin_states):
+    raw = sec = None
+    chs = []
+    if "dht11" in ident or "dht22" in ident or "am2302" in ident:
+        fn = _drv_fn("wire", "read_dht")
+        if fn:
+            for b in comp.get("pins", []):
+                raw, sec = fn(b["gpio"], "dht11" in ident)
+                if raw is not None:
+                    pin_states[str(int(b["gpio"]))] = {"mode": "digital_in", "value": raw}
+                break
+    elif "hx711" in ident:
+        dt, sck = hs.get("dt") or hs.get("dout"), hs.get("sck") or hs.get("pd_sck")
+        fn = _drv_fn("wire", "read_hx711") if (dt is not None and sck is not None) else None
+        if fn:
+            raw = fn(dt, sck)
+    elif "max6675" in ident:
+        sck, mi, cs = hs.get("sck"), hs.get("miso") or hs.get("so"), hs.get("cs")
+        fn = _drv_fn("spi", "read_max6675_c") if (sck and mi and cs) else None
+        if fn:
+            raw = fn(sck, mi, cs)
+    elif "max31855" in ident:
+        sck, mi, cs = hs.get("sck") or hs.get("clk"), hs.get("miso") or hs.get("do") or hs.get("so"), hs.get("cs")
+        fn = _drv_fn("spi", "read_max31855_c") if (sck and mi and cs) else None
+        if fn:
+            raw, chs = fn(sck, mi, cs)
+    elif "max31856" in ident:
+        sck, mo, mi, cs = hs.get("sck") or hs.get("clk"), hs.get("mosi") or hs.get("sdi"), hs.get("miso") or hs.get("sdo"), hs.get("cs")
+        fn = _drv_fn("spi", "read_max31856_c") if (sck and mo and mi and cs) else None
+        if fn:
+            raw, chs = fn(sck, mo, mi, cs, st)
+    elif "max31865" in ident or "pt100" in ident or "pt1000" in ident:
+        sck, mo, mi, cs = hs.get("sck") or hs.get("clk"), hs.get("mosi") or hs.get("sdi"), hs.get("miso") or hs.get("sdo"), hs.get("cs")
+        fn = _drv_fn("spi", "read_max31865_rtd_c") if (sck and mo and mi and cs) else None
+        if fn:
+            raw, chs = fn(sck, mo, mi, cs, st, "pt1000" in ident)
+    return raw, sec, chs
+
+
+def _dispatch_uart_read(u_obj, de_pin, st, ident):
+    if any(k in ident for k in ("modbus", "rs485", "rs-485", "eastron", "sdm", "renogy", "epever", "pylontech", "soil", "7in1", "evcc", "mbmap", "mbdb", "omron", "e5cc", "e5cn")):
+        fn = _drv_fn("modbus", "read_modbus_sensor")
+        return fn(u_obj, de_pin, st, ident) if fn else (None, [])
+    fn = _drv_fn("scpi", "read_scpi_ascii")
+    return fn(u_obj, st, ident) if fn else (None, [])
 
 
 def _make_i2c(sda_g, scl_g, freq=100000):
@@ -407,14 +593,12 @@ class HardwareManager:
 
         ident = "{} {} {}".format(cat_id, comp.get("hardware_label") or "", comp.get("name") or "").lower()
         if cid in self.i2c_buses or cat_id == "neopixel_ws2812b" or "ws2812" in ident or "neopixel" in ident:
-            drv = _get_drivers()
-            if drv is not None:
-                try:
-                    res = drv.dispatch_setpoint(ident, cat_id, comp, cid, value, self.i2c_buses, self.driver_states)
-                    if res is not None:
-                        return res
-                except Exception as e:
-                    print("driver set err:", e)
+            try:
+                res = _dispatch_setpoint(ident, cat_id, comp, cid, value, self.i2c_buses, self.driver_states)
+                if res is not None:
+                    return res
+            except Exception as e:
+                print("driver set err:", e)
 
         hs = self.handles.get(cid, {})
         pulse_ms = int(cfg.get("pulse_ms") or 0)
@@ -494,7 +678,8 @@ class HardwareManager:
                             h.duty_u16(0)
                     self.setpoints[cid] = min_v
 
-        if _drivers_mod is None or not self.i2c_buses:
+        gyro_fn = _drv_ns.get("read_l3g_gyro")
+        if gyro_fn is None or not self.i2c_buses:
             return
         for cid, i2c in self.i2c_buses.items():
             st = self.driver_states.get(cid)
@@ -507,7 +692,7 @@ class HardwareManager:
             if "l3g4200" in idn or "l3gd20" in idn:
                 feed_wdt(wdt)
                 try:
-                    _drivers_mod.read_l3g_gyro(i2c, st)
+                    gyro_fn(i2c, st)
                 except Exception:
                     pass
 
@@ -527,32 +712,26 @@ class HardwareManager:
 
             i2c = self.i2c_buses.get(cid)
             if i2c is not None:
-                drv = _get_drivers()
-                if drv is not None:
-                    try:
-                        raw, val, sec, chs = drv.dispatch_i2c_read(i2c, ident, self.driver_states.setdefault(cid, {}), cid, self.setpoints)
-                    except Exception as e:
-                        print("I2C read err:", e)
+                try:
+                    raw, val, sec, chs = _dispatch_i2c_read(i2c, ident, self.driver_states.setdefault(cid, {}), cid, self.setpoints)
+                except Exception as e:
+                    print("I2C read err:", e)
             elif any(k in ident for k in ("dht11", "dht22", "am2302", "hx711", "max6675", "max31855", "max31856", "max31865", "pt100")):
-                drv = _get_drivers()
-                if drv is not None:
-                    try:
-                        raw, sec, chs = drv.dispatch_chip_read(ident, comp, hs, self.driver_states.setdefault(cid, {}), pin_states)
-                    except Exception as e:
-                        print("chip read err:", e)
+                try:
+                    raw, sec, chs = _dispatch_chip_read(ident, comp, hs, self.driver_states.setdefault(cid, {}), pin_states)
+                except Exception as e:
+                    print("chip read err:", e)
 
             if cid in self.uart_buses:
-                drv = _get_drivers()
-                if drv is not None:
-                    u_obj, de_pin, _b = self.uart_buses[cid]
-                    try:
-                        uv, uc = drv.dispatch_uart_read(u_obj, de_pin, self.driver_states.setdefault(cid, {}), ident)
-                        if uv is not None:
-                            raw = uv
-                        if uc:
-                            chs = uc
-                    except Exception as e:
-                        print("UART read err:", e)
+                u_obj, de_pin, _b = self.uart_buses[cid]
+                try:
+                    uv, uc = _dispatch_uart_read(u_obj, de_pin, self.driver_states.setdefault(cid, {}), ident)
+                    if uv is not None:
+                        raw = uv
+                    if uc:
+                        chs = uc
+                except Exception as e:
+                    print("UART read err:", e)
 
             has_pc = any(b.get("mode") == "pulse_counter" for b in comp.get("pins", []))
             for b in comp.get("pins", []):
@@ -561,10 +740,10 @@ class HardwareManager:
                 h = hs.get(role)
 
                 if mode == "onewire":
-                    drv = _get_drivers()
-                    if drv is not None:
+                    fn = _drv_fn("wire", "read_ds18b20_c")
+                    if fn is not None:
                         try:
-                            tc = drv.read_ds18b20_c(g)
+                            tc = fn(g)
                             if tc is not None:
                                 raw = tc
                                 pin_states[str(g)] = {"mode": "onewire", "value": tc}
@@ -607,9 +786,9 @@ class HardwareManager:
                     pin_states[str(g)] = {"mode": "adc_ac_rms", "value": vrms}
                     raw = vrms
                 elif mode == "adc_4_20ma":
-                    drv = _get_drivers()
-                    if drv is not None:
-                        raw, sec, chs = drv.read_4_20ma_loop(h)
+                    fn = _drv_fn("pwr", "read_4_20ma_loop")
+                    if fn is not None:
+                        raw, sec, chs = fn(h)
                         pin_states[str(g)] = {"mode": "adc_4_20ma", "value": raw}
                     else:
                         raw = round((((h.read_u16() / 65535.0) * 3.3) / 150.0) * 1000.0, 3)
@@ -972,8 +1151,8 @@ def run():
                     elif mt == "scan_i2c":
                         rid = data.get("request_id", "")
                         try:
-                            drv = _get_drivers()
-                            addrs = drv.scan_i2c_bus(data.get("sda_gpio", 0), data.get("scl_gpio", 1)) if drv else []
+                            fn = _drv_fn("tools", "scan_i2c_bus")
+                            addrs = fn(data.get("sda_gpio", 0), data.get("scl_gpio", 1)) if fn else []
                             ws.send_text(json.dumps({"type": "i2c_scan_result", "request_id": rid, "addresses": addrs, "error": None}))
                         except Exception as e:
                             ws.send_text(json.dumps({"type": "i2c_scan_result", "request_id": rid, "addresses": [], "error": str(e)}))
@@ -981,8 +1160,8 @@ def run():
                         rid = data.get("request_id", "")
                         g = int(data.get("gpio", 0))
                         try:
-                            drv = _get_drivers()
-                            v = drv.run_pin_test(g, data.get("mode", "read"), data.get("value"), data.get("duration_ms")) if drv else None
+                            fn = _drv_fn("tools", "run_pin_test")
+                            v = fn(g, data.get("mode", "read"), data.get("value"), data.get("duration_ms")) if fn else None
                             ws.send_text(json.dumps({"type": "pin_test_result", "request_id": rid, "gpio": g, "ok": True, "value": v, "error": None}))
                         except Exception as e:
                             ws.send_text(json.dumps({"type": "pin_test_result", "request_id": rid, "gpio": g, "ok": False, "value": None, "error": str(e)}))
