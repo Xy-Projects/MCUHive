@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity } from 'lucide-react';
 import type { Device, TelemetryPoint } from '../types';
 
@@ -50,6 +50,28 @@ export const MultiDeviceTrendChart: React.FC<MultiDeviceTrendChartProps> = ({
 }) => {
   const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(new Set());
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [chartWidth, setChartWidth] = useState<number>(860);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const applyWidth = (w: number) => {
+      if (w > 0) setChartWidth(Math.max(320, Math.round(w)));
+    };
+    const cs = getComputedStyle(el);
+    applyWidth(
+      el.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0),
+    );
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        applyWidth(entry.contentRect.width);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const labelLookup = useMemo(() => {
     const devMap = new Map<string, string>();
@@ -72,7 +94,14 @@ export const MultiDeviceTrendChart: React.FC<MultiDeviceTrendChartProps> = ({
       if (!s) {
         const dname = labelLookup.devMap.get(pt.device_id) ?? pt.device_id;
         const cname = labelLookup.compMap.get(pt.component_id) ?? pt.component_id;
-        const mtag = pt.metric === 'setpoint' ? 'SP' : pt.metric === 'secondary' ? pt.unit : '';
+        const mtag =
+          pt.metric === 'setpoint'
+            ? 'SP'
+            : pt.metric === 'secondary'
+              ? pt.unit
+              : pt.metric && pt.metric !== 'value'
+                ? pt.metric
+                : '';
         s = {
           key,
           label: `${dname} · ${cname}${mtag ? ` (${mtag})` : ''}`,
@@ -110,14 +139,15 @@ export const MultiDeviceTrendChart: React.FC<MultiDeviceTrendChartProps> = ({
     return { min: lo - pad, max: hi + pad };
   }, [visibleSeries]);
 
-  const svgW = 860;
+  const svgW = chartWidth;
   const svgH = 290;
-  const padL = 48;
+  const padL = 52;
   const padR = 16;
   const padT = 16;
   const padB = 26;
-  const plotW = svgW - padL - padR;
+  const plotW = Math.max(80, svgW - padL - padR);
   const plotH = svgH - padT - padB;
+  const timeFracs = svgW >= 780 ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.5, 1];
 
   const mapX = (t: number) => padL + ((t - minT) / spanT) * plotW;
   const mapY = (s: OverlaySeries, v: number) => {
@@ -160,7 +190,7 @@ export const MultiDeviceTrendChart: React.FC<MultiDeviceTrendChartProps> = ({
     new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
   return (
-    <div className="chart-container">
+    <div ref={containerRef} className="chart-container">
       <div className="chart-controls">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, fontWeight: 700 }}>
           <Activity size={16} color="var(--accent)" />
@@ -236,11 +266,23 @@ export const MultiDeviceTrendChart: React.FC<MultiDeviceTrendChartProps> = ({
 
           <svg
             viewBox={`0 0 ${svgW} ${svgH}`}
-            style={{ width: '100%', height: svgH, display: 'block', overflow: 'visible' }}
+            width={svgW}
+            height={svgH}
+            style={{ width: '100%', height: svgH, display: 'block', overflow: 'visible', cursor: 'crosshair' }}
             onMouseMove={(e) => {
               if (!timeline.length) return;
-              const rect = e.currentTarget.getBoundingClientRect();
-              const relX = ((e.clientX - rect.left) / rect.width) * svgW;
+              const svg = e.currentTarget;
+              let relX: number;
+              const ctm = svg.getScreenCTM();
+              if (ctm) {
+                const pt = svg.createSVGPoint();
+                pt.x = e.clientX;
+                pt.y = e.clientY;
+                relX = pt.matrixTransform(ctm.inverse()).x;
+              } else {
+                const rect = svg.getBoundingClientRect();
+                relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * svgW;
+              }
               const ratio = Math.max(0, Math.min(1, (relX - padL) / plotW));
               const targetT = minT + ratio * spanT;
               let best = 0;
@@ -264,20 +306,20 @@ export const MultiDeviceTrendChart: React.FC<MultiDeviceTrendChartProps> = ({
               return (
                 <g key={frac}>
                   <line x1={padL} y1={y} x2={svgW - padR} y2={y} stroke="var(--border)" strokeWidth="1" />
-                  <text x={padL - 7} y={y + 3.5} textAnchor="end" fill="var(--text-muted)" fontSize="9.5" fontFamily="var(--mono)">
+                  <text x={padL - 7} y={y + 3.5} textAnchor="end" fill="var(--text-muted)" fontSize="10" fontFamily="var(--mono)">
                     {labelVal}
                   </text>
                 </g>
               );
             })}
-            {[0, 0.5, 1].map((frac) => (
+            {timeFracs.map((frac) => (
               <text
                 key={frac}
                 x={padL + frac * plotW}
                 y={svgH - 6}
                 textAnchor={frac === 0 ? 'start' : frac === 1 ? 'end' : 'middle'}
                 fill="var(--text-muted)"
-                fontSize="9.5"
+                fontSize="10"
                 fontFamily="var(--mono)"
               >
                 {formatTime(minT + frac * spanT)}
@@ -301,43 +343,60 @@ export const MultiDeviceTrendChart: React.FC<MultiDeviceTrendChartProps> = ({
                 />
               );
             })}
-            {hoverTime !== null && (
-              <g>
-                <line
-                  x1={mapX(hoverTime)}
-                  y1={padT}
-                  x2={mapX(hoverTime)}
-                  y2={padT + plotH}
-                  stroke="var(--text-muted)"
-                  strokeWidth="1"
-                  strokeDasharray="3 3"
-                />
-                {visibleSeries.map((s) => {
-                  const pt = nearest(s, hoverTime);
-                  if (!pt) return null;
-                  return (
-                    <circle
-                      key={s.key}
-                      cx={mapX(pt.t)}
-                      cy={mapY(s, pt.v)}
-                      r="4"
-                      fill={s.color}
-                      stroke="var(--bg-surface)"
-                      strokeWidth="1.5"
-                    />
-                  );
-                })}
-                <text
-                  x={Math.min(svgW - 76, Math.max(padL + 4, mapX(hoverTime) + 6))}
-                  y={padT + 11}
-                  fill="var(--text-primary)"
-                  fontSize="9.5"
-                  fontFamily="var(--mono)"
-                >
-                  {formatTime(hoverTime)}
-                </text>
-              </g>
-            )}
+            {hoverTime !== null && (() => {
+              const hx = mapX(hoverTime);
+              const labelW = 84;
+              const pillX = hx + 8 + labelW > svgW - padR ? Math.max(padL + 2, hx - labelW - 8) : hx + 8;
+              return (
+                <g style={{ pointerEvents: 'none' }}>
+                  <line
+                    x1={hx}
+                    y1={padT}
+                    x2={hx}
+                    y2={padT + plotH}
+                    stroke="var(--text-muted)"
+                    strokeWidth="1"
+                    strokeDasharray="3 3"
+                  />
+                  {visibleSeries.map((s) => {
+                    const pt = nearest(s, hoverTime);
+                    if (!pt) return null;
+                    return (
+                      <circle
+                        key={s.key}
+                        cx={mapX(pt.t)}
+                        cy={mapY(s, pt.v)}
+                        r="4"
+                        fill={s.color}
+                        stroke="var(--bg-surface)"
+                        strokeWidth="1.5"
+                      />
+                    );
+                  })}
+                  <rect
+                    x={pillX}
+                    y={padT + 2}
+                    width={labelW}
+                    height={17}
+                    rx={4}
+                    fill="var(--bg-surface)"
+                    stroke="var(--border-strong)"
+                    strokeWidth="1"
+                    opacity="0.95"
+                  />
+                  <text
+                    x={pillX + labelW / 2}
+                    y={padT + 13.5}
+                    textAnchor="middle"
+                    fill="var(--text-primary)"
+                    fontSize="10"
+                    fontFamily="var(--mono)"
+                  >
+                    {formatTime(hoverTime)}
+                  </text>
+                </g>
+              );
+            })()}
           </svg>
         </>
       )}
