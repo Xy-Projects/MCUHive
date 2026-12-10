@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Cpu,
   ExternalLink,
+  Eye,
   FileText,
   Info,
   Layers,
@@ -14,6 +15,15 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import {
+  buildApplianceRetrofitPlan,
+  consumePendingRetrofitSelection,
+  getDefaultRetrofitSelection,
+  supportsDualPathRetrofit,
+  type ControlOption,
+  type MonitorOption,
+} from '../applianceRetrofit';
+import { ApplianceOptionGroups } from './ApplianceOptionGroups';
 import { PinWiringGuide } from './PinWiringGuide';
 import type {
   CalibrationCurve,
@@ -274,9 +284,10 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   const [recipePanelOpen, setRecipePanelOpen] = useState(false);
   const [selectedRecipeId, setSelectedRecipeId] = useState<string>('');
   const [recipeAppliedNote, setRecipeAppliedNote] = useState<string | null>(null);
-  const [activeRetrofitPath, setActiveRetrofitPath] = useState<
-    'opto' | 'servo' | 'optical_led' | 'sct013' | 'ac_relay' | null
-  >(null);
+  const [retrofitControl, setRetrofitControl] = useState<ControlOption>('opto');
+  const [retrofitMonitor, setRetrofitMonitor] = useState<MonitorOption>('none');
+  const [monitorGpio, setMonitorGpio] = useState<number>(26);
+  const [monitorName, setMonitorName] = useState<string>('');
 
   // Non-linear calibration helper state
   const [polyText, setPolyText] = useState(
@@ -288,13 +299,94 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   const [testResult, setTestResult] = useState<string | null>(null);
 
   // Used GPIOs by OTHER components on this device
-  const occupiedGpios = new Map<number, string>();
-  for (const c of device.components) {
-    if (editingComponent && c.id === editingComponent.id) continue;
-    for (const p of c.pins) {
-      occupiedGpios.set(p.gpio, `${c.name} (${c.hardware_label})`);
+  const occupiedGpios = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const c of device.components) {
+      if (editingComponent && c.id === editingComponent.id) continue;
+      for (const p of c.pins) {
+        map.set(p.gpio, `${c.name} (${c.hardware_label})`);
+      }
     }
-  }
+    return map;
+  }, [device.components, editingComponent]);
+
+  const isDualPathAppliance = !editingComponent && supportsDualPathRetrofit(selectedCatalog);
+
+  const liveRetrofitPlan = useMemo(() => {
+    if (!isDualPathAppliance || !selectedCatalog) return null;
+    const ctrlGpio =
+      retrofitControl !== 'none'
+        ? (pins[0]?.gpio ?? 14)
+        : 14;
+    const monGpio =
+      retrofitControl === 'none' && retrofitMonitor !== 'none'
+        ? (pins[0]?.gpio ?? monitorGpio)
+        : monitorGpio;
+    return buildApplianceRetrofitPlan(
+      selectedCatalog,
+      retrofitControl,
+      retrofitMonitor,
+      ctrlGpio,
+      monGpio,
+    );
+  }, [isDualPathAppliance, selectedCatalog, retrofitControl, retrofitMonitor, pins, monitorGpio]);
+
+  const applyRetrofitSelection = useCallback(
+    (
+      item: CatalogHardware,
+      nextCtrl: ControlOption,
+      nextMon: MonitorOption,
+      preferredCtrlGpio?: number,
+      preferredMonGpio?: number,
+    ) => {
+      if (nextCtrl === 'none' && nextMon === 'none') return;
+      const freeDigital =
+        preferredCtrlGpio != null && !occupiedGpios.has(preferredCtrlGpio)
+          ? preferredCtrlGpio
+          : [14, 15, 16, 17, 12, 13, 18, 19, 20, 21, 22, 2, 3, 6, 7].find(
+              (g) => !occupiedGpios.has(g),
+            ) ?? 14;
+      const freeAdc =
+        preferredMonGpio != null &&
+        [26, 27, 28].includes(preferredMonGpio) &&
+        !occupiedGpios.has(preferredMonGpio) &&
+        preferredMonGpio !== freeDigital
+          ? preferredMonGpio
+          : [26, 27, 28].find(
+              (g) => !occupiedGpios.has(g) && g !== freeDigital,
+            ) ?? 26;
+
+      const plan = buildApplianceRetrofitPlan(
+        item,
+        nextCtrl,
+        nextMon,
+        freeDigital,
+        freeAdc,
+        (prefix) => `${prefix}_${makeInlineId()}`,
+      );
+
+      setRetrofitControl(nextCtrl);
+      setRetrofitMonitor(nextMon);
+      setRecipeAppliedNote(null);
+
+      const primary = plan.controlChannel ?? plan.monitorChannel;
+      if (primary) {
+        setName(primary.name);
+        setHardwareLabel(primary.hardwareLabel);
+        setKind(primary.kind);
+        setPins(primary.pins);
+        setConfig(primary.config);
+        setInlineComponents(primary.inlineComponents);
+      }
+      if (plan.monitorChannel) {
+        setMonitorGpio(plan.monitorChannel.pins[0]?.gpio ?? freeAdc);
+        setMonitorName(plan.monitorChannel.name);
+      }
+      setWiringHint(plan.wiringSummary);
+      setFormulaHint(plan.formulaSummary);
+    },
+    [occupiedGpios],
+  );
 
   // Debounce Step 1 catalog search
   useEffect(() => {
@@ -407,6 +499,23 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
       setSelectedCatalog(item);
       try {
         const rec = await api.recommendHardware(item.id, device.id);
+        if (!editingComponent && supportsDualPathRetrofit(item)) {
+          const defSel =
+            consumePendingRetrofitSelection(item.id) ?? getDefaultRetrofitSelection(item);
+          const recDigital = rec.recommended_pins.find(
+            (p) => p.mode !== 'adc' && p.mode !== 'adc_ac_rms',
+          )?.gpio;
+          const recAdc = rec.recommended_pins.find(
+            (p) => p.mode === 'adc' || p.mode === 'adc_ac_rms',
+          )?.gpio;
+          applyRetrofitSelection(item, defSel.control, defSel.monitor, recDigital, recAdc);
+          const suggested = suggestRecipeId(item);
+          if (suggested) setSelectedRecipeId(suggested);
+          setTestResult(null);
+          setSecondaryUnit('');
+          setStep('configure');
+          return;
+        }
         setName(item.name.split('—')[0].split('(')[0].trim());
         setHardwareLabel(item.name);
         setKind(item.kind);
@@ -428,19 +537,6 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
         });
         setInlineComponents(defaults);
         setRecipeAppliedNote(null);
-        setActiveRetrofitPath(
-          item.id === 'appliance_servo_button_pusher'
-            ? 'servo'
-            : item.id === 'appliance_optical_led_sensor'
-              ? 'optical_led'
-              : item.id === 'appliance_washer_dryer_monitor'
-                ? 'sct013'
-                : item.id === 'appliance_coffee_maker_timer_monitor'
-                  ? 'ac_relay'
-                  : item.form_factor === 'appliance' && (item.default_config.pulse_ms ?? 0) > 0
-                    ? 'opto'
-                    : null,
-        );
         const suggested = suggestRecipeId(item);
         if (suggested) setSelectedRecipeId(suggested);
         setTestResult(null);
@@ -452,7 +548,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
         setError(e instanceof Error ? e.message : 'Failed to fetch pin recommendations');
       }
     },
-    [device.id],
+    [device.id, editingComponent, applyRetrofitSelection],
   );
 
   // Auto-select item if wizard was launched directly from a Catalog card
@@ -579,259 +675,6 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
 
   const removeInline = (id: string) => {
     setInlineComponents((prev) => prev.filter((it) => it.id !== id));
-  };
-
-  const applyApplianceRetrofitPath = (
-    path: 'opto' | 'servo' | 'optical_led' | 'sct013' | 'ac_relay',
-  ) => {
-    const baseName = (selectedCatalog?.name ?? name)
-      .replace(/\s*—\s*All Models Retrofit/i, '')
-      .replace(/\s*\(Option [A-D][^)]*\)/i, '')
-      .trim();
-    const freeDigital = [14, 15, 16, 17, 12, 13, 18, 19, 20, 21, 22, 2, 3, 6, 7].find(
-      (g) => !occupiedGpios.has(g),
-    ) ?? 14;
-    const freeAdc = [26, 27, 28].find((g) => !occupiedGpios.has(g)) ?? 26;
-
-    setActiveRetrofitPath(path);
-    setRecipeAppliedNote(null);
-
-    if (path === 'opto') {
-      setKind('relay_switch');
-      setName(`${baseName} — Brew Button (PC817)`.slice(0, 64));
-      setHardwareLabel(`${baseName} via PC817 Optocoupler`);
-      setPins([{ role: 'button', gpio: freeDigital, mode: 'digital_out' }]);
-      setConfig({
-        unit: 'state',
-        scale: 1,
-        offset: 0,
-        min_value: 0,
-        max_value: 1,
-        pwm_freq_hz: null,
-        poll_interval_ms: 2000,
-        pulse_ms: 350,
-        invert: false,
-      });
-      setInlineComponents([
-        {
-          id: makeInlineId(),
-          catalog_id: 'passive_basic_pc817',
-          name: 'PC817 / LTV-817 Optocoupler (4-Pin DIP, 5kV Isolation)',
-          part_type: 'optocoupler',
-          value: 'PC817',
-          placement: 'inline_series',
-          gpio: freeDigital,
-          pin_role: 'button',
-          quantity: 1,
-          notes: 'Pin 1 (Anode) via 220 Ω to Pico GPIO, Pin 2 to Pico GND. Isolated Pin 4 (C) & Pin 3 (E) across tactile Brew switch (+)/(-) pads — NEVER bridge Pico GND to appliance PCB!',
-          purchase_url: null,
-          vendor: null,
-        },
-        {
-          id: makeInlineId(),
-          catalog_id: 'passive_res_220_ohm',
-          name: '220 Ω 1/4W 1% Metal Film Resistor',
-          part_type: 'resistor',
-          value: '220 Ω',
-          placement: 'inline_series',
-          gpio: freeDigital,
-          pin_role: 'button',
-          quantity: 1,
-          notes: 'Limits PC817 IR LED current (~9 mA @ 3.3V) from Pico GPIO.',
-          purchase_url: null,
-          vendor: null,
-        },
-      ]);
-      setWiringHint(
-        `Option A (Internal Tactile Button, 5 kV Isolated): UNPLUG appliance first! Verify diagonal switch legs with multimeter continuity (beeps on press), then briefly check idle DC volts (3.3–5V → 0V pressed) to mark (+) and (-). Wire Pico GP${freeDigital} → 220 Ω → PC817 Pin 1, Pico GND → Pin 2, and isolated Pin 4/3 → Button (+)/(-). Momentary 350 ms pulse auto-releases on Pico!`,
-      );
-      setFormulaHint('Momentary 350 ms tap (pulse_ms=350) — compatible with One-Shot Daily Timers.');
-    } else if (path === 'servo') {
-      setKind('pwm_output');
-      setName(`${baseName} — Servo Button Pusher`.slice(0, 64));
-      setHardwareLabel(`${baseName} via SG90 Servo Pusher`);
-      setPins([{ role: 'pwm', gpio: freeDigital, mode: 'pwm' }]);
-      setConfig({
-        unit: '%',
-        scale: 1,
-        offset: 0,
-        min_value: 0,
-        max_value: 100,
-        pwm_freq_hz: 50,
-        poll_interval_ms: 2000,
-        pulse_ms: 600,
-        invert: false,
-      });
-      setInlineComponents([
-        {
-          id: makeInlineId(),
-          catalog_id: 'passive_cap_100uf_elec',
-          name: '100 µF 25V Electrolytic Capacitor',
-          part_type: 'capacitor',
-          value: '100 µF 25V',
-          placement: 'decoupling',
-          gpio: null,
-          pin_role: 'power',
-          quantity: 1,
-          notes: 'Placed across Pico VBUS (5V Pin 40) & GND near the SG90 servo to absorb startup current spikes.',
-          purchase_url: null,
-          vendor: null,
-        },
-        {
-          id: makeInlineId(),
-          catalog_id: 'passive_res_330_ohm',
-          name: '330 Ω 1/4W 1% Metal Film Resistor',
-          part_type: 'resistor',
-          value: '330 Ω',
-          placement: 'inline_series',
-          gpio: freeDigital,
-          pin_role: 'pwm',
-          quantity: 1,
-          notes: 'Optional signal protection resistor in series with SG90 Orange wire.',
-          purchase_url: null,
-          vendor: null,
-        },
-      ]);
-      setWiringHint(
-        `Option B (Zero-Opening External Retrofit — Tactile & Capacitive Touch!): Mount an SG90/MG90S micro-servo beside the Start/Brew button using 3M VHB tape (wrap horn tip in conductive copper foil/stylus foam for capacitive touch!). Wire Brown→Pico GND, Red→VBUS 5V (Pin 40) + 100 µF cap, Orange→GP${freeDigital}. Native 50 Hz servo driver swings to Press %, holds 600 ms, returns to 0°, and relaxes silently!`,
-      );
-      setFormulaHint('50 Hz Servo PWM (0.5–2.4 ms): Tap swings to Press %, holds 600 ms, returns & de-energizes.');
-    } else if (path === 'optical_led') {
-      setKind('analog_sensor');
-      setName(`${baseName} — Ready LED Sensor`.slice(0, 64));
-      setHardwareLabel(`${baseName} Optical LED Sensor (GL5528 LDR)`);
-      setPins([{ role: 'adc', gpio: freeAdc, mode: 'adc' }]);
-      setConfig({
-        unit: 'V',
-        scale: 1,
-        offset: 0,
-        min_value: 0,
-        max_value: 3.3,
-        pwm_freq_hz: null,
-        poll_interval_ms: 1000,
-        pulse_ms: null,
-        invert: false,
-      });
-      setInlineComponents([
-        {
-          id: makeInlineId(),
-          catalog_id: 'passive_res_10k',
-          name: '10 kΩ 1/4W 1% Metal Film Resistor',
-          part_type: 'resistor',
-          value: '10 kΩ',
-          placement: 'voltage_divider',
-          gpio: freeAdc,
-          pin_role: 'adc',
-          quantity: 1,
-          notes: 'Lower divider resistor from Pico ADC pin to AGND (Pin 33); LDR connects from 3V3 (Pin 36) to ADC pin.',
-          purchase_url: null,
-          vendor: null,
-        },
-        {
-          id: makeInlineId(),
-          catalog_id: 'passive_cap_100nf',
-          name: '100 nF (0.1 µF) 50V X7R Ceramic Capacitor',
-          part_type: 'capacitor',
-          value: '100 nF',
-          placement: 'decoupling',
-          gpio: freeAdc,
-          pin_role: 'adc',
-          quantity: 1,
-          notes: 'Smooths multiplexed/PWM-dimmed appliance indicator LEDs.',
-          purchase_url: null,
-          vendor: null,
-        },
-      ]);
-      setWiringHint(
-        `Option C1 (Zero-Contact Optical Ready Sensor): Wire a GL5528 photoresistor (LDR) between Pico 3V3 (Pin 36) & GP${freeAdc}, and 10 kΩ + 100 nF from GP${freeAdc} to AGND (Pin 33). Tape the LDR face-down over the appliance's Brew or Ready LED with black electrical tape, then add an 'Appliance Cycle Finished' alert!`,
-      );
-      setFormulaHint('LED ON raises ADC voltage (e.g. >1.8V); LED OFF drops near 0.1V. Pair with Cycle-Complete Alert.');
-    } else if (path === 'sct013') {
-      setKind('analog_sensor');
-      setName(`${baseName} — Brew Current (SCT-013)`.slice(0, 64));
-      setHardwareLabel(`${baseName} AC Current Monitor (SCT-013-030)`);
-      setPins([{ role: 'adc', gpio: freeAdc, mode: 'adc_ac_rms' }]);
-      setConfig({
-        unit: 'A',
-        scale: 30,
-        offset: 0,
-        min_value: 0,
-        max_value: 30,
-        pwm_freq_hz: null,
-        poll_interval_ms: 2000,
-        pulse_ms: null,
-        invert: false,
-      });
-      setInlineComponents([
-        {
-          id: makeInlineId(),
-          catalog_id: 'passive_res_10k',
-          name: '10 kΩ 1/4W 1% Metal Film Resistor',
-          part_type: 'resistor',
-          value: '10 kΩ',
-          placement: 'voltage_divider',
-          gpio: null,
-          pin_role: 'power',
-          quantity: 2,
-          notes: 'Two equal 10 kΩ resistors between 3V3 and AGND creating the 1.65V mid-rail virtual ground.',
-          purchase_url: null,
-          vendor: null,
-        },
-        {
-          id: makeInlineId(),
-          catalog_id: 'passive_cap_10uf_elec',
-          name: '10 µF 50V Electrolytic Capacitor',
-          part_type: 'capacitor',
-          value: '10 µF',
-          placement: 'decoupling',
-          gpio: null,
-          pin_role: 'power',
-          quantity: 1,
-          notes: 'Bypasses the 1.65V virtual ground node to AGND.',
-          purchase_url: null,
-          vendor: null,
-        },
-        {
-          id: makeInlineId(),
-          catalog_id: 'passive_res_1k',
-          name: '1 kΩ 1/4W 1% Metal Film Resistor',
-          part_type: 'resistor',
-          value: '1 kΩ',
-          placement: 'inline_series',
-          gpio: freeAdc,
-          pin_role: 'adc',
-          quantity: 1,
-          notes: 'Series protection resistor from SCT-013 Tip to Pico ADC pin.',
-          purchase_url: null,
-          vendor: null,
-        },
-      ]);
-      setWiringHint(
-        `Option C2 (Non-Invasive AC Current Monitor): Clamp SCT-013-030 around ONE insulated power-cord conductor using a plug-in AC line splitter (never clamp an unsplit cord!). Wire 10k/10k 1.65V bias + 10 µF cap + 1 kΩ into GP${freeAdc} (adc_ac_rms), then add a Cycle-Complete Alert (Active > 4.0 A for 60 s → Idle < 1.5 A)!`,
-      );
-      setFormulaHint('Amps_RMS = V_rms × 30.0 (SCT-013-030). Fires Cycle-Complete Alert when heater draw drops.');
-    } else if (path === 'ac_relay') {
-      setKind('relay_switch');
-      setName(`${baseName} — AC Power Relay`.slice(0, 64));
-      setHardwareLabel(`${baseName} via UL-Listed IoT Power Relay`);
-      setPins([{ role: 'relay', gpio: freeDigital, mode: 'digital_out' }]);
-      setConfig({
-        unit: 'state',
-        scale: 1,
-        offset: 0,
-        min_value: 0,
-        max_value: 1,
-        pwm_freq_hz: null,
-        poll_interval_ms: 2000,
-        pulse_ms: null,
-        invert: false,
-      });
-      setInlineComponents([]);
-      setWiringHint(
-        `Option D (Enclosed AC Power Cutoff — Best for Mechanical-Switch Appliances or Auto-Shutoff): Plug appliance into the Normally-OFF outlet of a UL-listed Digital Loggers IoT Power Relay and wire green control (+)/(-) to Pico GP${freeDigital} & GND. (Note: digital coffee makers wake in Standby on AC restore — pair with Option A or B to press Brew!)`,
-      );
-      setFormulaHint('Latched relay state (0 = OFF, 1 = ON). Works with Start → Auto-Off Daily Timers.');
-    }
   };
 
   const applyInterfacingRecipe = (recipe: InterfacingRecipe, mode: 'replace' | 'append') => {
@@ -975,6 +818,24 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
           quantity: Math.max(1, Number(it.quantity) || 1),
         }));
 
+      const hasCompanionMonitor = Boolean(
+        isDualPathAppliance &&
+          liveRetrofitPlan?.controlChannel &&
+          liveRetrofitPlan?.monitorChannel,
+      );
+      if (hasCompanionMonitor) {
+        if (pins.some((p) => p.gpio === monitorGpio)) {
+          setError(`Monitoring ADC pin GP${monitorGpio} conflicts with your Start Control pin — choose a different ADC pin (GP26–GP28).`);
+          setSaving(false);
+          return;
+        }
+        if (occupiedGpios.has(monitorGpio)) {
+          setError(`Monitoring ADC pin GP${monitorGpio} is already used by ${occupiedGpios.get(monitorGpio)} — choose a free ADC pin.`);
+          setSaving(false);
+          return;
+        }
+      }
+
       const payload = {
         catalog_id: selectedCatalog?.id ?? editingComponent?.catalog_id ?? null,
         name: name.trim(),
@@ -985,9 +846,33 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
         secondary_unit: secondaryUnit.trim() ? secondaryUnit.trim() : null,
         inline_components: cleanedInline,
       };
-      const updated = editingComponent
+      let updated = editingComponent
         ? await api.updateComponent(device.id, editingComponent.id, payload)
         : await api.addComponent(device.id, payload);
+
+      if (hasCompanionMonitor && liveRetrofitPlan?.monitorChannel) {
+        const mon = liveRetrofitPlan.monitorChannel;
+        const monPinMode = mon.pins[0]?.mode ?? 'adc';
+        const monPayload = {
+          catalog_id:
+            retrofitMonitor === 'optical_led'
+              ? 'appliance_optical_led_sensor'
+              : 'appliance_washer_dryer_monitor',
+          name: (monitorName.trim() || mon.name).slice(0, 64),
+          hardware_label: mon.hardwareLabel,
+          kind: mon.kind,
+          pins: [{ role: 'adc', gpio: monitorGpio, mode: monPinMode }],
+          config: mon.config,
+          secondary_unit: null,
+          inline_components: mon.inlineComponents.map((inl) => ({
+            ...inl,
+            id: makeInlineId(),
+            gpio: inl.pin_role === 'power' ? null : monitorGpio,
+            pin_role: inl.pin_role === 'power' ? 'power' : 'adc',
+          })),
+        };
+        updated = await api.addComponent(device.id, monPayload);
+      }
       onSaved(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Save failed');
@@ -1257,24 +1142,64 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                         ? ` · I2C: ${selectedCatalog.i2c_addresses.join(', ')}`
                         : ''}
                     </div>
-                    <div>{wiringHint}</div>
-                    {formulaHint && (
+                    <div>{liveRetrofitPlan ? liveRetrofitPlan.wiringSummary : wiringHint}</div>
+                    {(liveRetrofitPlan ? liveRetrofitPlan.formulaSummary : formulaHint) && (
                       <div className="mono" style={{ marginTop: 6, fontSize: 11.5, color: '#7dd3fc' }}>
-                        Calibration: {formulaHint}
+                        {liveRetrofitPlan ? liveRetrofitPlan.formulaSummary : `Calibration: ${formulaHint}`}
                       </div>
                     )}
                   </div>
+
+                  {isDualPathAppliance && (
+                    <ApplianceOptionGroups
+                      control={retrofitControl}
+                      monitor={retrofitMonitor}
+                      controlGpio={retrofitControl !== 'none' ? (pins[0]?.gpio ?? 14) : 14}
+                      monitorGpio={
+                        retrofitControl === 'none' && retrofitMonitor !== 'none'
+                          ? (pins[0]?.gpio ?? monitorGpio)
+                          : monitorGpio
+                      }
+                      onChangeControl={(nextCtrl) =>
+                        applyRetrofitSelection(
+                          selectedCatalog,
+                          nextCtrl,
+                          retrofitMonitor,
+                          retrofitControl !== 'none' ? pins[0]?.gpio : undefined,
+                          monitorGpio,
+                        )
+                      }
+                      onChangeMonitor={(nextMon) =>
+                        applyRetrofitSelection(
+                          selectedCatalog,
+                          retrofitControl,
+                          nextMon,
+                          retrofitControl !== 'none' ? pins[0]?.gpio : undefined,
+                          monitorGpio,
+                        )
+                      }
+                    />
+                  )}
 
                   {(selectedCatalog.verification === 'inferred' ||
                     selectedCatalog.form_factor === 'bare_ic' ||
                     selectedCatalog.driver_support === 'wiring_only') && (
                     <div className="callout warning" style={{ fontSize: 11.5, padding: '8px 10px' }}>
                       {selectedCatalog.verification === 'inferred' && (
-                        <div>
-                          <strong>Silkscreen Check Recommended:</strong> This entry was indexed from a vendor listing
-                          without a machine-readable schematic pinout — confirm pin labels against your physical board
-                          or datasheet before powering on.
-                        </div>
+                        selectedCatalog.form_factor === 'appliance' ? (
+                          <div>
+                            <strong>Multimeter Verification Recommended (Option A):</strong> Appliance manufacturers
+                            do not publish internal PCB schematics. If opening the front panel for Option A (PC817),
+                            unplug first and verify Start/Brew button polarity with a multimeter — or pick{' '}
+                            <strong>Option B (SG90 Servo Pusher)</strong> above for zero-opening control!
+                          </div>
+                        ) : (
+                          <div>
+                            <strong>Silkscreen Check Recommended:</strong> This entry was indexed from a vendor listing
+                            without a machine-readable schematic pinout — confirm pin labels against your physical board
+                            or datasheet before powering on.
+                          </div>
+                        )
                       )}
                       {selectedCatalog.form_factor === 'bare_ic' && (
                         <div>
@@ -1291,116 +1216,147 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                     </div>
                   )}
 
-                  {selectedCatalog.pin_guide && selectedCatalog.pin_guide.length > 0 && (
-                    <PinWiringGuide
-                      guide={selectedCatalog.pin_guide}
-                      activePins={pins}
-                      defaultOpen={true}
-                      title="Pin-by-Pin Wiring Guide (Live Pico Pins, Straps & External Connections)"
-                    />
-                  )}
+                  {(() => {
+                    const effectiveGuide = liveRetrofitPlan
+                      ? liveRetrofitPlan.combinedPinGuide
+                      : selectedCatalog.pin_guide;
+                    const effectiveActivePins: PinBinding[] =
+                      liveRetrofitPlan &&
+                      liveRetrofitPlan.controlChannel &&
+                      liveRetrofitPlan.monitorChannel
+                        ? [
+                            ...pins,
+                            {
+                              role: 'monitor_adc',
+                              gpio: monitorGpio,
+                              mode: liveRetrofitPlan.monitorChannel.pins[0]?.mode ?? 'adc',
+                            },
+                          ]
+                        : pins;
+                    if (!effectiveGuide || effectiveGuide.length === 0) return null;
+                    return (
+                      <PinWiringGuide
+                        guide={effectiveGuide}
+                        activePins={effectiveActivePins}
+                        defaultOpen={true}
+                        title={
+                          liveRetrofitPlan
+                            ? 'Live Pin-by-Pin Wiring Guide (Updates with Your Selected Options Above)'
+                            : 'Pin-by-Pin Wiring Guide (Live Pico Pins, Straps & External Connections)'
+                        }
+                      />
+                    );
+                  })()}
 
-                  {selectedCatalog.companion_hardware.length > 0 && (
-                    <div className="companion-box">
-                      <div className="companion-header">
-                        <Layers size={12} />
-                        Required &amp; Recommended Secondary Boards / Power
-                      </div>
-                      {selectedCatalog.companion_hardware.map((sub, i) => (
-                        <div className="companion-item" key={i}>
-                          <div className="companion-item-top">
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                              <span className={sub.required ? 'badge-required' : 'badge-optional'}>
-                                {sub.required ? 'Required' : 'Optional'}
-                              </span>
-                              <strong style={{ fontSize: 12 }}>{sub.name}</strong>
-                              <span className="tag" style={{ fontSize: 10 }}>{sub.role}</span>
-                            </div>
-                            {sub.purchase_url && (
-                              <a
-                                href={sub.purchase_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="buy-link"
-                              >
-                                Buy ({sub.vendor ?? 'Store'}) <ExternalLink size={11} />
-                              </a>
-                            )}
-                          </div>
-                          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-                            {sub.connection}
-                          </div>
+                  {(() => {
+                    const effectiveParts = liveRetrofitPlan
+                      ? liveRetrofitPlan.combinedParts
+                      : selectedCatalog.companion_hardware;
+                    if (!effectiveParts || effectiveParts.length === 0) return null;
+                    return (
+                      <div className="companion-box">
+                        <div className="companion-header">
+                          <Layers size={12} />
+                          {liveRetrofitPlan
+                            ? `Parts & Modules Needed for Your Selected Options (${effectiveParts.length})`
+                            : 'Required & Recommended Secondary Boards / Power'}
                         </div>
-                      ))}
-                    </div>
-                  )}
+                        {effectiveParts.map((sub, i) => (
+                          <div className="companion-item" key={`${sub.name}-${i}`}>
+                            <div className="companion-item-top">
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span className={sub.required ? 'badge-required' : 'badge-optional'}>
+                                  {sub.required ? 'Required' : 'Optional'}
+                                </span>
+                                <strong style={{ fontSize: 12 }}>{sub.name}</strong>
+                                <span className="tag" style={{ fontSize: 10 }}>{sub.role}</span>
+                              </div>
+                              {sub.purchase_url && (
+                                <a
+                                  href={sub.purchase_url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="buy-link"
+                                >
+                                  Buy ({sub.vendor ?? 'Store'}) <ExternalLink size={11} />
+                                </a>
+                              )}
+                            </div>
+                            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                              {sub.connection}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </>
               )}
 
               {error && <div className="callout error">{error}</div>}
 
-              {(selectedCatalog?.form_factor === 'appliance' ||
-                selectedCatalog?.category === 'Home Appliances & Retrofits') && (
+              {liveRetrofitPlan?.controlChannel && liveRetrofitPlan?.monitorChannel && (
                 <div
                   style={{
-                    border: '1px solid rgba(56, 189, 248, 0.45)',
-                    background: 'rgba(56, 189, 248, 0.07)',
+                    border: '1px solid rgba(16, 185, 129, 0.45)',
+                    background: 'rgba(16, 185, 129, 0.06)',
                     borderRadius: 'var(--radius-md)',
-                    padding: 12,
+                    padding: 11,
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 8,
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-                    <strong style={{ fontSize: 12.5, color: '#38bdf8' }}>
-                      Appliance Retrofit Path — Pick How Your Pico Connects
-                    </strong>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      Add Control (A/B/D) + optional Ready Sensor (C1/C2) as a 2nd channel
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.2, fontWeight: 700, color: 'var(--emerald)' }}>
+                      <Eye size={13} />
+                      Channel 2 — Cycle Monitoring Sensor (Added Automatically Alongside Control)
+                    </span>
+                    <span className="tag mono" style={{ fontSize: 10, color: 'var(--emerald)', borderColor: 'var(--emerald)' }}>
+                      {liveRetrofitPlan.monitorChannel.pins[0]?.mode} · {liveRetrofitPlan.monitorChannel.config.unit}
                     </span>
                   </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${activeRetrofitPath === 'opto' ? 'btn-primary' : ''}`}
-                      onClick={() => applyApplianceRetrofitPath('opto')}
-                      title="Internal tactile button tap with 5 kV PC817 galvanic isolation (350 ms pulse)"
-                    >
-                      Option A: Isolated PC817 Button Tap
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${activeRetrofitPath === 'servo' ? 'btn-primary' : ''}`}
-                      onClick={() => applyApplianceRetrofitPath('servo')}
-                      title="External SG90 micro-servo button pusher — zero disassembly, works on capacitive touch!"
-                    >
-                      Option B: Zero-Opening SG90 Servo Pusher
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${activeRetrofitPath === 'optical_led' ? 'btn-primary' : ''}`}
-                      onClick={() => applyApplianceRetrofitPath('optical_led')}
-                      title="Tape a GL5528 LDR over the Ready/Brew LED for zero-contact Cycle-Complete alerts"
-                    >
-                      Option C1: Optical Ready-LED Sensor
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${activeRetrofitPath === 'sct013' ? 'btn-primary' : ''}`}
-                      onClick={() => applyApplianceRetrofitPath('sct013')}
-                      title="Non-invasive SCT-013 AC clamp on split power cord for Cycle-Complete alerts"
-                    >
-                      Option C2: SCT-013 Current Clamp
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-sm ${activeRetrofitPath === 'ac_relay' ? 'btn-primary' : ''}`}
-                      onClick={() => applyApplianceRetrofitPath('ac_relay')}
-                      title="UL-listed enclosed AC Power Relay (for mechanical switches or hard auto-shutoff)"
-                    >
-                      Option D: Enclosed AC Relay Cutoff
-                    </button>
+                  <div className="form-grid">
+                    <div className="field">
+                      <label>Monitoring Channel Label</label>
+                      <input
+                        className="input"
+                        value={monitorName}
+                        onChange={(e) => setMonitorName(e.target.value)}
+                        placeholder={liveRetrofitPlan.monitorChannel.name}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Monitoring ADC Pin (GP26–GP28)</label>
+                      <select
+                        className="select mono"
+                        value={monitorGpio}
+                        onChange={(e) => setMonitorGpio(Number(e.target.value))}
+                      >
+                        {[26, 27, 28].map((g) => {
+                          const busy = occupiedGpios.get(g) ?? (pins.some((p) => p.gpio === g) ? 'Channel 1' : undefined);
+                          return (
+                            <option key={g} value={g}>
+                              GP{g} (ADC{g - 26}){busy ? ` — busy (${busy})` : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Auto-included inline parts:</span>
+                    {liveRetrofitPlan.monitorChannel.inlineComponents.map((inl) => (
+                      <span
+                        key={inl.id}
+                        className="tag mono"
+                        style={{ fontSize: 10.5, color: 'var(--emerald)', borderColor: 'var(--emerald)' }}
+                        title={inl.notes}
+                      >
+                        {inl.quantity > 1 ? `${inl.quantity}× ` : ''}
+                        {inl.value || inl.name}
+                      </span>
+                    ))}
                   </div>
                 </div>
               )}
@@ -2277,7 +2233,13 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 Cancel
               </button>
               <button type="submit" className="btn btn-primary" disabled={saving}>
-                {saving ? 'Syncing to Pico…' : editingComponent ? 'Save & Push to Pico' : 'Attach Hardware'}
+                {saving
+                  ? 'Syncing to Pico…'
+                  : editingComponent
+                    ? 'Save & Push to Pico'
+                    : liveRetrofitPlan?.controlChannel && liveRetrofitPlan?.monitorChannel
+                      ? 'Attach Both Channels (Control + Monitoring)'
+                      : 'Attach Hardware'}
               </button>
             </div>
           </form>

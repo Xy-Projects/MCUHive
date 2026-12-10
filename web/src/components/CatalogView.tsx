@@ -17,6 +17,15 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import {
+  buildApplianceRetrofitPlan,
+  getDefaultRetrofitSelection,
+  setPendingRetrofitSelection,
+  supportsDualPathRetrofit,
+  type ControlOption,
+  type MonitorOption,
+} from '../applianceRetrofit';
+import { ApplianceOptionGroups } from './ApplianceOptionGroups';
 import { PinWiringGuide } from './PinWiringGuide';
 import type {
   CatalogFacet,
@@ -68,6 +77,9 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   } | null>(null);
   const [packStatus, setPackStatus] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [importingPack, setImportingPack] = useState(false);
+  const [retrofitSelections, setRetrofitSelections] = useState<
+    Record<string, { control: ControlOption; monitor: MonitorOption }>
+  >({});
 
   const [items, setItems] = useState<CatalogHardware[]>([]);
   const [totalMatching, setTotalMatching] = useState(0);
@@ -499,7 +511,19 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
       <div className="catalog-grid">
         {items.map((item) => {
           const i2c = item.i2c_addresses ?? [];
-          const inlineDefaults = item.default_inline_components ?? [];
+          const dualPath = supportsDualPathRetrofit(item);
+          const sel = dualPath
+            ? (retrofitSelections[item.id] ?? getDefaultRetrofitSelection(item))
+            : null;
+          const plan =
+            dualPath && sel
+              ? buildApplianceRetrofitPlan(item, sel.control, sel.monitor, 14, 26)
+              : null;
+          const inlineDefaults = plan ? plan.combinedInline : (item.default_inline_components ?? []);
+          const effectiveGuide = plan ? plan.combinedPinGuide : item.pin_guide;
+          const effectiveCompanions = plan ? plan.combinedParts : item.companion_hardware;
+          const effectiveWiring = plan ? plan.wiringSummary : item.wiring_notes;
+          const effectiveFormula = plan ? plan.formulaSummary : item.formula_description;
           return (
             <div className="catalog-card" key={item.id}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
@@ -687,7 +711,37 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 {item.description}
               </p>
 
-              {item.pin_requirements.length > 0 ? (
+              {dualPath && sel && (
+                <ApplianceOptionGroups
+                  compact={true}
+                  control={sel.control}
+                  monitor={sel.monitor}
+                  controlGpio={14}
+                  monitorGpio={26}
+                  onChangeControl={(nextCtrl) =>
+                    setRetrofitSelections((prev) => ({
+                      ...prev,
+                      [item.id]: { control: nextCtrl, monitor: sel.monitor },
+                    }))
+                  }
+                  onChangeMonitor={(nextMon) =>
+                    setRetrofitSelections((prev) => ({
+                      ...prev,
+                      [item.id]: { control: sel.control, monitor: nextMon },
+                    }))
+                  }
+                />
+              )}
+
+              {plan ? (
+                <div className="pin-badges">
+                  {plan.combinedActivePins.map((p) => (
+                    <span key={`${p.role}-${p.gpio}`} className="pin-pill mono">
+                      GP{p.gpio} · {p.role} ({p.mode})
+                    </span>
+                  ))}
+                </div>
+              ) : item.pin_requirements.length > 0 ? (
                 <div className="pin-badges">
                   {item.pin_requirements.map((req) => (
                     <span key={req.role} className="pin-pill mono">
@@ -704,23 +758,30 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               )}
 
               <div className="callout" style={{ fontSize: 11.5, padding: '7px 10px' }}>
-                <strong>Wiring:</strong> {item.wiring_notes}
-                {item.formula_description && (
+                <strong>Wiring:</strong> {effectiveWiring}
+                {effectiveFormula && (
                   <div className="mono" style={{ marginTop: 3, color: 'var(--amber-text)', fontSize: 11 }}>
-                    {item.formula_description}
+                    {effectiveFormula}
                   </div>
                 )}
               </div>
 
-              {item.pin_guide && item.pin_guide.length > 0 && (
-                <PinWiringGuide guide={item.pin_guide} defaultOpen={false} compact={true} />
+              {effectiveGuide && effectiveGuide.length > 0 && (
+                <PinWiringGuide
+                  guide={effectiveGuide}
+                  activePins={plan ? plan.combinedActivePins : undefined}
+                  defaultOpen={false}
+                  compact={true}
+                />
               )}
 
               {inlineDefaults.length > 0 && (
                 <div className="companion-box">
                   <div className="companion-header">
                     <Zap size={11} />
-                    Recommended Inline Passives ({inlineDefaults.length})
+                    {plan
+                      ? `Inline Passives for Selected Options (${inlineDefaults.length})`
+                      : `Recommended Inline Passives (${inlineDefaults.length})`}
                   </div>
                   {inlineDefaults.map((inl) => (
                     <div key={inl.id} style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
@@ -737,13 +798,15 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 </div>
               )}
 
-              {item.companion_hardware.length > 0 && (
+              {effectiveCompanions.length > 0 && (
                 <div className="companion-box">
                   <div className="companion-header">
                     <Layers size={11} />
-                    Secondary / Companion Boards ({item.companion_hardware.length})
+                    {plan
+                      ? `Required Parts & Modules for Selected Options (${effectiveCompanions.length})`
+                      : `Secondary / Companion Boards (${effectiveCompanions.length})`}
                   </div>
-                  {item.companion_hardware.map((sub, idx) => (
+                  {effectiveCompanions.map((sub, idx) => (
                     <div className="companion-item" key={idx}>
                       <div className="companion-item-top">
                         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
@@ -776,10 +839,17 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                 <button
                   className="btn btn-sm"
                   style={{ marginTop: 'auto', alignSelf: 'flex-start' }}
-                  onClick={() => onAttachToDevice(selectedDevice, item)}
+                  onClick={() => {
+                    if (dualPath && sel) {
+                      setPendingRetrofitSelection(item.id, sel);
+                    }
+                    onAttachToDevice(selectedDevice, item);
+                  }}
                 >
                   <Cpu size={13} />
-                  Attach to {selectedDevice.name}
+                  {plan?.controlChannel && plan?.monitorChannel
+                    ? `Attach Both Channels to ${selectedDevice.name}`
+                    : `Attach to ${selectedDevice.name}`}
                 </button>
               )}
             </div>
