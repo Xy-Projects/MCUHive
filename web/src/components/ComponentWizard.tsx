@@ -96,7 +96,7 @@ const INLINE_QUICK_PRESETS: Array<{
       placement: 'inline_series',
       pin_role: null,
       quantity: 1,
-      notes: 'Inline current-limiting resistor in series with Pico GPIO pin.',
+      notes: 'Inline current-limiting resistor in series with MCU GPIO pin.',
       purchase_url: 'https://www.adafruit.com/product/4293',
       vendor: 'Adafruit',
     },
@@ -171,7 +171,7 @@ const INLINE_QUICK_PRESETS: Array<{
       placement: 'level_shift',
       pin_role: null,
       quantity: 1,
-      notes: 'Inline voltage level translation between 3.3V Pico GPIO and 5V peripheral.',
+      notes: 'Inline voltage level translation between 3.3V MCU GPIO and 5V peripheral.',
       purchase_url: 'https://www.adafruit.com/product/1787',
       vendor: 'Adafruit',
     },
@@ -246,7 +246,7 @@ const INLINE_QUICK_PRESETS: Array<{
       placement: 'voltage_divider',
       pin_role: 'loop',
       quantity: 1,
-      notes: 'Precision 4–20 mA shunt across Pico ADC & AGND (0.600V–3.000V, headroom to 22 mA).',
+      notes: 'Precision 4–20 mA shunt across MCU ADC & GND (0.600V–3.000V on 3.3V ADCs, headroom to 22 mA).',
       purchase_url: null,
       vendor: null,
     },
@@ -261,7 +261,7 @@ const INLINE_QUICK_PRESETS: Array<{
       placement: 'level_shift',
       pin_role: 'tx',
       quantity: 1,
-      notes: 'Translates ±12V DB9 RS-232 lab/plant serial safely to 3.3V Pico UART0.',
+      notes: 'Translates ±12V DB9 RS-232 lab/plant serial safely to 3.3V MCU UART.',
       purchase_url: 'https://www.sparkfun.com/products/11189',
       vendor: 'SparkFun',
     },
@@ -1142,7 +1142,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                   background: pickReadyOnly ? 'rgba(16, 185, 129, 0.14)' : 'var(--bg-subtle)',
                   color: pickReadyOnly ? 'var(--emerald)' : undefined,
                 }}
-                title="Only show parts ready to run natively or via direct Pico GPIO/ADC/PWM"
+                title="Only show parts ready to run natively or via direct MCU GPIO/ADC/PWM"
               >
                 <input
                   type="checkbox"
@@ -1150,7 +1150,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                   onChange={(e) => setPickReadyOnly(e.target.checked)}
                   style={{ margin: 0 }}
                 />
-                Ready for Pico
+                Ready to Run
               </label>
               <label
                 style={{
@@ -1411,8 +1411,8 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                       )}
                       {selectedCatalog.driver_support === 'wiring_only' && (
                         <div>
-                          <strong>Wiring Guide Mode:</strong> A dedicated MicroPython driver isn't bundled for this bus
-                          chip yet — MCUHive will still probe I2C ACK live on your Pico so you can verify your wiring!
+                          <strong>Wiring Guide Mode:</strong> A dedicated firmware driver isn't bundled for this bus
+                          chip yet — MCUHive will still probe I2C ACK live on your {boardProfile.short_name} so you can verify your wiring!
                         </div>
                       )}
                     </div>
@@ -1454,11 +1454,12 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                         <PinWiringGuide
                           guide={effectiveGuide}
                           activePins={effectiveActivePins}
+                          boardType={device.board_type}
                           defaultOpen={true}
                           title={
                             liveRetrofitPlan
                               ? 'Live Pin-by-Pin Wiring Guide (Updates with Your Selected Options Above)'
-                              : 'Pin-by-Pin Wiring Guide (Live Pico Pins, Straps & External Connections)'
+                              : `Pin-by-Pin Wiring Guide (Live ${boardProfile.short_name} Pins, Straps & External Connections)`
                           }
                         />
                       </>
@@ -1687,7 +1688,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
 
               {kind !== 'passive_component' && (
                 <div className="field">
-                  <label>Telemetry Poll Interval (ms) — synced live to Pico</label>
+                  <label>Telemetry Poll Interval (ms) — synced live to {boardProfile.short_name}</label>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                     <input
                       type="number"
@@ -1722,7 +1723,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 <div className="form-grid">
                   <div className="field">
                     <label>
-                      Momentary Button-Tap Pulse (ms) — 0 = latched ON/OFF; &gt;0 auto-releases on Pico
+                      Momentary Button-Tap Pulse (ms) — 0 = latched ON/OFF; &gt;0 auto-releases on {boardProfile.short_name}
                     </label>
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                       <input
@@ -1934,7 +1935,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 </div>
 
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-                  Track resistors, capacitors, flyback diodes, transistors, MOSFETs, or level shifters wired inline between this board and your Pico's pins or power rails — or apply a ready-made 3.3V interfacing circuit recipe.
+                  Track resistors, capacitors, flyback diodes, transistors, MOSFETs, or level shifters wired inline between this board and your {boardProfile.short_name}'s pins or power rails — or apply a ready-made interfacing circuit recipe.
                 </div>
 
                 {/* Interfacing Circuit Recipe Selector */}
@@ -1953,7 +1954,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                       <strong style={{ fontSize: 12, color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                         <Sparkles size={12} />
-                        Pico 3.3V Interfacing Circuit Recipe Engine
+                        MCU Interfacing Circuit Recipe Engine ({boardProfile.short_name} · {boardProfile.logic_voltage_v}V)
                       </strong>
                       <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                         Auto-fills verified intermediate passives from the catalog
@@ -2492,9 +2493,9 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
               </button>
               <button type="submit" className="btn btn-primary" disabled={saving}>
                 {saving
-                  ? 'Syncing to Pico…'
+                  ? `Syncing to ${boardProfile.short_name}…`
                   : editingComponent
-                    ? 'Save & Push to Pico'
+                    ? `Save & Push to ${boardProfile.short_name}`
                     : liveRetrofitPlan?.controlChannel && liveRetrofitPlan?.monitorChannel
                       ? 'Attach Both Channels (Control + Monitoring)'
                       : 'Attach Hardware'}

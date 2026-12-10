@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { getBoardProfile } from '../mcuBoards';
 import type { Device, Site, SiteBlueprint } from '../types';
 
 interface SiteSettingsModalProps {
@@ -213,7 +214,7 @@ export const SiteSettingsModal: React.FC<SiteSettingsModalProps> = ({
       setSelectedId(res.site.id);
       setMode('reflash_queue');
       setStatusMsg(
-        `Imported site '${res.site.name}' with ${res.imported_device_count} device(s). Flash each Pico below with the new server settings!`,
+        `Imported site '${res.site.name}' with ${res.imported_device_count} device(s). Flash or configure each MCU below with the new server settings!`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Site import failed');
@@ -226,7 +227,7 @@ export const SiteSettingsModal: React.FC<SiteSettingsModalProps> = ({
     if (!selectedSite) return;
     if (
       !window.confirm(
-        `Delete site '${selectedSite.name}' and all Raspberry Pis registered inside it?`,
+        `Delete site '${selectedSite.name}' and all MCU devices registered inside it?`,
       )
     ) {
       return;
@@ -324,7 +325,7 @@ export const SiteSettingsModal: React.FC<SiteSettingsModalProps> = ({
                 <div className="callout" style={{ fontSize: 12 }}>
                   Upload an exported <code>mcuhive-site-*.json</code> file. MCUHive will recreate
                   the site and every child device's pins, hardware modules, and calibration formulas,
-                  then walk you through re-flashing each Pico for this server's URL & Wi-Fi.
+                  then walk you through re-flashing each MCU for this server's URL &amp; Wi-Fi.
                 </div>
 
                 <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
@@ -345,7 +346,7 @@ export const SiteSettingsModal: React.FC<SiteSettingsModalProps> = ({
                   </button>
                   {importBlueprint && (
                     <span className="tag mono" style={{ color: 'var(--emerald)' }}>
-                      {importBlueprint.site.name} · {importBlueprint.devices.length} Pico(s)
+                      {importBlueprint.site.name} · {importBlueprint.devices.length} MCU(s)
                     </span>
                   )}
                 </div>
@@ -440,7 +441,7 @@ export const SiteSettingsModal: React.FC<SiteSettingsModalProps> = ({
                 </div>
 
                 <div className="callout" style={{ fontSize: 12 }}>
-                  Plug in each Raspberry Pi Pico one by one and click <strong>Flash Pico</strong> to
+                  Connect each MCU one by one and click <strong>Flash / Setup</strong> to
                   deploy this server's updated WebSocket URL, Wi-Fi settings, and fresh token. All
                   original pin assignments and hardware configs are preserved automatically!
                 </div>
@@ -455,7 +456,7 @@ export const SiteSettingsModal: React.FC<SiteSettingsModalProps> = ({
                             <span className={`status-dot ${dev.online ? 'online' : 'offline'}`} />
                             <strong style={{ fontSize: 13.5 }}>{dev.name}</strong>
                             <span className="board-badge">
-                              {dev.board_type === 'pico_2_w' ? 'Pico 2 W' : 'Pico W'}
+                              {getBoardProfile(dev.board_type).short_name}
                             </span>
                             {dev.online ? (
                               <span className="tag" style={{ color: 'var(--emerald)', borderColor: 'var(--emerald)' }}>
@@ -482,7 +483,7 @@ export const SiteSettingsModal: React.FC<SiteSettingsModalProps> = ({
                           className="btn btn-sm btn-primary"
                           onClick={() => onFlashDevice(dev)}
                         >
-                          <Usb size={13} /> Flash Pico
+                          <Usb size={13} /> Flash / Setup
                         </button>
                       </div>
                     </div>

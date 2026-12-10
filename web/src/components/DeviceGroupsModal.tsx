@@ -42,7 +42,7 @@ export const DeviceGroupsModal: React.FC<DeviceGroupsModalProps> = ({
     setError(null);
     setNotice(null);
     if (!name.trim() || selectedDevIds.size === 0) {
-      setError('Enter a group name and select at least one Raspberry Pi.');
+      setError('Enter a group name and select at least one MCU device.');
       return;
     }
     setCreating(true);
@@ -110,7 +110,7 @@ export const DeviceGroupsModal: React.FC<DeviceGroupsModalProps> = ({
 
           {groups.length === 0 ? (
             <div className="callout">
-              No device groups created for <strong>{site.name}</strong> yet. Group multiple Picos
+              No device groups created for <strong>{site.name}</strong> yet. Group multiple MCUs
               (e.g., "All Upstairs Fans" or "Greenhouse Lights") to trigger bulk commands in one click.
             </div>
           ) : (

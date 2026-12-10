@@ -103,7 +103,7 @@ export const FloorplanEditorModal: React.FC<FloorplanEditorModalProps> = ({
               <div>
                 <strong style={{ fontSize: 13.5 }}>Custom Site Floorplan (PNG / JPG / WebP / SVG)</strong>
                 <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-                  Rendered softly behind your Pico nodes and saved cleanly in site exports.
+                  Rendered softly behind your MCU nodes and saved cleanly in site exports.
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 6 }}>

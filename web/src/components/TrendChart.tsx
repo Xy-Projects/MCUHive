@@ -282,7 +282,7 @@ export const TrendChart: React.FC<TrendChartProps> = ({
             fontSize: 13,
           }}
         >
-          No telemetry recorded in the last {activeWindow} yet. Connect this Pico or adjust a control to start logging trends.
+          No telemetry recorded in the last {activeWindow} yet. Connect this device or adjust a control to start logging trends.
         </div>
       ) : (
         <>

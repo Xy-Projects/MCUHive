@@ -82,8 +82,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </h1>
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 2 }}>
               {initialized
-                ? 'Access your Raspberry Pi sites, maps, and controls'
-                : 'Create the server owner account to manage sites, Picos, and users'}
+                ? 'Access your MCU sites, maps, and controls'
+                : 'Create the server owner account to manage sites, MCUs, and users'}
             </div>
           </div>
         </div>

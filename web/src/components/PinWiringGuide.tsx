@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Cable, ChevronDown, ChevronRight } from 'lucide-react';
 import type { ModulePinGuide, PinBinding } from '../types';
+import { formatBoardGpioLabel, getBoardProfile } from '../mcuBoards';
 
 const GPIO_TO_PHYS_PIN: Record<number, number> = {
   0: 1, 1: 2, 2: 4, 3: 5, 4: 6, 5: 7, 6: 9, 7: 10, 8: 11, 9: 12,
@@ -14,7 +15,7 @@ const CATEGORY_META: Record<
   { label: string; color: string; bg: string; border: string }
 > = {
   gpio: {
-    label: 'Pico GPIO',
+    label: 'MCU GPIO',
     color: 'var(--accent)',
     bg: 'rgba(56, 189, 248, 0.12)',
     border: 'rgba(56, 189, 248, 0.45)',
@@ -60,6 +61,7 @@ const CATEGORY_META: Record<
 interface PinWiringGuideProps {
   guide: ModulePinGuide[];
   activePins?: PinBinding[];
+  boardType?: string;
   defaultOpen?: boolean;
   compact?: boolean;
   title?: string;
@@ -68,6 +70,7 @@ interface PinWiringGuideProps {
 export const PinWiringGuide: React.FC<PinWiringGuideProps> = ({
   guide,
   activePins,
+  boardType,
   defaultOpen = true,
   compact = false,
   title = 'Pin-by-Pin Wiring Guide',
@@ -76,15 +79,21 @@ export const PinWiringGuide: React.FC<PinWiringGuideProps> = ({
 
   if (!guide || guide.length === 0) return null;
 
+  const board = boardType ? getBoardProfile(boardType) : null;
+
   const resolveTarget = (row: ModulePinGuide): string => {
     if (row.pin_role && activePins && activePins.length > 0) {
       const bound = activePins.find((p) => p.role === row.pin_role);
       if (bound) {
-        const phys = GPIO_TO_PHYS_PIN[bound.gpio];
         const suffix = row.target.includes('via ')
           ? ` ${row.target.slice(row.target.indexOf('via '))}`
           : '';
-        return `Pico GP${bound.gpio}${phys ? ` (Pin ${phys})` : ''}${suffix}`;
+        if (board && board.family !== 'pico') {
+          return `${board.short_name} ${formatBoardGpioLabel(board, bound.gpio)}${suffix}`;
+        }
+        const phys = GPIO_TO_PHYS_PIN[bound.gpio];
+        const prefix = board ? board.short_name : 'MCU';
+        return `${prefix} GP${bound.gpio}${phys ? ` (Pin ${phys})` : ''}${suffix}`;
       }
     }
     return row.target;
@@ -132,7 +141,7 @@ export const PinWiringGuide: React.FC<PinWiringGuideProps> = ({
         <span style={{ display: 'inline-flex', gap: 5, flexWrap: 'wrap', fontSize: 10, fontWeight: 500 }}>
           {gpioCount > 0 && (
             <span className="mono" style={{ color: 'var(--accent)' }}>
-              {gpioCount} Pico
+              {gpioCount} {board ? board.short_name : 'MCU'}
             </span>
           )}
           {strapCount > 0 && (

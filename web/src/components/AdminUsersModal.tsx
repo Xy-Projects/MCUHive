@@ -583,7 +583,7 @@ export const AdminUsersModal: React.FC<AdminUsersModalProps> = ({
                               />
                               <span>{site.name}</span>
                               <span className="tag mono" style={{ fontSize: 10 }}>
-                                {siteDevices.length} Pi{siteDevices.length === 1 ? '' : 's'}
+                                {siteDevices.length} MCU{siteDevices.length === 1 ? '' : 's'}
                               </span>
                             </label>
 

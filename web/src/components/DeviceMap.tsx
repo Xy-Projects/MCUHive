@@ -16,6 +16,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import type { ComponentKind, Device, DeviceGroup, Site } from '../types';
+import { getBoardProfile } from '../mcuBoards';
 
 interface DeviceMapProps {
   site: Site | null;
@@ -167,7 +168,7 @@ export const DeviceMap: React.FC<DeviceMapProps> = ({
             {site?.permissions.can_configure && (
               <button className="btn btn-sm btn-primary" onClick={onOpenProvision}>
                 <Plus size={13} />
-                Adopt
+                Adopt MCU
               </button>
             )}
           </div>
@@ -223,17 +224,17 @@ export const DeviceMap: React.FC<DeviceMapProps> = ({
               <Cpu size={22} />
             </div>
             <h3 style={{ margin: '0 0 6px', fontSize: 16 }}>
-              No Picos at &ldquo;{site?.name ?? 'This Site'}&rdquo; Yet
+              No MCUs at &ldquo;{site?.name ?? 'This Site'}&rdquo; Yet
             </h3>
             <p style={{ margin: '0 0 14px', fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
               {site?.permissions.can_configure
-                ? 'Adopt a Pico W / Pico 2 W or load the demo fleet to explore live controls & wiring diagrams.'
+                ? 'Adopt an MCU (Pico, ESP32, Arduino, or Linux Raspberry Pi) or load the demo fleet to explore live controls & wiring diagrams.'
                 : 'No devices are currently assigned for you to view at this site.'}
             </p>
             <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
               {site?.permissions.can_configure && (
                 <button className="btn btn-primary" onClick={onOpenProvision}>
-                  <Plus size={15} /> Adopt Real Pico
+                  <Plus size={15} /> Adopt MCU
                 </button>
               )}
               {canSeedDemo && (
@@ -259,7 +260,7 @@ export const DeviceMap: React.FC<DeviceMapProps> = ({
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                     <span className="board-badge">
-                      {dev.board_type === 'pico_2_w' ? 'Pico 2 W' : 'Pico W'}
+                      {getBoardProfile(dev.board_type).short_name}
                     </span>
                     <ChevronRight size={16} color="var(--text-muted)" />
                   </div>
@@ -410,18 +411,18 @@ export const DeviceMap: React.FC<DeviceMapProps> = ({
               <Cpu size={24} />
             </div>
             <h3 style={{ margin: '0 0 8px', fontSize: 18 }}>
-              No Picos at "{site?.name ?? 'This Site'}" Yet
+              No MCUs at "{site?.name ?? 'This Site'}" Yet
             </h3>
             <p style={{ margin: '0 0 18px', fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
               {site?.permissions.can_configure
-                ? "Adopt a Raspberry Pi Pico W / Pico 2 W pre-configured with this site's Wi-Fi and server settings, or load the multi-site demo fleet (Home, John's House, Work)."
+                ? "Adopt an MCU (Pico, ESP32, Arduino, or Linux Raspberry Pi) pre-configured with this site's Wi-Fi and server settings, or load the multi-site demo fleet (Home, John's House, Work)."
                 : 'No devices are currently assigned for you to view at this site.'}
             </p>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
               {site?.permissions.can_configure && (
                 <button className="btn btn-primary" onClick={onOpenProvision}>
                   <Plus size={15} />
-                  Adopt Real Pico
+                  Adopt MCU
                 </button>
               )}
               {canSeedDemo && (
@@ -456,7 +457,7 @@ export const DeviceMap: React.FC<DeviceMapProps> = ({
                 <span title={dev.name}>{dev.name}</span>
               </div>
               <span className="board-badge">
-                {dev.board_type === 'pico_2_w' ? 'Pico 2 W' : 'Pico W'}
+                {getBoardProfile(dev.board_type).short_name}
               </span>
             </div>
 

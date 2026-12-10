@@ -262,7 +262,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
             Sensors, controllers, relays, motor drivers,{' '}
             <strong>consumer appliance control boards &amp; safe retrofits</strong>, and{' '}
-            <strong>{inlineCount.toLocaleString()} basic/inline passives</strong> with Pin-by-Pin Pico wiring
+            <strong>{inlineCount.toLocaleString()} basic/inline passives</strong> with adaptive multi-MCU wiring
             guides indexed from 16 sources including Curated, iFixit Appliances, Blakadder, OpenBeken,
             ESPHome Devices, KiCad, Adafruit, Pimoroni, The Pi Hut, Fritzing, M5Stack, SparkFun,
             ESPHome &amp; RadioShack.
@@ -372,7 +372,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               color: readyOnly ? 'var(--emerald)' : 'var(--text-secondary)',
               fontWeight: 600,
             }}
-            title="Show breakouts & modules with native Pico drivers or direct GPIO/ADC/PWM I/O"
+            title="Show breakouts & modules with native MCUHive drivers or direct GPIO/ADC/PWM I/O"
           >
             <input
               type="checkbox"
@@ -380,7 +380,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               onChange={(e) => setReadyOnly(e.target.checked)}
               style={{ margin: 0 }}
             />
-            Ready for Pico
+            Ready to Run
           </label>
           <label
             style={{
@@ -638,7 +638,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   <span
                     className="tag"
                     style={{ fontSize: 10, color: 'var(--emerald)', borderColor: 'var(--emerald)', display: 'inline-flex', alignItems: 'center', gap: 3 }}
-                    title="Verified pinout, electrical specs & Pico wiring guide"
+                    title="Verified pinout, electrical specs & MCU wiring guide"
                   >
                     <ShieldCheck size={10} /> Verified
                   </span>
@@ -664,9 +664,9 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   <span
                     className="tag"
                     style={{ fontSize: 10, color: 'var(--emerald)', borderColor: 'var(--emerald)' }}
-                    title="Native MicroPython driver bundled in MCUHive 0.7.0-mpy"
+                    title="Native sensor/actuator driver bundled in MCUHive firmware agents"
                   >
-                    Native Pico Driver
+                    Native Driver
                   </span>
                 ) : item.driver_support === 'wiring_only' ? (
                   <span
@@ -678,7 +678,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   </span>
                 ) : (
                   <span className="tag" style={{ fontSize: 10 }}>
-                    Pico Direct I/O
+                    Direct GPIO / ADC
                   </span>
                 )}
 

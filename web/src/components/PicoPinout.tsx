@@ -1,5 +1,6 @@
 import React from 'react';
 import type { DeviceComponent, PinLiveState } from '../types';
+import { formatBoardGpioLabel, getBoardProfile } from '../mcuBoards';
 
 interface PhysicalPin {
   pin: number;
@@ -68,7 +69,32 @@ export const PicoPinout: React.FC<PicoPinoutProps> = ({ boardType, components, p
     }
   }
 
-  const boardLabel = boardType === 'pico_2_w' ? 'PICO 2 W' : 'PICO W';
+  const board = getBoardProfile(boardType);
+  const boardLabel = board.short_name.toUpperCase();
+
+  let leftPins = LEFT_PINS;
+  let rightPins = RIGHT_PINS;
+  if (board.family !== 'pico') {
+    const allPins: PhysicalPin[] = [
+      ...board.valid_gpios.map((gpio, idx) => ({
+        pin: idx + 1,
+        label: formatBoardGpioLabel(board, gpio),
+        gpio,
+        kind: 'gpio' as const,
+      })),
+      ...board.power_rails.map((rail, idx) => ({
+        pin: board.valid_gpios.length + idx + 1,
+        label: rail,
+        kind: (/gnd/i.test(rail) ? 'gnd' : 'power') as 'gnd' | 'power',
+      })),
+    ];
+    const half = Math.ceil(allPins.length / 2);
+    leftPins = allPins.slice(0, half);
+    rightPins = allPins.slice(half);
+    while (rightPins.length < leftPins.length) {
+      rightPins.push({ pin: 900 + rightPins.length, label: '—', kind: 'special' });
+    }
+  }
 
   const renderCell = (p: PhysicalPin, side: 'left' | 'right') => {
     const owner = p.gpio !== undefined ? gpioOwner.get(p.gpio) : undefined;
@@ -133,12 +159,12 @@ export const PicoPinout: React.FC<PicoPinoutProps> = ({ boardType, components, p
   return (
     <div className="pinout-wrap">
       <div className="pinout-title">
-        <span>GPIO Header Map</span>
-        <span className="mono">{gpioOwner.size} / 26 GPIOs active</span>
+        <span>GPIO Header Map · {board.short_name}</span>
+        <span className="mono">{gpioOwner.size} / {board.valid_gpios.length} GPIOs active</span>
       </div>
       <div className="pinout-board">
-        {LEFT_PINS.map((lp, idx) => {
-          const rp = RIGHT_PINS[idx];
+        {leftPins.map((lp, idx) => {
+          const rp = rightPins[idx];
           return (
             <React.Fragment key={lp.pin}>
               {renderCell(lp, 'left')}

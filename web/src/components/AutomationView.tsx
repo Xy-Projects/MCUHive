@@ -325,7 +325,7 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
           </h2>
           <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
             Map sensor readbacks to PWM fan curves, threshold triggers, or scheduled daily timers
-            (e.g., morning coffee pot relay + auto-off) across your Raspberry Pi nodes.
+            (e.g., morning coffee pot relay + auto-off) across your MCU nodes.
           </p>
         </div>
         {canConfigure && (
@@ -640,7 +640,7 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
                 >
                   <strong>One-Shot Momentary Tap ({tgtMeta?.comp.config.pulse_ms} ms):</strong>{' '}
                   At the scheduled start time, MCUHive triggers one crisp button tap (value {actionValue}
-                  {tgtMeta?.comp.kind === 'pwm_output' ? '%' : ''}) and your Pico releases it automatically — no Auto-Off needed!
+                  {tgtMeta?.comp.kind === 'pwm_output' ? '%' : ''}) and your MCU releases it automatically — no Auto-Off needed!
                 </div>
               )}
               <div className="form-grid-2">

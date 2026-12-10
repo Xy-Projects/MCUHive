@@ -32,6 +32,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import { getBoardProfile } from '../mcuBoards';
 import type {
   CatalogHardware,
   ComponentFallback,
@@ -218,7 +219,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
         )}
         <Cpu size={32} color="#64748b" />
         <p style={{ color: 'var(--text-secondary)', fontSize: 13.5, textAlign: 'center', marginTop: 12 }}>
-          Select a Raspberry Pi node on the map to inspect its controls, attached hardware, GPIO pinout, and trends.
+          Select an MCU node on the map to inspect its controls, attached hardware, GPIO pinout, and trends.
         </p>
       </aside>
     );
@@ -226,6 +227,8 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
 
   const canControl = device.permissions.can_control;
   const canConfigure = device.permissions.can_configure;
+  const boardProfile = getBoardProfile(device.board_type);
+  const boardLabel = boardProfile.short_name;
 
   const startEditMeta = () => {
     setDraftName(device.name);
@@ -338,7 +341,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
         text:
           clamped === 0
             ? 'Reset to Auto (component / site default) & synced live.'
-            : `Synced ${clamped} ms (${(1000 / clamped).toFixed(clamped < 1000 ? 1 : 2)} Hz) live to Pico.`,
+            : `Synced ${clamped} ms (${(1000 / clamped).toFixed(clamped < 1000 ? 1 : 2)} Hz) live to ${boardLabel}.`,
       });
     } catch (e) {
       setPollMsg({
@@ -401,7 +404,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
               </h2>
               <div className="panel-submeta" style={{ marginTop: 6 }}>
                 <span className="board-badge">
-                  {device.board_type === 'pico_2_w' ? 'Pico 2 W' : 'Pico W'}
+                  {boardLabel}
                 </span>
                 <span>{device.room}</span>
                 {device.ip_address && <span className="mono">{device.ip_address}</span>}
@@ -605,7 +608,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
             {device.components.length === 0 ? (
               <div className="callout">
                 <strong>No purposes configured yet.</strong> Click <strong>Add Hardware</strong> to
-                assign pins on this Pico to a fan controller (Noctua / EMC2101), temperature sensor
+                assign pins on this {boardLabel} to a fan controller (Noctua / EMC2101), temperature sensor
                 (BME280, MCP9808, TMP36, DS18B20), relay board, or custom GPIO.
               </div>
             ) : (
@@ -871,7 +874,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                               MOMENTARY ({comp.config.pulse_ms} ms)
                             </span>
                             <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                              Auto-releases locally on Pico after each tap
+                              Auto-releases locally on {boardLabel} after each tap
                             </div>
                           </div>
                           <button
@@ -1195,7 +1198,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                     <button
                       className="btn btn-sm"
                       onClick={() => onReplaceDevice(device)}
-                      title="Flash a replacement Pico with a fresh token while keeping all pins, hardware, and history"
+                      title={`Flash a replacement ${boardLabel} with a fresh token while keeping all pins, hardware, and history`}
                     >
                       <Usb size={12} />
                       Replace / Re-Flash
@@ -1209,7 +1212,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                       }}
                     >
                       <Trash2 size={12} />
-                      Remove Pi
+                      Remove Device
                     </button>
                   </>
                 )}
@@ -1246,7 +1249,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                 Backup & Faulty Hardware Replacement
               </div>
               <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                Export this Pico's portable hardware & pin blueprint (no secrets included), or
+                Export this {boardLabel}&apos;s portable hardware &amp; pin blueprint (no secrets included), or
                 re-flash a replacement board with a rotated token while keeping every attached
                 sensor, fan controller, and trend chart.
               </p>
@@ -1255,7 +1258,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                   <Download size={13} /> Export Device Blueprint JSON
                 </button>
                 <button className="btn btn-sm btn-primary" onClick={() => onReplaceDevice(device)}>
-                  <Usb size={13} /> Replace / Re-Flash This Pico
+                  <Usb size={13} /> Replace / Re-Flash This {boardLabel}
                 </button>
               </div>
             </div>
@@ -1587,7 +1590,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                       )}
                       {fb.mode === 'local_thermostat' && localSensors.length > 0 && (
                         <div className="field">
-                          <label>Local Sensor on this Pico (70°→25%, 85°→100%)</label>
+                          <label>Local Sensor on this {boardLabel} (70°→25%, 85°→100%)</label>
                           <select
                             className="select"
                             value={fb.sensor_component_id ?? localSensors[0].id}
@@ -1627,8 +1630,8 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                     setToolMsg({
                       kind: 'ok',
                       text: device.online
-                        ? 'Watchdog & edge failsafes saved and synced to Pico flash!'
-                        : 'Watchdog & edge failsafes saved (will sync on next Pico connect).',
+                        ? `Watchdog & edge failsafes saved and synced to ${boardLabel} flash!`
+                        : `Watchdog & edge failsafes saved (will sync on next ${boardLabel} connect).`,
                     });
                   } catch (ex) {
                     setToolMsg({
@@ -1641,7 +1644,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                 }}
               >
                 <ShieldCheck size={13} />
-                {savingSafety ? 'Saving Safety Config…' : 'Save & Sync Safety to Pico'}
+                {savingSafety ? 'Saving Safety Config…' : `Save & Sync Safety to ${boardLabel}`}
               </button>
             </div>
 
@@ -1689,7 +1692,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                 {pushingOta
                   ? 'Streaming OTA Over Wi-Fi…'
                   : device.online
-                    ? `Push OTA Update (${serverAgentVersion ?? 'latest'}) & Reboot Pico`
+                    ? `Push OTA Update (${serverAgentVersion ?? 'latest'}) & Reboot ${boardLabel}`
                     : 'Device Offline'}
               </button>
             </div>

@@ -682,7 +682,7 @@ export default function App() {
           {canProvisionInActiveSite && (
             <button className="btn btn-sm btn-primary desktop-only" onClick={() => setShowProvision(true)}>
               <Plus size={14} />
-              Adopt Pico
+              Adopt MCU
             </button>
           )}
 
@@ -723,7 +723,7 @@ export default function App() {
                       setShowProvision(true);
                     }}
                   >
-                    <Plus size={14} /> Adopt Pico
+                    <Plus size={14} /> Adopt MCU
                   </button>
                 )}
                 {user.is_owner && (
@@ -928,7 +928,7 @@ export default function App() {
                   {activeSite?.name ?? 'Site'} — Telemetry, Multi-Device Overlays & Export
                 </h2>
                 <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--text-secondary)' }}>
-                  Compare readbacks and setpoints across all Pis at once, switch rollup buckets, or export CSV/JSON.
+                  Compare readbacks and setpoints across all MCUs at once, switch rollup buckets, or export CSV/JSON.
                 </p>
               </div>
               {user.is_owner && (
@@ -953,7 +953,7 @@ export default function App() {
             {retentionMsg && <div className="callout success">{retentionMsg}</div>}
 
             {siteDevices.length === 0 ? (
-              <div className="callout">No Raspberry Pi devices available in this site yet.</div>
+              <div className="callout">No MCU devices available in this site yet.</div>
             ) : (
               <>
                 <MultiDeviceTrendChart

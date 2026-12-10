@@ -22,7 +22,7 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
   const [category, setCategory] = useState(initialItem?.category ?? 'Temperature & Climate');
   const [kind, setKind] = useState<ComponentKind>(initialItem?.kind ?? 'temperature_sensor');
   const [supplyVoltage, setSupplyVoltage] = useState(
-    initialItem?.supply_voltage ?? '3.3V (Pico Pin 36)',
+    initialItem?.supply_voltage ?? '3.3V (MCU 3V3 Rail)',
   );
   const [description, setDescription] = useState(initialItem?.description ?? '');
   const [wiringNotes, setWiringNotes] = useState(initialItem?.wiring_notes ?? '');
@@ -422,7 +422,7 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
                     className="input"
                     value={c.connection}
                     onChange={(e) => setCompanions((prev) => prev.map((x, i) => (i === idx ? { ...x, connection: e.target.value } : x)))}
-                    placeholder="Wiring instructions to Pico pins / external power"
+                    placeholder="Wiring instructions to MCU pins / external power"
                   />
                 </div>
               ))}

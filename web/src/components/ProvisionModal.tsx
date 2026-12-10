@@ -223,9 +223,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
 
     let port: WebSerialPort | null = null;
     try {
-      port = await nav.serial
-        .requestPort({ filters: [{ usbVendorId: 0x2e8a }] })
-        .catch(() => nav.serial!.requestPort());
+      port = await nav.serial.requestPort();
       await port.open({ baudRate: 115200 });
 
       const reader = port.readable!.getReader();
@@ -236,7 +234,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       monitorReaderRef.current = reader;
       monitorWriterRef.current = writer;
       setMonitorConnected(true);
-      appendMonitorText('\n--- Connected to Pico USB Serial @ 115200 baud ---\n');
+      appendMonitorText('\n--- Connected to MCU USB Serial @ 115200 baud ---\n');
 
       monitorLoopRef.current = (async () => {
         try {
@@ -345,7 +343,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       }
       setImportedBlueprint(parsed);
       setName(parsed.name);
-      setBoardType(parsed.board_type === 'pico_2_w' ? 'pico_2_w' : 'pico_w');
+      setBoardType(parsed.board_type || 'pico_w');
       setRoom(parsed.room || 'Unassigned');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to read device blueprint JSON');
@@ -493,12 +491,15 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       return;
     }
 
+    const targetBoard = getBoardProfile(prepared.device.board_type);
+    const boardName = targetBoard.short_name;
+
     setError(null);
     setMonitorError(null);
     await stopSerialMonitor();
     setDeploying(true);
     setDeployedOk(false);
-    setDeployLogs(['Requesting USB Serial port (select Raspberry Pi Pico / MicroPython CDC)…']);
+    setDeployLogs([`Requesting USB Serial port (select your ${boardName} / MicroPython USB port)…`]);
 
     let port: WebSerialPort | null = null;
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
@@ -561,7 +562,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
           const snippet = rxBuf.slice(-160).replace(/[\x00-\x1f]/g, ' ').trim();
           reject(
             new Error(
-              `Timed out waiting for ${label}${snippet ? ` (last Pico output: "${snippet}")` : ''}. Unplug & replug the Pico, make sure Thonny/PuTTY is closed, and retry.`,
+              `Timed out waiting for ${label}${snippet ? ` (last ${boardName} output: "${snippet}")` : ''}. Unplug & replug the ${boardName}, make sure Thonny/PuTTY is closed, and retry.`,
             ),
           );
         }, timeoutMs);
@@ -578,9 +579,12 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
     };
 
     try {
-      port = await nav.serial
-        .requestPort({ filters: [{ usbVendorId: 0x2e8a }] })
-        .catch(() => nav.serial!.requestPort());
+      port =
+        targetBoard.family === 'pico'
+          ? await nav.serial
+              .requestPort({ filters: [{ usbVendorId: 0x2e8a }] })
+              .catch(() => nav.serial!.requestPort())
+          : await nav.serial.requestPort();
       await port.open({ baudRate: 115200 });
       appendLog('Serial port opened @ 115200 baud.');
 
@@ -647,7 +651,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         await withTimeout(
           writer!.write(bytes),
           5000,
-          'USB serial write timed out — check the cable or replug your Pico.',
+          `USB serial write timed out — check the cable or replug your ${boardName}.`,
         );
       };
 
@@ -724,7 +728,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       }
       if (!enteredRaw) {
         throw new Error(
-          'Could not enter MicroPython Raw REPL. Confirm MicroPython UF2 is installed, close Thonny/PuTTY if open, replug the Pico, and try again.',
+          `Could not enter MicroPython Raw REPL. Confirm MicroPython firmware is installed on your ${boardName}, close Thonny/PuTTY if open, replug the board, and try again.`,
         );
       }
       rxBuf = '';
@@ -761,7 +765,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         const writtenBytes = Number(sizeOut.trim());
         if (Number.isFinite(writtenBytes) && writtenBytes !== total) {
           throw new Error(
-            `Size mismatch writing ${fname}: expected ${total} bytes, Pico reported ${writtenBytes} bytes.`,
+            `Size mismatch writing ${fname}: expected ${total} bytes, ${boardName} reported ${writtenBytes} bytes.`,
           );
         }
         replaceLastLog(`✓ Deployed ${fname} (${total} bytes verified)`);
@@ -770,14 +774,14 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       // Feed WDT one last time so main.py gets a full 8.3 s window during soft-reset boot
       await execRaw('if _w: _w.feed()\n').catch(() => {});
 
-      appendLog('Rebooting Pico into MCUHive Agent & streaming live boot logs…');
+      appendLog(`Rebooting ${boardName} into MCUHive Agent & streaming live boot logs…`);
       rxBuf = '';
       await writeRaw(new Uint8Array([0x02])); // Ctrl-B: exit Raw REPL -> Friendly REPL
       await waitFor(() => rxBuf.includes('>>>'), 800, 'REPL prompt').catch(() => {});
 
       // Switch the active serial reader straight into Live Serial Monitor mode before reboot
       // so every boot, Wi-Fi, and WebSocket log line appears with zero extra USB prompts.
-      setMonitorText('--- Pico rebooting (Live USB Serial Monitor @ 115200 baud) ---\n');
+      setMonitorText(`--- ${boardName} rebooting (Live USB Serial Monitor @ 115200 baud) ---\n`);
       setMonitorOpen(true);
       setMonitorConnected(true);
       streamState.mode = 'monitor';
@@ -850,7 +854,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Terminal size={14} color="var(--accent)" />
-          <strong style={{ fontSize: 13 }}>Live Pico USB Serial Logs</strong>
+          <strong style={{ fontSize: 13 }}>Live MCU USB Serial Logs</strong>
           <span
             style={{
               fontSize: 11,
@@ -871,7 +875,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                 type="button"
                 className="btn btn-sm"
                 onClick={handleMonitorSoftReboot}
-                title="Interrupt and soft-reboot the Pico to watch boot logs from the start"
+                title="Interrupt and soft-reboot the MCU to watch boot logs from the start"
               >
                 <RotateCw size={12} /> Soft Reboot
               </button>
@@ -923,11 +927,11 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
         {monitorText ||
           (monitorConnected
             ? 'Listening for MicroPython output… Click "Soft Reboot" to watch Wi-Fi & Hub startup from the beginning.'
-            : 'Click "Connect Serial Monitor" and pick your Raspberry Pi Pico USB port to inspect live Wi-Fi, IP, and WebSocket logs.')}
+            : 'Click "Connect Serial Monitor" and pick your MCU USB port to inspect live Wi-Fi, IP, and WebSocket logs.')}
       </div>
 
       <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-        Troubleshooting tips: Pico W / Pico 2 W only supports <strong>2.4 GHz</strong> Wi-Fi (SSIDs are{' '}
+        Troubleshooting tips: Most Wi-Fi MCUs (Pico W, ESP32, UNO R4 WiFi) use <strong>2.4 GHz</strong> Wi-Fi (SSIDs are{' '}
         <strong>case-sensitive</strong>) and HTTPS hubs require <code className="mono">wss://…/ws/device</code>.
       </div>
     </div>
@@ -941,7 +945,9 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
             <Usb size={17} color="var(--accent)" />
             {replaceDevice
               ? `Replace / Re-Flash: ${replaceDevice.name}`
-              : 'Adopt & Provision Raspberry Pi Pico'}
+              : prepared
+                ? `Deploy to ${getBoardProfile(prepared.device.board_type).short_name}`
+                : 'Adopt & Provision MCU'}
           </h2>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             {hasWebSerial && (
@@ -955,7 +961,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                     setMonitorOpen(true);
                   }
                 }}
-                title="View live USB serial logs from a connected Pico"
+                title="View live USB serial logs from a connected MCU"
               >
                 <Terminal size={13} />
                 {monitorConnected ? 'Serial Logs ●' : 'Serial Logs'}
@@ -980,9 +986,9 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                 </div>
               ) : (
                 <div className="callout">
-                  Choose the <strong>Site</strong> this Pico belongs to, or import an exported{' '}
-                  <strong>Device Blueprint JSON</strong> to replace a faulty board with all of its
-                  old pin & hardware settings automatically restored.
+                  Choose the <strong>Site</strong> and <strong>Board Model</strong> for this MCU, or import an exported{' '}
+                  <strong>Device Blueprint JSON</strong> to replace a faulty board or clone a community build with all
+                  pin &amp; hardware settings automatically restored.
                 </div>
               )}
 
@@ -1007,7 +1013,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                       </>
                     ) : (
                       <>
-                        <strong>Replacing a faulty Pico from backup?</strong>
+                        <strong>Replacing a faulty MCU or cloning a build?</strong>
                         <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
                           Optional: import an exported <code>mcuhive-device-*.json</code> blueprint before flashing.
                         </div>
@@ -1106,7 +1112,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                     value={name}
                     disabled={Boolean(replaceDevice)}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g., Attic Exhaust Pico (rpi6)"
+                    placeholder="e.g., Attic Exhaust Node (mcu-1)"
                     required
                     autoFocus={!replaceDevice}
                   />
@@ -1185,7 +1191,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                   ? 'Preparing Bundle…'
                   : replaceDevice
                     ? 'Next: Rotate Token & Flash Replacement →'
-                    : 'Next: Flash & Deploy to Pico →'}
+                    : `Next: Configure & Deploy to ${getBoardProfile(boardType).short_name} →`}
               </button>
             </div>
           </form>
@@ -1205,7 +1211,8 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
 
               {error && <div className="callout error">{error}</div>}
 
-              {/* Server-local USB BOOTSEL detection */}
+              {/* Server-local USB BOOTSEL detection (Pico family only) */}
+              {getBoardProfile(prepared.device.board_type).family === 'pico' && (
               <div className="comp-card">
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <strong style={{ fontSize: 13 }}>
@@ -1275,17 +1282,30 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                   </button>
                 </div>
               </div>
+              )}
 
-              {/* Step 2: Live WebSerial Deploy (4 files including drivers.py!) */}
+              {/* Step 2: Live WebSerial Deploy (Pico & ESP MicroPython boards) */}
+              {(getBoardProfile(prepared.device.board_type).firmware_kind === 'pico_mpy' ||
+                getBoardProfile(prepared.device.board_type).firmware_kind === 'esp_mpy') && (
               <div className="comp-card">
                 <div style={{ fontWeight: 700, fontSize: 13.5 }}>
-                  Step 2 — Deploy MCUHive Agent, Drivers & Config over WebSerial
+                  {getBoardProfile(prepared.device.board_type).family === 'pico'
+                    ? 'Step 2 — Deploy MCUHive Agent, Drivers & Config over WebSerial'
+                    : `Step 1 — Deploy MicroPython Agent to ${getBoardProfile(prepared.device.board_type).short_name} over WebSerial`}
                 </div>
                 <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                  With the Pico booted into MicroPython over USB, click below to push{' '}
+                  With your <strong>{getBoardProfile(prepared.device.board_type).short_name}</strong> booted into MicroPython over USB, click below to push{' '}
                   <code className="mono">config.json</code>, <code className="mono">ws_client.py</code>,{' '}
                   <code className="mono">drivers.py</code>, and <code className="mono">main.py</code>{' '}
                   directly from Chrome/Edge and reboot.
+                  {getBoardProfile(prepared.device.board_type).family !== 'pico' && (
+                    <>
+                      {' '}Need base MicroPython first?{' '}
+                      <a href={prepared.uf2_download_url} target="_blank" rel="noreferrer">
+                        Download official {getBoardProfile(prepared.device.board_type).short_name} MicroPython →
+                      </a>
+                    </>
+                  )}
                 </p>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                   <button
@@ -1298,7 +1318,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                       ? 'Flashing over WebSerial…'
                       : deployedOk
                         ? 'Deployed! Flash Again'
-                        : 'Connect Pico via WebSerial & Deploy'}
+                        : `Connect ${getBoardProfile(prepared.device.board_type).short_name} via WebSerial & Deploy`}
                   </button>
                   {hasWebSerial && !monitorConnected && (
                     <button
@@ -1308,7 +1328,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                       disabled={deploying}
                     >
                       <Terminal size={14} />
-                      Read Pico Serial Logs
+                      Read MCU Serial Logs
                     </button>
                   )}
                   {!hasWebSerial && (
@@ -1335,6 +1355,7 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                   <div ref={deployLogRef} className="terminal-log">{deployLogs.join('\n')}</div>
                 )}
               </div>
+              )}
 
               {(monitorOpen || deployedOk || monitorText) && renderSerialMonitorCard()}
 
