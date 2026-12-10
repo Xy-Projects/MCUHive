@@ -665,6 +665,165 @@ def read_max6675_c(sck_pin, miso_pin, cs_pin):
     return round((val >> 3) * 0.25, 2)
 
 
+def modbus_crc16(data):
+    """Standard Modbus RTU CRC-16 (polynomial 0xA001, init 0xFFFF)."""
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            if crc & 1:
+                crc = (crc >> 1) ^ 0xA001
+            else:
+                crc >>= 1
+    return crc & 0xFFFF
+
+
+def read_modbus_rtu_regs(uart, de_pin=None, slave_id=1, func=3, reg=0, count=2, timeout_ms=140, baud=9600):
+    """Watchdog-safe Modbus RTU register read (FC03 Holding / FC04 Input) over UART + optional SP3485 DE/RE pin."""
+    frame = bytearray([
+        slave_id & 0xFF,
+        func & 0xFF,
+        (reg >> 8) & 0xFF,
+        reg & 0xFF,
+        (count >> 8) & 0xFF,
+        count & 0xFF,
+    ])
+    crc = modbus_crc16(frame)
+    frame.append(crc & 0xFF)
+    frame.append((crc >> 8) & 0xFF)
+
+    # Flush stale RX bytes
+    try:
+        while uart.any():
+            uart.read()
+    except Exception:
+        pass
+
+    if de_pin is not None:
+        de_pin.value(1)
+        time.sleep_us(120)
+    uart.write(frame)
+    # Wait for full 8-byte frame TX shift-out before switching RS-485 transceiver back to RX
+    tx_ms = max(2, int((88000 / max(1200, baud)) + 2))
+    time.sleep_ms(tx_ms)
+    if de_pin is not None:
+        de_pin.value(0)
+
+    expected = 5 + 2 * count
+    buf = bytearray()
+    t0 = time.ticks_ms()
+    while time.ticks_diff(time.ticks_ms(), t0) < timeout_ms:
+        if uart.any():
+            chunk = uart.read()
+            if chunk:
+                buf.extend(chunk)
+                if len(buf) >= expected:
+                    break
+        time.sleep_ms(4)
+
+    if len(buf) < expected:
+        return None
+    if buf[0] != (slave_id & 0xFF) or buf[1] != (func & 0xFF):
+        return None
+    byte_cnt = buf[2]
+    if byte_cnt < 2 * count or len(buf) < 5 + byte_cnt:
+        return None
+    payload = buf[: 3 + byte_cnt]
+    rx_crc = buf[3 + byte_cnt] | (buf[4 + byte_cnt] << 8)
+    if rx_crc != modbus_crc16(payload):
+        return None
+    regs = []
+    for i in range(count):
+        off = 3 + i * 2
+        regs.append((buf[off] << 8) | buf[off + 1])
+    return regs
+
+
+def read_modbus_sensor(uart, de_pin, state, ident):
+    """High-level Modbus RTU reader with smart device presets & throttled offline probing."""
+    now_ms = time.ticks_ms()
+    nxt = state.get("mb_next_ms")
+    if nxt is not None and time.ticks_diff(now_ms, nxt) < 0:
+        return state.get("mb_last_val"), state.get("mb_last_ch") or []
+
+    baud = int(state.get("mb_baud") or 9600)
+    slave = int(state.get("mb_slave") or 1)
+    func = 3
+    reg = 0
+    count = 2
+    mode_tag = "generic"
+
+    if "renogy" in ident:
+        func, reg, count, mode_tag = 3, 0x0100, 8, "renogy"
+    elif "epever" in ident:
+        func, reg, count, mode_tag = 4, 0x3100, 6, "epever"
+    elif "sdm120" in ident or "sdm630" in ident or "eastron" in ident:
+        func, reg, count, mode_tag = 4, 0x0000, 2, "eastron"
+    elif "soil" in ident or "npk" in ident:
+        func, reg, count, mode_tag = 3, 0x0000, 4, "soil"
+    elif "7in1" in ident or "weather" in ident:
+        func, reg, count, mode_tag = 3, 0x0000, 4, "wx7"
+
+    regs = read_modbus_rtu_regs(uart, de_pin, slave_id=slave, func=func, reg=reg, count=count, baud=baud)
+    if regs is None and mode_tag == "generic":
+        regs = read_modbus_rtu_regs(uart, de_pin, slave_id=slave, func=4, reg=0, count=2, baud=baud)
+
+    if regs is None:
+        state["mb_next_ms"] = time.ticks_add(now_ms, 5000)
+        return None, [{"label": "Modbus RTU", "value": 0.0, "unit": "no reply"}]
+
+    state["mb_next_ms"] = None
+    channels = []
+    primary = float(regs[0])
+
+    if mode_tag == "renogy" and len(regs) >= 8:
+        soc = float(regs[0] & 0xFF)
+        batt_v = round(regs[1] * 0.1, 2)
+        pv_w = float(regs[7])
+        primary = pv_w
+        channels = [
+            {"label": "PV Power", "value": pv_w, "unit": "W"},
+            {"label": "Batt SOC", "value": soc, "unit": "%"},
+            {"label": "Batt V", "value": batt_v, "unit": "V"},
+        ]
+    elif mode_tag == "epever" and len(regs) >= 6:
+        pv_v = round(regs[0] * 0.01, 2)
+        pv_a = round(regs[1] * 0.01, 2)
+        pv_w = round(((regs[3] << 16) | regs[2]) * 0.01, 1)
+        batt_v = round(regs[4] * 0.01, 2)
+        primary = pv_w
+        channels = [
+            {"label": "PV Power", "value": pv_w, "unit": "W"},
+            {"label": "PV V", "value": pv_v, "unit": "V"},
+            {"label": "PV A", "value": pv_a, "unit": "A"},
+            {"label": "Batt V", "value": batt_v, "unit": "V"},
+        ]
+    elif mode_tag == "eastron" and len(regs) >= 2:
+        raw_f = struct.unpack(">f", struct.pack(">HH", regs[0], regs[1]))[0]
+        primary = round(raw_f, 2)
+        channels = [{"label": "Line V", "value": primary, "unit": "V"}]
+    elif mode_tag == "soil" and len(regs) >= 4:
+        moist = round(regs[0] * 0.1, 1)
+        t_raw = regs[1] - 65536 if regs[1] >= 32768 else regs[1]
+        temp_c = round(t_raw * 0.1, 1)
+        ec = float(regs[2])
+        ph = round(regs[3] * 0.1, 2)
+        primary = float(regs[0])  # raw ×0.1 scale -> % moisture
+        channels = [
+            {"label": "Moisture", "value": moist, "unit": "%"},
+            {"label": "Soil Temp", "value": temp_c, "unit": "°C"},
+            {"label": "EC", "value": ec, "unit": "µS/cm"},
+            {"label": "pH", "value": ph, "unit": "pH"},
+        ]
+    else:
+        for i, rv in enumerate(regs[:4]):
+            channels.append({"label": "Reg {}".format(reg + i), "value": float(rv), "unit": ""})
+
+    state["mb_last_val"] = primary
+    state["mb_last_ch"] = channels
+    return primary, channels
+
+
 def probe_i2c_wiring(i2c, state):
     """Fallback wiring-verification probe for I2C parts without a full native driver yet.
     Checks cached address or scans common sensor addresses every 5s (watchdog-safe) and reports ACK presence."""

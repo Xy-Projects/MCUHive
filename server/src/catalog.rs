@@ -395,11 +395,14 @@ pub fn validate_catalog_item(item: &CatalogHardware, item_index: usize) -> Vec<C
         "adc",
         "adc_ac_rms",
         "pulse_in",
+        "pulse_counter",
         "i2c_sda",
         "i2c_scl",
         "onewire",
         "ultrasonic_1pin",
         "ultrasonic_echo",
+        "uart_tx",
+        "uart_rx",
     ];
     let push = |issues: &mut Vec<CatalogValidationIssue>, severity: &str, field: &str, msg: String| {
         issues.push(CatalogValidationIssue {
@@ -2841,6 +2844,59 @@ pub fn interfacing_recipes() -> Vec<InterfacingRecipe> {
             ],
         },
         InterfacingRecipe {
+            id: "rs485_modbus_rj45".into(),
+            name: "RS-485 / Modbus RTU over RJ45 (SP3485 3.3V Transceiver + 120 Ω Termination)".into(),
+            category: "Weather & RJ45 Data Buses".into(),
+            summary: "Connects Raspberry Pi Pico UART0 directly to industrial RS-485 / Modbus RTU sensors, 7-in-1 weather stations, solar inverters, smart meters, and DMX512 over Cat5/Cat6 RJ45 using a native 3.3V SP3485 transceiver.".into(),
+            when_to_use: "Use for ANY RS-485 / Modbus RTU device (Renogy, EPEVER, Eastron SDM120/630, Pylontech, 7-in-1 Weather Stations, Soil NPK probes, industrial meters). Always prefer 3.3V SP3485/MAX3485 over 5V MAX485 so Pico GP1 RX stays 3.3V-safe!".into(),
+            wiring_diagram: "Pico GP0 (TX) ─▶ SP3485 DI  |  Pico GP1 (RX) ◀─ SP3485 RO  |  Pico GP2 ─▶ DE+/RE\nSP3485 A (D+) ─┬─[120Ω]─┬─ SP3485 B (D-)  ──▶ RJ45 Pin 4 (A+) / Pin 5 (B-) / Pin 7-8 (GND)".into(),
+            pin_mode_hint: Some("uart_tx".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_485_ic", "passive_basic_sp3485", "SP3485 / MAX3485 3.3V Half-Duplex RS-485 Transceiver Breakout", "transceiver", "SP3485 (3.3V)", "level_shift", Some("tx"), 1, "Native 3.3V RS-485 transceiver: VCC→3V3, GND→GND, DI→GP0, RO→GP1, DE+RE→GP2."),
+                recipe_part_from_catalog("rec_485_term", "passive_res_120_ohm", "120 Ω 1/4W 1% Metal Film Resistor", "resistor", "120 Ω", "inline_series", Some("tx"), 1, "Differential bus termination resistor wired directly across A (D+) and B (D-) at bus ends."),
+                recipe_part_from_catalog("rec_485_rj45", "passive_basic_rj45_breakout", "RJ45 8P8C Modular Jack Breakout Board (8-Pin Screw/Header)", "connector", "RJ45 8P8C", "custom", Some("rx"), 1, "Breaks out Cat5/Cat6 RJ45 pins cleanly without cutting cables (verify vendor A+/B-/Power pinout!)."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "rj11_weather_anemometer_rain".into(),
+            name: "RJ11 / RJ12 Weather Station Sensors (Davis 6410 / 6463 / SparkFun / Misol)".into(),
+            category: "Weather & RJ45 Data Buses".into(),
+            summary: "Breaks out 6P4C/6P6C RJ11/RJ12 weather station cables (Davis Vantage Pro2, SparkFun, Fine Offset, Misol) with external 10 kΩ pull-up and 100 nF hardware reed debounce for reliable wind speed & rain counting.".into(),
+            when_to_use: "Use when wiring a Davis 6410 Anemometer (Red=GND, Black=Speed, Green=Vane, Yellow=3V3), Davis 6463/7852 Rain Bucket, or SparkFun/Misol RJ11 weather meters directly to Pico GPIOs.".into(),
+            wiring_diagram: "Davis 6410 RJ11/RJ12: Yellow(P6)→3V3 | Red(P3)→AGND | Green(P5)→GP26 (ADC Vane)\n                      Black(P4)─┬─▶ Pico GP14 (pulse_counter)\n                                ├─[10kΩ]─ 3V3  |  └─[100nF]─ GND (reed debounce)".into(),
+            pin_mode_hint: Some("pulse_counter".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_wx_rj11", "passive_basic_rj11_breakout", "RJ11 / RJ12 6P6C Modular Jack Breakout Board (Weather Station Adapter)", "connector", "RJ11/RJ12", "custom", Some("speed"), 1, "Cleanly breaks out 4/6-pin weather cords — NEVER plug RJ11 weather sensors into an Ethernet jack!"),
+                recipe_part_from_catalog("rec_wx_pu", "passive_res_10k", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "pull_up", Some("speed"), 1, "Strong 3.3V pull-up for long 40 ft outdoor anemometer/rain cable runs (or upper divider for SparkFun wind vane)."),
+                recipe_part_from_catalog("rec_wx_deb", "passive_cap_100nf", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", Some("speed"), 1, "Hardware reed-switch debounce & EMI filter from GPIO to GND."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "subghz_davis_iss_radio".into(),
+            name: "Wireless Weather Station Sub-GHz SPI Receiver (RFM69HCW / CC1101 — Davis ISS / 433 / 915 MHz)".into(),
+            category: "Weather & RJ45 Data Buses".into(),
+            summary: "Adds a 3.3V RFM69HCW or TI CC1101 SPI sub-GHz radio module to receive wireless Davis Vantage Pro2 ISS, AcuRite, Fine Offset, Ecowitt, and Oregon Scientific weather broadcasts directly on your Pico.".into(),
+            when_to_use: "Use when you want to read your existing outdoor wireless weather station (Davis ISS 915/868 MHz, AcuRite 433 MHz, Fine Offset) without running cables or touching outdoor sensor wiring.".into(),
+            wiring_diagram: "Pico 3V3 ─[100nF to GND]─▶ RFM69/CC1101 VCC (3.3V ONLY!)\nPico GP18(SCK)/GP19(MOSI)/GP16(MISO)/GP17(CS) ◀─▶ SPI Radio ──▶ Quarter-Wave Antenna".into(),
+            pin_mode_hint: Some("digital_out".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_rf_mod", "passive_basic_rfm69hcw", "RFM69HCW 915/868 MHz SPI Packet Radio Transceiver (Davis ISS Receiver)", "transceiver", "RFM69 / CC1101", "level_shift", Some("cs"), 1, "Strictly 3.3V SPI sub-GHz receiver (use 915 MHz for US Davis ISS, 868 MHz EU, or CC1101 for 433 MHz AcuRite/Fine Offset)."),
+                recipe_part_from_catalog("rec_rf_cap", "passive_cap_100nf", "100 nF (0.1 µF) 50V X7R Ceramic Capacitor", "capacitor", "100 nF", "decoupling", Some("power"), 1, "Local RF supply decoupling capacitor right across radio VCC and GND."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "rj45_diff_i2c_qwiicbus".into(),
+            name: "Long-Distance Differential I2C over Cat5/Cat6 RJ45 (QwiicBus PCA9615 — 100 ft)".into(),
+            category: "Weather & RJ45 Data Buses".into(),
+            summary: "Extends standard 3.3V Pico I2C sensors (BME280, SHT31, ADS1115, VEML7700) up to 100 feet across a home, greenhouse, or weather mast using ordinary Cat5e/Cat6 RJ45 patch cables.".into(),
+            when_to_use: "Use whenever an I2C sensor needs to sit more than 2–3 feet away from your Raspberry Pi Pico (e.g. outdoor radiation shield or remote greenhouse bed).".into(),
+            wiring_diagram: "Pico GP4(SDA)/GP5(SCL)/3V3/GND ─▶ PCA9615 Endpoint #1 ══[Cat5/Cat6 RJ45 up to 100ft]══ ▶ PCA9615 #2 ─▶ Remote I2C Sensors".into(),
+            pin_mode_hint: Some("i2c_sda".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_qb_pair", "passive_basic_pca9615_qwiicbus", "SparkFun QwiicBus PCA9615 Differential I2C-over-RJ45 Endpoint", "ic", "PCA9615 Diff-I2C", "level_shift", Some("sda"), 2, "Requires 2 PCA9615 endpoints (1 local at Pico + 1 remote at sensor box) linked by a straight-through Cat5e/Cat6 cable."),
+            ],
+        },
+        InterfacingRecipe {
             id: "neopixel_5v".into(),
             name: "5V Addressable LED / NeoPixel Strip Interface (WS2812B)".into(),
             category: "LEDs & Lighting".into(),
@@ -2920,14 +2976,28 @@ mod tests {
             assert!(lm35.pin_guide.iter().any(|g| g.category == "gpio" && g.pin == "VOUT"));
         }
 
-        // Verify recipes resolve real catalog items (19 recipes including PC817 PCB LED tap & inline ACS712)
+        // Verify recipes resolve real catalog items (23 recipes including RS-485/RJ45, RJ11 weather, Sub-GHz RF, and Diff-I2C)
         let recipes = interfacing_recipes();
-        assert!(recipes.len() >= 19, "Expected >= 19 recipes, got {}", recipes.len());
+        assert!(recipes.len() >= 23, "Expected >= 23 recipes, got {}", recipes.len());
         assert!(recipes.iter().any(|r| r.id == "servo_button_pusher"));
         assert!(recipes.iter().any(|r| r.id == "optocoupler_button_tap"));
         assert!(recipes.iter().any(|r| r.id == "pcb_led_optocoupler_tap"));
         assert!(recipes.iter().any(|r| r.id == "acs712_inline_ac_current"));
+        assert!(recipes.iter().any(|r| r.id == "rs485_modbus_rj45"));
+        assert!(recipes.iter().any(|r| r.id == "rj11_weather_anemometer_rain"));
         assert!(recipes.iter().all(|r| !r.components.is_empty()));
+
+        // Verify Davis Vantage Pro2 weather suite & RJ45/RS-485 Modbus catalog entries
+        let davis = find_catalog_item("davis_vantage_pro2_iss", &[])
+            .expect("Davis Vantage Pro2 ISS present");
+        assert_eq!(davis.verification, "verified");
+        assert!(davis.pin_requirements.iter().any(|p| p.mode == "pulse_counter"));
+        let d6410 = find_catalog_item("davis_6410_anemometer", &[])
+            .expect("Davis 6410 Anemometer present");
+        assert_eq!(d6410.default_config.unit, "mph");
+        let rs485_gw = find_catalog_item("rj45_rs485_modbus_generic", &[])
+            .expect("RS-485 RJ45 Gateway present");
+        assert!(rs485_gw.pin_requirements.iter().any(|p| p.mode == "uart_tx"));
 
         // Verify Ninja / iFixit consumer appliances & dual-path blueprints are searchable
         let ninja = search_catalog(

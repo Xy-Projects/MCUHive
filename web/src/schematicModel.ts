@@ -100,6 +100,15 @@ export interface RailBridgePart {
   slot?: number;
 }
 
+export interface BusBridgePart {
+  id: string;
+  label: string;
+  partType: 'resistor' | 'capacitor';
+  /** Box-to-Box or Box-to-Target wire IDs bridged vertically (e.g., 120 Ω termination across RS-485 A+ and B-!) */
+  fromWireId: string;
+  toWireId: string;
+}
+
 export interface SafetyBannerItem {
   title: string;
   text: string;
@@ -118,6 +127,7 @@ export interface SchematicGraph {
   boxToTarget: BoxToTargetWire[];
   picoToTarget: PicoToTargetWire[];
   railBridges: RailBridgePart[];
+  busBridges?: BusBridgePart[];
 }
 
 const GPIO_TO_PHYS: Record<number, number> = {
@@ -175,11 +185,13 @@ function isMultiPinInlineType(inl: InlineComponent): boolean {
     pt === 'relay' ||
     pt === 'driver' ||
     pt === 'module' ||
-    pt === 'adc'
+    pt === 'adc' ||
+    pt === 'transceiver' ||
+    pt === 'connector'
   ) {
     return true;
   }
-  return /\b(pc817|ltv-?817|2n2222|bc547|irlz44|2n7000|bss138|74ahct125|txs0108|uln2803|ams1117|lm7805|ads1115|l298n)\b/i.test(
+  return /\b(pc817|ltv-?817|2n2222|bc547|irlz44|2n7000|bss138|74ahct125|txs0108|uln2803|ams1117|lm7805|ads1115|l298n|sp3485|max3485|max485|rj45|rj11|rj12|rfm69|cc1101|pca9615|mcp2515)\b/i.test(
     blob,
   );
 }
@@ -208,8 +220,9 @@ function buildRetrofitSchematic(
   const boxToTarget: BoxToTargetWire[] = [];
   const picoToTarget: PicoToTargetWire[] = [];
   const railBridges: RailBridgePart[] = [];
+  const busBridges: BusBridgePart[] = [];
 
-  const usesTwoStages = plan.control === 'dry_relay';
+  const usesTwoStages = plan.control === 'dry_relay' || plan.control === 'wx_rs485';
   const mainCol: 0 | 1 = usesTwoStages ? 1 : 0;
   let hasIsolation = false;
 
@@ -640,6 +653,233 @@ function buildRetrofitSchematic(
         toTargetId: 't_rly_no',
         color: '#fb7185',
       },
+    );
+  } else if (plan.control === 'wx_rj11_wind') {
+    const spd = resolveGpioPhys(activePins, ['speed'], 14);
+    const vane = resolveGpioPhys(activePins, ['vane'], 26);
+    const isDavis = /davis/i.test(title);
+    boxes.push({
+      id: 'wx_rj11_box',
+      column: mainCol,
+      title: 'RJ11/RJ12 · Anemometer',
+      subtitle: isDavis ? '6P6C Breakout · Davis Colors' : '6P6C Modular Breakout',
+      accentColor: '#38bdf8',
+      leftPins: [
+        { id: 'vref', label: 'Pin 6 · +V Ref', side: 'left', color: '#f59e0b' },
+        { id: 'spd', label: 'Pin 4 · Speed', side: 'left', color: '#38bdf8' },
+        { id: 'gnd', label: 'Pin 3 · GND', side: 'left', color: '#94a3b8' },
+        { id: 'vane', label: 'Pin 5 · Vane', side: 'left', color: '#10b981' },
+      ],
+      rightPins: [
+        { id: 'c_yel', label: isDavis ? 'Yellow (+3.3V)' : 'Divider +3V3', side: 'right', color: '#f59e0b' },
+        { id: 'c_blk', label: isDavis ? 'Black (Reed)' : 'Speed Reed', side: 'right', color: '#38bdf8' },
+        { id: 'c_red', label: isDavis ? 'Red (Common)' : 'Common GND', side: 'right', color: '#94a3b8' },
+        { id: 'c_grn', label: isDavis ? 'Green (Wiper)' : 'Vane Analog', side: 'right', color: '#10b981' },
+      ],
+      rowGaps: { 0: 52, 1: 52, 2: 28 }, // Row 0→1: 10kΩ pull-up; Row 1→2: 100nF debounce to AGND!
+    });
+
+    picoToBox.push(
+      { id: 'w_wx_3v3', picoPhys: 36, picoTag: '3V3', toBoxId: 'wx_rj11_box', toPinId: 'vref', color: '#f59e0b' },
+      { id: 'w_wx_spd', picoPhys: spd.phys, picoTag: `GP${spd.gpio}`, toBoxId: 'wx_rj11_box', toPinId: 'spd', color: '#38bdf8' },
+      { id: 'w_wx_gnd', picoPhys: 33, picoTag: 'AGND', toBoxId: 'wx_rj11_box', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+      { id: 'w_wx_vane', picoPhys: vane.phys, picoTag: `GP${vane.gpio}`, toBoxId: 'wx_rj11_box', toPinId: 'vane', color: '#10b981' },
+    );
+
+    railBridges.push(
+      { id: 'br_wx_pu', label: '10 kΩ', partType: 'resistor', fromWireId: 'w_wx_spd', toRailPhys: 36, toRailTag: '3V3', toWireId: 'w_wx_3v3' },
+      { id: 'br_wx_deb', label: '100 nF', partType: 'capacitor', fromWireId: 'w_wx_spd', toRailPhys: 33, toRailTag: 'AGND', toWireId: 'w_wx_gnd' },
+    );
+
+    targets.push(
+      { id: 't_wx_vref', label: 'Wind Vane +3.3V Ref', sublabel: isDavis ? '20 kΩ pot top leg' : 'Vane excitation', color: '#f59e0b', alignBoxId: 'wx_rj11_box', alignPinId: 'c_yel' },
+      { id: 't_wx_spd', label: 'Anemometer Reed SW', sublabel: isDavis ? '1 Hz = 2.25 mph' : '1 Hz = 1.492 mph', color: '#38bdf8', badge: 'PULSE', alignBoxId: 'wx_rj11_box', alignPinId: 'c_blk' },
+      { id: 't_wx_gnd', label: 'Anemometer Common GND', sublabel: 'Shared reed + pot return', color: '#94a3b8', alignBoxId: 'wx_rj11_box', alignPinId: 'c_red' },
+      { id: 't_wx_vane', label: '360° Wind Vane Wiper', sublabel: '0–3.3V = 0–360° compass', color: '#10b981', badge: 'ADC', alignBoxId: 'wx_rj11_box', alignPinId: 'c_grn' },
+    );
+
+    boxToTarget.push(
+      { id: 'bt_wx_vref', fromBoxId: 'wx_rj11_box', fromPinId: 'c_yel', toTargetId: 't_wx_vref', color: '#f59e0b' },
+      { id: 'bt_wx_spd', fromBoxId: 'wx_rj11_box', fromPinId: 'c_blk', toTargetId: 't_wx_spd', color: '#38bdf8' },
+      { id: 'bt_wx_gnd', fromBoxId: 'wx_rj11_box', fromPinId: 'c_red', toTargetId: 't_wx_gnd', color: '#94a3b8', dashed: true },
+      { id: 'bt_wx_vane', fromBoxId: 'wx_rj11_box', fromPinId: 'c_grn', toTargetId: 't_wx_vane', color: '#10b981' },
+    );
+  } else if (plan.control === 'wx_rfm69') {
+    boxes.push({
+      id: 'wx_rfm_box',
+      column: mainCol,
+      title: 'RFM69HCW / CC1101',
+      subtitle: '3.3V SPI · 915/868 MHz',
+      accentColor: '#38bdf8',
+      isolated: true,
+      isolationLabel: 'RF',
+      leftPins: [
+        { id: 'vcc', label: 'VCC (3.3V)', side: 'left', color: '#f59e0b' },
+        { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+        { id: 'sck', label: 'SCK', side: 'left', color: '#38bdf8' },
+        { id: 'mosi', label: 'MOSI', side: 'left', color: '#38bdf8' },
+        { id: 'miso', label: 'MISO', side: 'left', color: '#10b981' },
+        { id: 'cs', label: 'CS', side: 'left', color: '#a78bfa' },
+      ],
+      rightPins: [
+        { id: 'ant', label: 'ANT (82mm)', side: 'right', color: '#f59e0b' },
+      ],
+      rowGaps: { 0: 50 }, // 100 nF RF decoupling between VCC and GND
+    });
+
+    picoToBox.push(
+      { id: 'w_rf_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'wx_rfm_box', toPinId: 'vcc', color: '#f59e0b' },
+      { id: 'w_rf_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'wx_rfm_box', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+      { id: 'w_rf_sck', picoPhys: 24, picoTag: 'GP18', toBoxId: 'wx_rfm_box', toPinId: 'sck', color: '#38bdf8' },
+      { id: 'w_rf_mosi', picoPhys: 25, picoTag: 'GP19', toBoxId: 'wx_rfm_box', toPinId: 'mosi', color: '#38bdf8' },
+      { id: 'w_rf_miso', picoPhys: 21, picoTag: 'GP16', toBoxId: 'wx_rfm_box', toPinId: 'miso', color: '#10b981' },
+      { id: 'w_rf_cs', picoPhys: 22, picoTag: 'GP17', toBoxId: 'wx_rfm_box', toPinId: 'cs', color: '#a78bfa' },
+    );
+
+    railBridges.push({
+      id: 'br_rf_cap',
+      label: '100 nF',
+      partType: 'capacitor',
+      fromWireId: 'w_rf_vcc',
+      toRailPhys: 38,
+      toRailTag: 'GND',
+      toWireId: 'w_rf_gnd',
+    });
+
+    targets.push({
+      id: 't_rf_iss',
+      label: 'Wireless Outdoor ISS',
+      sublabel: 'Zero outdoor rewiring · 915/868 MHz',
+      color: '#f59e0b',
+      badge: 'WIRELESS',
+      alignBoxId: 'wx_rfm_box',
+      alignPinId: 'ant',
+    });
+
+    boxToTarget.push({
+      id: 'bt_rf_link',
+      fromBoxId: 'wx_rfm_box',
+      fromPinId: 'ant',
+      toTargetId: 't_rf_iss',
+      color: '#f59e0b',
+      dashed: true,
+      wireTag: '915 MHz',
+    });
+  } else if (plan.control === 'wx_console_uart') {
+    boxes.push({
+      id: 'wx_uart_box',
+      column: mainCol,
+      title: 'WeatherLink 20-Pin',
+      subtitle: '19200 8N1 · 3.3V TTL',
+      accentColor: '#38bdf8',
+      leftPins: [
+        { id: 'rx', label: 'Pin 14 · RX', side: 'left', color: '#38bdf8' },
+        { id: 'tx', label: 'Pin 16 · TX', side: 'left', color: '#10b981' },
+        { id: 'gnd', label: 'Pin 18 · GND', side: 'left', color: '#94a3b8' },
+      ],
+      rightPins: [
+        { id: 'loop', label: 'LOOP / LOOP2', side: 'right', color: '#38bdf8' },
+      ],
+    });
+
+    picoToBox.push(
+      { id: 'w_wl_tx', picoPhys: 1, picoTag: 'GP0', toBoxId: 'wx_uart_box', toPinId: 'rx', color: '#38bdf8' },
+      { id: 'w_wl_rx', picoPhys: 2, picoTag: 'GP1', toBoxId: 'wx_uart_box', toPinId: 'tx', color: '#10b981' },
+      { id: 'w_wl_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'wx_uart_box', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    );
+
+    targets.push({
+      id: 't_wl_console',
+      label: 'Davis VP2 / Vue Console',
+      sublabel: 'Rear WeatherLink expansion bay',
+      color: '#38bdf8',
+      badge: 'UART',
+      alignBoxId: 'wx_uart_box',
+      alignPinId: 'loop',
+    });
+
+    boxToTarget.push({
+      id: 'bt_wl_loop',
+      fromBoxId: 'wx_uart_box',
+      fromPinId: 'loop',
+      toTargetId: 't_wl_console',
+      color: '#38bdf8',
+      wireTag: '19200',
+    });
+  } else if (plan.control === 'wx_rs485') {
+    boxes.push(
+      {
+        id: 'wx_sp3485',
+        column: 0,
+        title: 'SP3485 (3.3V)',
+        subtitle: 'RS-485 Transceiver',
+        accentColor: '#38bdf8',
+        leftPins: [
+          { id: 'di', label: 'DI (TX)', side: 'left', color: '#38bdf8' },
+          { id: 'ro', label: 'RO (RX)', side: 'left', color: '#10b981' },
+          { id: 'de', label: 'DE + /RE', side: 'left', color: '#a78bfa' },
+          { id: 'vcc', label: 'VCC (3V3)', side: 'left', color: '#f59e0b' },
+          { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'a', label: 'A (D+)', side: 'right', color: '#f59e0b' },
+          { id: 'b', label: 'B (D-)', side: 'right', color: '#38bdf8' },
+          { id: 'rgnd', label: 'GND', side: 'right', color: '#94a3b8' },
+        ],
+        rowGaps: { 0: 48 }, // Room for 120 Ω differential terminator between A (row 0) & B (row 1)!
+      },
+      {
+        id: 'wx_rj45',
+        column: 1,
+        title: 'RJ45 8P8C Breakout',
+        subtitle: 'Cat5/Cat6 · Verify Pinout',
+        accentColor: '#f59e0b',
+        leftPins: [
+          { id: 'p4', label: 'Pin 4 · A (D+)', side: 'left', color: '#f59e0b' },
+          { id: 'p5', label: 'Pin 5 · B (D-)', side: 'left', color: '#38bdf8' },
+          { id: 'p78', label: 'Pins 7/8 · GND', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'out_a', label: 'Blue · A+', side: 'right', color: '#f59e0b' },
+          { id: 'out_b', label: 'Blu/Wht · B-', side: 'right', color: '#38bdf8' },
+          { id: 'out_g', label: 'Brn · GND', side: 'right', color: '#94a3b8' },
+        ],
+        rowGaps: { 0: 48 },
+      },
+    );
+
+    picoToBox.push(
+      { id: 'w_485_tx', picoPhys: 1, picoTag: 'GP0', toBoxId: 'wx_sp3485', toPinId: 'di', color: '#38bdf8' },
+      { id: 'w_485_rx', picoPhys: 2, picoTag: 'GP1', toBoxId: 'wx_sp3485', toPinId: 'ro', color: '#10b981' },
+      { id: 'w_485_de', picoPhys: 4, picoTag: 'GP2', toBoxId: 'wx_sp3485', toPinId: 'de', color: '#a78bfa' },
+      { id: 'w_485_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'wx_sp3485', toPinId: 'vcc', color: '#f59e0b' },
+      { id: 'w_485_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'wx_sp3485', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    );
+
+    boxToBox.push(
+      { id: 'bb_485_a', fromBoxId: 'wx_sp3485', fromPinId: 'a', toBoxId: 'wx_rj45', toPinId: 'p4', color: '#f59e0b' },
+      { id: 'bb_485_b', fromBoxId: 'wx_sp3485', fromPinId: 'b', toBoxId: 'wx_rj45', toPinId: 'p5', color: '#38bdf8' },
+      { id: 'bb_485_g', fromBoxId: 'wx_sp3485', fromPinId: 'rgnd', toBoxId: 'wx_rj45', toPinId: 'p78', color: '#94a3b8', dashed: true },
+    );
+
+    busBridges.push({
+      id: 'bbr_wx_120',
+      label: '120 Ω',
+      partType: 'resistor',
+      fromWireId: 'bb_485_a',
+      toWireId: 'bb_485_b',
+    });
+
+    targets.push(
+      { id: 't_485_a', label: 'RS-485 Data A (D+)', sublabel: 'Modbus RTU 9600 8N1', color: '#f59e0b', badge: 'RS-485', alignBoxId: 'wx_rj45', alignPinId: 'out_a' },
+      { id: 't_485_b', label: 'RS-485 Data B (D-)', sublabel: 'Differential pair', color: '#38bdf8', badge: 'RS-485', alignBoxId: 'wx_rj45', alignPinId: 'out_b' },
+      { id: 't_485_g', label: 'RS-485 Reference GND', sublabel: 'Keep 12V/24V off Pico!', color: '#94a3b8', alignBoxId: 'wx_rj45', alignPinId: 'out_g' },
+    );
+
+    boxToTarget.push(
+      { id: 'bt_485_a', fromBoxId: 'wx_rj45', fromPinId: 'out_a', toTargetId: 't_485_a', color: '#f59e0b' },
+      { id: 'bt_485_b', fromBoxId: 'wx_rj45', fromPinId: 'out_b', toTargetId: 't_485_b', color: '#38bdf8' },
+      { id: 'bt_485_g', fromBoxId: 'wx_rj45', fromPinId: 'out_g', toTargetId: 't_485_g', color: '#94a3b8', dashed: true },
     );
   }
 
@@ -1173,11 +1413,163 @@ function buildRetrofitSchematic(
       dashed: true,
       wireTag: 'Echo',
     });
+  } else if (plan.monitor === 'wx_rain_bucket') {
+    const rain = resolveGpioPhys(activePins, ['monitor_rain', 'rain_tip'], 15);
+    boxes.push({
+      id: 'mon_rain_rj11',
+      column: mainCol,
+      title: 'RJ11 · Rain Collector',
+      subtitle: 'Davis 6463 / 7852 · 0.01 in',
+      accentColor: '#10b981',
+      leftPins: [
+        { id: 'tip', label: 'Pin 3 · Tip IRQ', side: 'left', color: '#10b981' },
+        { id: 'gnd', label: 'Pin 2/4 · GND', side: 'left', color: '#94a3b8' },
+      ],
+      rightPins: [
+        { id: 'red', label: 'Red (Reed A)', side: 'right', color: '#10b981' },
+        { id: 'gy', label: 'Grn+Yel (Reed B)', side: 'right', color: '#94a3b8' },
+      ],
+      rowGaps: { 0: 54 }, // 100 nF debounce cap wired between Tip IRQ & GND
+    });
+
+    picoToBox.push(
+      { id: 'w_rain_tip', picoPhys: rain.phys, picoTag: `GP${rain.gpio}`, toBoxId: 'mon_rain_rj11', toPinId: 'tip', color: '#10b981' },
+      { id: 'w_rain_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'mon_rain_rj11', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    );
+
+    railBridges.push({
+      id: 'br_rain_deb',
+      label: '100 nF',
+      partType: 'capacitor',
+      fromWireId: 'w_rain_tip',
+      toRailPhys: 38,
+      toRailTag: 'GND',
+      toWireId: 'w_rain_gnd',
+    });
+
+    targets.push(
+      { id: 't_rain_a', label: 'Rain Bucket Reed A', sublabel: '0.01 in / 0.2 mm per tip', color: '#10b981', badge: 'PULSE', alignBoxId: 'mon_rain_rj11', alignPinId: 'red' },
+      { id: 't_rain_b', label: 'Rain Bucket Reed B', sublabel: 'Dry-contact return', color: '#94a3b8', alignBoxId: 'mon_rain_rj11', alignPinId: 'gy' },
+    );
+
+    boxToTarget.push(
+      { id: 'bt_rain_a', fromBoxId: 'mon_rain_rj11', fromPinId: 'red', toTargetId: 't_rain_a', color: '#10b981' },
+      { id: 'bt_rain_b', fromBoxId: 'mon_rain_rj11', fromPinId: 'gy', toTargetId: 't_rain_b', color: '#94a3b8', dashed: true },
+    );
+  } else if (plan.monitor === 'wx_sht31') {
+    boxes.push({
+      id: 'mon_sht31',
+      column: mainCol,
+      title: 'SHT31 Shield Probe',
+      subtitle: 'I2C 0x44 · ±0.2°C / %RH',
+      accentColor: '#10b981',
+      leftPins: [
+        { id: 'vcc', label: 'VCC (3.3V)', side: 'left', color: '#f59e0b' },
+        { id: 'sda', label: 'SDA', side: 'left', color: '#10b981' },
+        { id: 'scl', label: 'SCL', side: 'left', color: '#38bdf8' },
+        { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+      ],
+      rightPins: [
+        { id: 'env', label: 'Radiation Shield', side: 'right', color: '#10b981' },
+      ],
+      rowGaps: { 0: 50 }, // 4.7 kΩ pull-up between 3V3 & SDA
+    });
+
+    picoToBox.push(
+      { id: 'w_sht_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'mon_sht31', toPinId: 'vcc', color: '#f59e0b' },
+      { id: 'w_sht_sda', picoPhys: 6, picoTag: 'GP4', toBoxId: 'mon_sht31', toPinId: 'sda', color: '#10b981' },
+      { id: 'w_sht_scl', picoPhys: 7, picoTag: 'GP5', toBoxId: 'mon_sht31', toPinId: 'scl', color: '#38bdf8' },
+      { id: 'w_sht_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'mon_sht31', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    );
+
+    railBridges.push({
+      id: 'br_sht_pu',
+      label: '4.7 kΩ',
+      partType: 'resistor',
+      fromWireId: 'w_sht_sda',
+      toRailPhys: 36,
+      toRailTag: '3V3',
+      toWireId: 'w_sht_vcc',
+    });
+
+    targets.push({
+      id: 't_sht_env',
+      label: 'Ambient Air Temp & %RH',
+      sublabel: 'Inside solar radiation shield',
+      color: '#10b981',
+      badge: 'I2C 0x44',
+      alignBoxId: 'mon_sht31',
+      alignPinId: 'env',
+    });
+
+    boxToTarget.push({
+      id: 'bt_sht_env',
+      fromBoxId: 'mon_sht31',
+      fromPinId: 'env',
+      toTargetId: 't_sht_env',
+      color: '#10b981',
+      dashed: true,
+      wireTag: 'Air',
+    });
+  } else if (plan.monitor === 'wx_solar_uv') {
+    const sol = resolveGpioPhys(activePins, ['monitor_adc', 'adc'], 27);
+    boxes.push({
+      id: 'mon_sol',
+      column: mainCol,
+      title: 'Davis 6450 / 6490',
+      subtitle: '0–3.0V Analog Solar / UV',
+      accentColor: '#f59e0b',
+      leftPins: [
+        { id: 'vcc', label: 'VCC (+3.3V)', side: 'left', color: '#f59e0b' },
+        { id: 'out', label: 'SIG OUT', side: 'left', color: '#10b981' },
+        { id: 'gnd', label: 'AGND', side: 'left', color: '#94a3b8' },
+      ],
+      rightPins: [
+        { id: 'pd', label: 'Photodiode', side: 'right', color: '#f59e0b' },
+      ],
+      rowGaps: { 1: 54 }, // 100 nF filter cap wired between SIG OUT & AGND
+    });
+
+    picoToBox.push(
+      { id: 'w_sol_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'mon_sol', toPinId: 'vcc', color: '#f59e0b' },
+      { id: 'w_sol_out', picoPhys: sol.phys, picoTag: `GP${sol.gpio}`, toBoxId: 'mon_sol', toPinId: 'out', color: '#10b981' },
+      { id: 'w_sol_gnd', picoPhys: 33, picoTag: 'AGND', toBoxId: 'mon_sol', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    );
+
+    railBridges.push({
+      id: 'br_sol_c',
+      label: '100 nF',
+      partType: 'capacitor',
+      fromWireId: 'w_sol_out',
+      toRailPhys: 33,
+      toRailTag: 'AGND',
+      toWireId: 'w_sol_gnd',
+    });
+
+    targets.push({
+      id: 't_sol_sun',
+      label: 'Solar Irradiance / UV Index',
+      sublabel: '6450: ×600 W/m² · 6490: ×6.67 UVI',
+      color: '#f59e0b',
+      badge: 'ADC',
+      alignBoxId: 'mon_sol',
+      alignPinId: 'pd',
+    });
+
+    boxToTarget.push({
+      id: 'bt_sol_sun',
+      fromBoxId: 'mon_sol',
+      fromPinId: 'pd',
+      toTargetId: 't_sol_sun',
+      color: '#f59e0b',
+      dashed: true,
+      wireTag: 'Sun',
+    });
   }
 
   return {
     targetTitle: cleanTargetTitle(title),
-    targetSubtitle: hasIsolation ? 'Appliance / Isolated Load Side' : 'Target Appliance / Environment',
+    targetSubtitle: hasIsolation ? 'Appliance / Isolated Load Side' : 'Target Hardware / Environment',
     hasTwoStages: usesTwoStages,
     hasIsolation,
     safetyBanners,
@@ -1188,6 +1580,7 @@ function buildRetrofitSchematic(
     boxToTarget,
     picoToTarget,
     railBridges,
+    busBridges,
   };
 }
 
@@ -1748,6 +2141,484 @@ function buildGenericSchematic(
   };
 }
 
+function buildSpecializedBusSchematic(
+  title: string,
+  pinGuide: ModulePinGuide[],
+  activePins: PinBinding[],
+  inlineComponents: InlineComponent[],
+): SchematicGraph | null {
+  const hay = `${title} ${inlineComponents.map((i) => `${i.catalog_id ?? ''} ${i.name} ${i.value}`).join(' ')}`.toLowerCase();
+  const safetyBanners: SafetyBannerItem[] = pinGuide
+    .filter((r) => r.pin.startsWith('⚡'))
+    .map((r) => ({ title: r.pin.replace(/^⚡\s*/, ''), text: r.target }));
+
+  // 1. RS-485 / Modbus RTU / DMX512 over RJ45 (2-Stage: Pico -> SP3485 -> 120 Ω -> RJ45 8P8C -> Target!)
+  const hasSp3485 = inlineComponents.some((i) => /sp3485|max3485|max485/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`));
+  if (hasSp3485 || (activePins.some((p) => p.mode === 'uart_tx') && /rs-?485|modbus|dmx512/i.test(hay))) {
+    const tx = resolveGpioPhys(activePins, ['tx'], 0);
+    const rxPin = activePins.find((p) => p.role === 'rx' || p.mode === 'uart_rx');
+    const rxPhys = rxPin ? gpioToPhysicalPin(rxPin.gpio) : null;
+    const dePin = activePins.find((p) => p.role === 'de_re' || p.role === 'de');
+    const dePhys = dePin ? gpioToPhysicalPin(dePin.gpio) : 4;
+
+    // Vendor-specific RJ45 pin labels
+    let pinALabel = 'Pin 4 · A (D+)';
+    let pinBLabel = 'Pin 5 · B (D-)';
+    let pinGLabel = 'Pins 7/8 · GND';
+    let rjSub = 'Cat5/Cat6 · Verify Pinout';
+    if (hay.includes('renogy')) {
+      pinALabel = 'Pin 3/4 · A+';
+      pinBLabel = 'Pin 1/2 · B-';
+      pinGLabel = 'Pin 5/6 · GND';
+      rjSub = 'Renogy · Pin 7/8=+12V NC!';
+    } else if (hay.includes('epever')) {
+      pinALabel = 'Pin 5/6 · A+';
+      pinBLabel = 'Pin 3/4 · B-';
+      pinGLabel = 'Pin 7/8 · GND';
+      rjSub = 'EPEVER · Pin 1/2=+5V NC!';
+    } else if (hay.includes('pylontech')) {
+      pinALabel = 'Pin 7 · A+';
+      pinBLabel = 'Pin 8 · B-';
+      pinGLabel = 'Pin 6 · GND';
+      rjSub = 'Pylontech RS-485 Port';
+    } else if (hay.includes('dmx512')) {
+      pinALabel = 'Pin 1 · Data 1+';
+      pinBLabel = 'Pin 2 · Data 1-';
+      pinGLabel = 'Pins 7/8 · GND';
+      rjSub = 'ANSI E1.27-2 DMX512';
+    }
+
+    const spLeft: SchematicPin[] = [
+      { id: 'di', label: 'DI (TX)', side: 'left', color: '#38bdf8' },
+      ...(rxPhys != null ? [{ id: 'ro', label: 'RO (RX)', side: 'left' as const, color: '#10b981' }] : []),
+      { id: 'de', label: 'DE + /RE', side: 'left', color: '#a78bfa' },
+      { id: 'vcc', label: 'VCC (3V3)', side: 'left', color: '#f59e0b' },
+      { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+    ];
+
+    const boxes: IntermediateBox[] = [
+      {
+        id: 'bus_sp3485',
+        column: 0,
+        title: 'SP3485 (3.3V)',
+        subtitle: 'RS-485 Transceiver',
+        accentColor: '#38bdf8',
+        leftPins: spLeft,
+        rightPins: [
+          { id: 'a', label: 'A (D+)', side: 'right', color: '#f59e0b' },
+          { id: 'b', label: 'B (D-)', side: 'right', color: '#38bdf8' },
+          { id: 'rgnd', label: 'GND', side: 'right', color: '#94a3b8' },
+        ],
+        rowGaps: { 0: 48 },
+      },
+      {
+        id: 'bus_rj45',
+        column: 1,
+        title: 'RJ45 8P8C Breakout',
+        subtitle: rjSub,
+        accentColor: '#f59e0b',
+        leftPins: [
+          { id: 'pa', label: pinALabel, side: 'left', color: '#f59e0b' },
+          { id: 'pb', label: pinBLabel, side: 'left', color: '#38bdf8' },
+          { id: 'pg', label: pinGLabel, side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'oa', label: 'Bus A (D+)', side: 'right', color: '#f59e0b' },
+          { id: 'ob', label: 'Bus B (D-)', side: 'right', color: '#38bdf8' },
+          { id: 'og', label: 'Bus GND', side: 'right', color: '#94a3b8' },
+        ],
+        rowGaps: { 0: 48 },
+      },
+    ];
+
+    const picoToBox: PicoToBoxWire[] = [
+      { id: 'w_s_tx', picoPhys: tx.phys, picoTag: `GP${tx.gpio}`, toBoxId: 'bus_sp3485', toPinId: 'di', color: '#38bdf8' },
+      ...(rxPhys != null && rxPin ? [{ id: 'w_s_rx', picoPhys: rxPhys, picoTag: `GP${rxPin.gpio}`, toBoxId: 'bus_sp3485', toPinId: 'ro', color: '#10b981' }] : []),
+      { id: 'w_s_de', picoPhys: dePhys ?? 4, picoTag: dePin ? `GP${dePin.gpio}` : 'GP2', toBoxId: 'bus_sp3485', toPinId: 'de', color: '#a78bfa' },
+      { id: 'w_s_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'bus_sp3485', toPinId: 'vcc', color: '#f59e0b' },
+      { id: 'w_s_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'bus_sp3485', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    ];
+
+    const boxToBox: BoxToBoxWire[] = [
+      { id: 'bb_s_a', fromBoxId: 'bus_sp3485', fromPinId: 'a', toBoxId: 'bus_rj45', toPinId: 'pa', color: '#f59e0b' },
+      { id: 'bb_s_b', fromBoxId: 'bus_sp3485', fromPinId: 'b', toBoxId: 'bus_rj45', toPinId: 'pb', color: '#38bdf8' },
+      { id: 'bb_s_g', fromBoxId: 'bus_sp3485', fromPinId: 'rgnd', toBoxId: 'bus_rj45', toPinId: 'pg', color: '#94a3b8', dashed: true },
+    ];
+
+    const targets: TargetTerminal[] = [
+      { id: 't_s_a', label: hay.includes('dmx512') ? 'DMX512 Data 1+ (Hot)' : 'RS-485 Data A (D+)', sublabel: hay.includes('dmx512') ? '250 kbps 8N2' : 'Modbus RTU differential (+)', color: '#f59e0b', badge: hay.includes('dmx512') ? 'DMX512' : 'MODBUS', alignBoxId: 'bus_rj45', alignPinId: 'oa' },
+      { id: 't_s_b', label: hay.includes('dmx512') ? 'DMX512 Data 1- (Cold)' : 'RS-485 Data B (D-)', sublabel: 'Twisted pair w/ 120 Ω term', color: '#38bdf8', badge: hay.includes('dmx512') ? 'DMX512' : 'MODBUS', alignBoxId: 'bus_rj45', alignPinId: 'ob' },
+      { id: 't_s_g', label: 'Bus Reference GND', sublabel: 'External power stays off Pico!', color: '#94a3b8', alignBoxId: 'bus_rj45', alignPinId: 'og' },
+    ];
+
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: hay.includes('dmx512') ? 'DMX512 Fixture Chain' : 'RS-485 / Modbus RTU Equipment',
+      hasTwoStages: true,
+      hasIsolation: false,
+      safetyBanners,
+      boxes,
+      targets,
+      picoToBox,
+      boxToBox,
+      boxToTarget: [
+        { id: 'bt_s_a', fromBoxId: 'bus_rj45', fromPinId: 'oa', toTargetId: 't_s_a', color: '#f59e0b' },
+        { id: 'bt_s_b', fromBoxId: 'bus_rj45', fromPinId: 'ob', toTargetId: 't_s_b', color: '#38bdf8' },
+        { id: 'bt_s_g', fromBoxId: 'bus_rj45', fromPinId: 'og', toTargetId: 't_s_g', color: '#94a3b8', dashed: true },
+      ],
+      picoToTarget: [],
+      railBridges: [],
+      busBridges: [
+        { id: 'bbr_s_120', label: '120 Ω', partType: 'resistor', fromWireId: 'bb_s_a', toWireId: 'bb_s_b' },
+      ],
+    };
+  }
+
+  // 2. RJ11 / RJ12 Modular Weather Sensors (Davis 6410, Davis 6463, SparkFun, Fine Offset/Misol)
+  const hasRj11 = inlineComponents.some((i) => /rj11|rj12/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`));
+  if (hasRj11 && activePins.some((p) => p.mode === 'pulse_counter')) {
+    const isRain = /rain|6463|7852|bucket/i.test(hay);
+    const isDavis = /davis/i.test(hay);
+    if (isRain) {
+      const rain = resolveGpioPhys(activePins, ['rain_tip', 'monitor_rain', 'speed'], 15);
+      return {
+        targetTitle: cleanTargetTitle(title),
+        targetSubtitle: 'Tipping-Bucket Rain Sensor',
+        hasTwoStages: false,
+        hasIsolation: false,
+        safetyBanners,
+        boxes: [{
+          id: 'g_rj11_rain',
+          column: 0,
+          title: 'RJ11/RJ12 Breakout',
+          subtitle: '6P6C · 0.01 in/tip',
+          accentColor: '#10b981',
+          leftPins: [
+            { id: 'tip', label: 'Pin 3 · Tip IRQ', side: 'left', color: '#10b981' },
+            { id: 'gnd', label: 'Pin 2/4 · GND', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'red', label: 'Red (Reed A)', side: 'right', color: '#10b981' },
+            { id: 'gy', label: 'Grn+Yel (Reed B)', side: 'right', color: '#94a3b8' },
+          ],
+          rowGaps: { 0: 54 },
+        }],
+        targets: [
+          { id: 't_gr_a', label: 'Rain Reed Switch A', sublabel: 'Momentary closure on tip', color: '#10b981', badge: 'PULSE', alignBoxId: 'g_rj11_rain', alignPinId: 'red' },
+          { id: 't_gr_b', label: 'Rain Reed Switch B', sublabel: 'Dry-contact return', color: '#94a3b8', alignBoxId: 'g_rj11_rain', alignPinId: 'gy' },
+        ],
+        picoToBox: [
+          { id: 'w_gr_tip', picoPhys: rain.phys, picoTag: `GP${rain.gpio}`, toBoxId: 'g_rj11_rain', toPinId: 'tip', color: '#10b981' },
+          { id: 'w_gr_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'g_rj11_rain', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+        ],
+        boxToBox: [],
+        boxToTarget: [
+          { id: 'bt_gr_a', fromBoxId: 'g_rj11_rain', fromPinId: 'red', toTargetId: 't_gr_a', color: '#10b981' },
+          { id: 'bt_gr_b', fromBoxId: 'g_rj11_rain', fromPinId: 'gy', toTargetId: 't_gr_b', color: '#94a3b8', dashed: true },
+        ],
+        picoToTarget: [],
+        railBridges: [
+          { id: 'br_gr_c', label: '100 nF', partType: 'capacitor', fromWireId: 'w_gr_tip', toRailPhys: 38, toRailTag: 'GND', toWireId: 'w_gr_gnd' },
+        ],
+      };
+    }
+
+    const spd = resolveGpioPhys(activePins, ['speed'], 14);
+    const vane = resolveGpioPhys(activePins, ['vane'], 26);
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: 'Outdoor Wind Speed & Direction',
+      hasTwoStages: false,
+      hasIsolation: false,
+      safetyBanners,
+      boxes: [{
+        id: 'g_rj11_wind',
+        column: 0,
+        title: 'RJ11/RJ12 Breakout',
+        subtitle: isDavis ? '6P6C · Davis Wire Colors' : '6P6C Modular Breakout',
+        accentColor: '#38bdf8',
+        leftPins: [
+          { id: 'vref', label: 'Pin 6 · +V Ref', side: 'left', color: '#f59e0b' },
+          { id: 'spd', label: 'Pin 4 · Speed', side: 'left', color: '#38bdf8' },
+          { id: 'gnd', label: 'Pin 3 · GND', side: 'left', color: '#94a3b8' },
+          { id: 'vane', label: 'Pin 5 · Vane', side: 'left', color: '#10b981' },
+        ],
+        rightPins: [
+          { id: 'c_yel', label: isDavis ? 'Yellow (+3.3V)' : 'Divider +3V3', side: 'right', color: '#f59e0b' },
+          { id: 'c_blk', label: isDavis ? 'Black (Reed)' : 'Speed Reed', side: 'right', color: '#38bdf8' },
+          { id: 'c_red', label: isDavis ? 'Red (Common)' : 'Common GND', side: 'right', color: '#94a3b8' },
+          { id: 'c_grn', label: isDavis ? 'Green (Wiper)' : 'Vane Analog', side: 'right', color: '#10b981' },
+        ],
+        rowGaps: { 0: 52, 1: 52, 2: 28 },
+      }],
+      targets: [
+        { id: 't_gw_v', label: 'Wind Vane +3.3V Ref', sublabel: isDavis ? '20 kΩ pot excitation' : 'Upper divider ref', color: '#f59e0b', alignBoxId: 'g_rj11_wind', alignPinId: 'c_yel' },
+        { id: 't_gw_s', label: 'Wind Speed Reed SW', sublabel: isDavis ? '1 Hz = 2.25 mph' : '1 Hz = 1.492 mph', color: '#38bdf8', badge: 'PULSE', alignBoxId: 'g_rj11_wind', alignPinId: 'c_blk' },
+        { id: 't_gw_g', label: 'Common Ground', sublabel: 'Shared reed + vane return', color: '#94a3b8', alignBoxId: 'g_rj11_wind', alignPinId: 'c_red' },
+        { id: 't_gw_d', label: 'Wind Vane Wiper (ADC)', sublabel: '0–3.3V → 0–360° compass', color: '#10b981', badge: 'ADC', alignBoxId: 'g_rj11_wind', alignPinId: 'c_grn' },
+      ],
+      picoToBox: [
+        { id: 'w_gw_3v3', picoPhys: 36, picoTag: '3V3', toBoxId: 'g_rj11_wind', toPinId: 'vref', color: '#f59e0b' },
+        { id: 'w_gw_spd', picoPhys: spd.phys, picoTag: `GP${spd.gpio}`, toBoxId: 'g_rj11_wind', toPinId: 'spd', color: '#38bdf8' },
+        { id: 'w_gw_gnd', picoPhys: 33, picoTag: 'AGND', toBoxId: 'g_rj11_wind', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+        { id: 'w_gw_vane', picoPhys: vane.phys, picoTag: `GP${vane.gpio}`, toBoxId: 'g_rj11_wind', toPinId: 'vane', color: '#10b981' },
+      ],
+      boxToBox: [],
+      boxToTarget: [
+        { id: 'bt_gw_v', fromBoxId: 'g_rj11_wind', fromPinId: 'c_yel', toTargetId: 't_gw_v', color: '#f59e0b' },
+        { id: 'bt_gw_s', fromBoxId: 'g_rj11_wind', fromPinId: 'c_blk', toTargetId: 't_gw_s', color: '#38bdf8' },
+        { id: 'bt_gw_g', fromBoxId: 'g_rj11_wind', fromPinId: 'c_red', toTargetId: 't_gw_g', color: '#94a3b8', dashed: true },
+        { id: 'bt_gw_d', fromBoxId: 'g_rj11_wind', fromPinId: 'c_grn', toTargetId: 't_gw_d', color: '#10b981' },
+      ],
+      picoToTarget: [],
+      railBridges: [
+        { id: 'br_gw_pu', label: '10 kΩ', partType: 'resistor', fromWireId: isDavis ? 'w_gw_spd' : 'w_gw_vane', toRailPhys: 36, toRailTag: '3V3', toWireId: 'w_gw_3v3' },
+        { id: 'br_gw_c', label: '100 nF', partType: 'capacitor', fromWireId: 'w_gw_spd', toRailPhys: 33, toRailTag: 'AGND', toWireId: 'w_gw_gnd' },
+      ],
+    };
+  }
+
+  // 3. Sub-GHz SPI Radio Receiver (RFM69HCW / CC1101 — all 131 rtl_433 weather stations!)
+  if (inlineComponents.some((i) => /rfm69|cc1101/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`))) {
+    const freqMatch = title.match(/\b(315|433(?:\.92)?|868|915)(?:\/\d+)*\s*MHz/i);
+    const freqTag = freqMatch ? freqMatch[0] : '433/915 MHz';
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: 'Wireless Outdoor Weather Sensor',
+      hasTwoStages: false,
+      hasIsolation: false,
+      safetyBanners,
+      boxes: [{
+        id: 'g_rfm',
+        column: 0,
+        title: 'RFM69 / CC1101 SPI',
+        subtitle: 'Strictly 3.3V · Sub-GHz',
+        accentColor: '#38bdf8',
+        isolated: true,
+        isolationLabel: 'RF',
+        leftPins: [
+          { id: 'vcc', label: 'VCC (3.3V)', side: 'left', color: '#f59e0b' },
+          { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+          { id: 'sck', label: 'SCK', side: 'left', color: '#38bdf8' },
+          { id: 'mosi', label: 'MOSI', side: 'left', color: '#38bdf8' },
+          { id: 'miso', label: 'MISO', side: 'left', color: '#10b981' },
+          { id: 'cs', label: 'CS', side: 'left', color: '#a78bfa' },
+        ],
+        rightPins: [{ id: 'ant', label: 'Wire Antenna', side: 'right', color: '#f59e0b' }],
+      }],
+      targets: [{
+        id: 't_grf_wx',
+        label: 'Wireless Weather Array',
+        sublabel: `Decoded via ${freqTag} RF packets`,
+        color: '#f59e0b',
+        badge: 'RF',
+        alignBoxId: 'g_rfm',
+        alignPinId: 'ant',
+      }],
+      picoToBox: [
+        { id: 'w_grf_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'g_rfm', toPinId: 'vcc', color: '#f59e0b' },
+        { id: 'w_grf_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'g_rfm', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+        { id: 'w_grf_sck', picoPhys: 24, picoTag: 'GP18', toBoxId: 'g_rfm', toPinId: 'sck', color: '#38bdf8' },
+        { id: 'w_grf_mosi', picoPhys: 25, picoTag: 'GP19', toBoxId: 'g_rfm', toPinId: 'mosi', color: '#38bdf8' },
+        { id: 'w_grf_miso', picoPhys: 21, picoTag: 'GP16', toBoxId: 'g_rfm', toPinId: 'miso', color: '#10b981' },
+        { id: 'w_grf_cs', picoPhys: 22, picoTag: 'GP17', toBoxId: 'g_rfm', toPinId: 'cs', color: '#a78bfa' },
+      ],
+      boxToBox: [],
+      boxToTarget: [{
+        id: 'bt_grf_link',
+        fromBoxId: 'g_rfm',
+        fromPinId: 'ant',
+        toTargetId: 't_grf_wx',
+        color: '#f59e0b',
+        dashed: true,
+        wireTag: freqTag.slice(0, 10),
+      }],
+      picoToTarget: [],
+      railBridges: [],
+    };
+  }
+
+  // 4. Differential I2C over RJ45 (QwiicBus PCA9615)
+  if (inlineComponents.some((i) => /pca9615|qwiicbus/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`))) {
+    const sda = resolveGpioPhys(activePins, ['sda'], 4);
+    const scl = resolveGpioPhys(activePins, ['scl'], 5);
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: 'Remote I2C Bus (Up to 100 ft)',
+      hasTwoStages: false,
+      hasIsolation: false,
+      safetyBanners,
+      boxes: [{
+        id: 'g_qwiicbus',
+        column: 0,
+        title: 'QwiicBus PCA9615',
+        subtitle: 'Diff-I2C over Cat5 RJ45',
+        accentColor: '#38bdf8',
+        leftPins: [
+          { id: 'vcc', label: '3V3', side: 'left', color: '#f59e0b' },
+          { id: 'sda', label: 'SDA', side: 'left', color: '#38bdf8' },
+          { id: 'scl', label: 'SCL', side: 'left', color: '#10b981' },
+          { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'dsda', label: 'RJ45 P1/2 DSDA±', side: 'right', color: '#38bdf8' },
+          { id: 'dscl', label: 'RJ45 P3/6 DSCL±', side: 'right', color: '#10b981' },
+          { id: 'pwr', label: 'RJ45 P4-5/7-8', side: 'right', color: '#f59e0b' },
+        ],
+      }],
+      targets: [
+        { id: 't_qb_sda', label: 'Remote PCA9615 DSDA±', sublabel: 'Straight Cat5e/Cat6 cable', color: '#38bdf8', badge: 'RJ45', alignBoxId: 'g_qwiicbus', alignPinId: 'dsda' },
+        { id: 't_qb_scl', label: 'Remote PCA9615 DSCL±', sublabel: 'Differential twisted pair', color: '#10b981', badge: 'RJ45', alignBoxId: 'g_qwiicbus', alignPinId: 'dscl' },
+        { id: 't_qb_pwr', label: 'Remote 3.3V / GND', sublabel: 'NEVER plug into Ethernet!', color: '#f59e0b', alignBoxId: 'g_qwiicbus', alignPinId: 'pwr' },
+      ],
+      picoToBox: [
+        { id: 'w_qb_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'g_qwiicbus', toPinId: 'vcc', color: '#f59e0b' },
+        { id: 'w_qb_sda', picoPhys: sda.phys, picoTag: `GP${sda.gpio}`, toBoxId: 'g_qwiicbus', toPinId: 'sda', color: '#38bdf8' },
+        { id: 'w_qb_scl', picoPhys: scl.phys, picoTag: `GP${scl.gpio}`, toBoxId: 'g_qwiicbus', toPinId: 'scl', color: '#10b981' },
+        { id: 'w_qb_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'g_qwiicbus', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+      ],
+      boxToBox: [],
+      boxToTarget: [
+        { id: 'bt_qb_sda', fromBoxId: 'g_qwiicbus', fromPinId: 'dsda', toTargetId: 't_qb_sda', color: '#38bdf8', wireTag: '100 ft' },
+        { id: 'bt_qb_scl', fromBoxId: 'g_qwiicbus', fromPinId: 'dscl', toTargetId: 't_qb_scl', color: '#10b981' },
+        { id: 'bt_qb_pwr', fromBoxId: 'g_qwiicbus', fromPinId: 'pwr', toTargetId: 't_qb_pwr', color: '#f59e0b' },
+      ],
+      picoToTarget: [],
+      railBridges: [],
+    };
+  }
+
+  // 5. MCP2515 CAN Bus over RJ45 (CiA 303-1 — 2-stage with 120 Ω termination!)
+  if (inlineComponents.some((i) => /mcp2515/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`))) {
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: 'CANopen / Solar BMS RJ45 Bus',
+      hasTwoStages: true,
+      hasIsolation: false,
+      safetyBanners,
+      boxes: [
+        {
+          id: 'g_mcp',
+          column: 0,
+          title: 'MCP2515 CAN',
+          subtitle: '3.3V SPI + SN65HVD230',
+          accentColor: '#38bdf8',
+          leftPins: [
+            { id: 'sck', label: 'SCK', side: 'left', color: '#38bdf8' },
+            { id: 'mosi', label: 'MOSI', side: 'left', color: '#38bdf8' },
+            { id: 'miso', label: 'MISO', side: 'left', color: '#10b981' },
+            { id: 'cs', label: 'CS', side: 'left', color: '#a78bfa' },
+            { id: 'vcc', label: '3V3 / GND', side: 'left', color: '#f59e0b' },
+          ],
+          rightPins: [
+            { id: 'ch', label: 'CAN_H', side: 'right', color: '#f59e0b' },
+            { id: 'cl', label: 'CAN_L', side: 'right', color: '#38bdf8' },
+            { id: 'cg', label: 'GND', side: 'right', color: '#94a3b8' },
+          ],
+          rowGaps: { 0: 48 },
+        },
+        {
+          id: 'g_can_rj45',
+          column: 1,
+          title: 'RJ45 (CiA 303-1)',
+          subtitle: 'Victron/BMS: Check P4/P5',
+          accentColor: '#f59e0b',
+          leftPins: [
+            { id: 'p1', label: 'Pin 1 · CAN_H', side: 'left', color: '#f59e0b' },
+            { id: 'p2', label: 'Pin 2 · CAN_L', side: 'left', color: '#38bdf8' },
+            { id: 'p37', label: 'Pin 3/7 · GND', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'oh', label: 'CAN_H Bus', side: 'right', color: '#f59e0b' },
+            { id: 'ol', label: 'CAN_L Bus', side: 'right', color: '#38bdf8' },
+            { id: 'og', label: 'CAN_GND', side: 'right', color: '#94a3b8' },
+          ],
+          rowGaps: { 0: 48 },
+        },
+      ],
+      targets: [
+        { id: 't_can_h', label: 'CAN_H Differential', sublabel: '250/500 kbps CAN 2.0B', color: '#f59e0b', badge: 'CAN', alignBoxId: 'g_can_rj45', alignPinId: 'oh' },
+        { id: 't_can_l', label: 'CAN_L Differential', sublabel: '120 Ω bus termination', color: '#38bdf8', badge: 'CAN', alignBoxId: 'g_can_rj45', alignPinId: 'ol' },
+        { id: 't_can_g', label: 'CAN Common GND', sublabel: 'Shield / reference', color: '#94a3b8', alignBoxId: 'g_can_rj45', alignPinId: 'og' },
+      ],
+      picoToBox: [
+        { id: 'w_c_sck', picoPhys: 24, picoTag: 'GP18', toBoxId: 'g_mcp', toPinId: 'sck', color: '#38bdf8' },
+        { id: 'w_c_mosi', picoPhys: 25, picoTag: 'GP19', toBoxId: 'g_mcp', toPinId: 'mosi', color: '#38bdf8' },
+        { id: 'w_c_miso', picoPhys: 21, picoTag: 'GP16', toBoxId: 'g_mcp', toPinId: 'miso', color: '#10b981' },
+        { id: 'w_c_cs', picoPhys: 22, picoTag: 'GP17', toBoxId: 'g_mcp', toPinId: 'cs', color: '#a78bfa' },
+        { id: 'w_c_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'g_mcp', toPinId: 'vcc', color: '#f59e0b' },
+      ],
+      boxToBox: [
+        { id: 'bb_can_h', fromBoxId: 'g_mcp', fromPinId: 'ch', toBoxId: 'g_can_rj45', toPinId: 'p1', color: '#f59e0b' },
+        { id: 'bb_can_l', fromBoxId: 'g_mcp', fromPinId: 'cl', toBoxId: 'g_can_rj45', toPinId: 'p2', color: '#38bdf8' },
+        { id: 'bb_can_g', fromBoxId: 'g_mcp', fromPinId: 'cg', toBoxId: 'g_can_rj45', toPinId: 'p37', color: '#94a3b8', dashed: true },
+      ],
+      boxToTarget: [
+        { id: 'bt_can_h', fromBoxId: 'g_can_rj45', fromPinId: 'oh', toTargetId: 't_can_h', color: '#f59e0b' },
+        { id: 'bt_can_l', fromBoxId: 'g_can_rj45', fromPinId: 'ol', toTargetId: 't_can_l', color: '#38bdf8' },
+        { id: 'bt_can_g', fromBoxId: 'g_can_rj45', fromPinId: 'og', toTargetId: 't_can_g', color: '#94a3b8', dashed: true },
+      ],
+      picoToTarget: [],
+      railBridges: [],
+      busBridges: [
+        { id: 'bbr_can_120', label: '120 Ω', partType: 'resistor', fromWireId: 'bb_can_h', toWireId: 'bb_can_l' },
+      ],
+    };
+  }
+
+  // 6. 1-Wire Network over RJ45 (Maxim / Hobby Boards standard)
+  if (activePins.some((p) => p.mode === 'onewire') && inlineComponents.some((i) => /rj45/i.test(`${i.catalog_id ?? ''} ${i.value} ${i.name}`))) {
+    const dq = resolveGpioPhys(activePins, ['data', 'dq'], 6);
+    return {
+      targetTitle: cleanTargetTitle(title),
+      targetSubtitle: 'Maxim 1-Wire RJ45 Sensor Chain',
+      hasTwoStages: false,
+      hasIsolation: false,
+      safetyBanners,
+      boxes: [{
+        id: 'g_1w_rj45',
+        column: 0,
+        title: 'RJ45 8P8C (1-Wire)',
+        subtitle: 'Maxim / Hobby Boards Pinout',
+        accentColor: '#38bdf8',
+        leftPins: [
+          { id: 'vcc', label: 'Pin 7 · 3V3', side: 'left', color: '#f59e0b' },
+          { id: 'dq', label: 'Pin 4 · DQ Data', side: 'left', color: '#38bdf8' },
+          { id: 'gnd', label: 'Pin 5/8 · GND', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'ov', label: 'Brn/Wht · 3V3', side: 'right', color: '#f59e0b' },
+          { id: 'od', label: 'Blue · 1-Wire DQ', side: 'right', color: '#38bdf8' },
+          { id: 'og', label: 'Blu/Wht · GND', side: 'right', color: '#94a3b8' },
+        ],
+        rowGaps: { 0: 52 }, // 4.7 kΩ pull-up between 3V3 and DQ!
+      }],
+      targets: [
+        { id: 't_1w_v', label: 'Sensor Chain +3.3V', sublabel: 'Powered 1-Wire mode', color: '#f59e0b', alignBoxId: 'g_1w_rj45', alignPinId: 'ov' },
+        { id: 't_1w_d', label: 'DS18B20 / 1-Wire DQ', sublabel: 'Multi-drop Cat5 twisted pair', color: '#38bdf8', badge: '1-WIRE', alignBoxId: 'g_1w_rj45', alignPinId: 'od' },
+        { id: 't_1w_g', label: 'Sensor Chain GND', sublabel: 'Twisted return pair', color: '#94a3b8', alignBoxId: 'g_1w_rj45', alignPinId: 'og' },
+      ],
+      picoToBox: [
+        { id: 'w_1w_v', picoPhys: 36, picoTag: '3V3', toBoxId: 'g_1w_rj45', toPinId: 'vcc', color: '#f59e0b' },
+        { id: 'w_1w_d', picoPhys: dq.phys, picoTag: `GP${dq.gpio}`, toBoxId: 'g_1w_rj45', toPinId: 'dq', color: '#38bdf8' },
+        { id: 'w_1w_g', picoPhys: 38, picoTag: 'GND', toBoxId: 'g_1w_rj45', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+      ],
+      boxToBox: [],
+      boxToTarget: [
+        { id: 'bt_1w_v', fromBoxId: 'g_1w_rj45', fromPinId: 'ov', toTargetId: 't_1w_v', color: '#f59e0b' },
+        { id: 'bt_1w_d', fromBoxId: 'g_1w_rj45', fromPinId: 'od', toTargetId: 't_1w_d', color: '#38bdf8' },
+        { id: 'bt_1w_g', fromBoxId: 'g_1w_rj45', fromPinId: 'og', toTargetId: 't_1w_g', color: '#94a3b8', dashed: true },
+      ],
+      picoToTarget: [],
+      railBridges: [
+        { id: 'br_1w_pu', label: '4.7 kΩ', partType: 'resistor', fromWireId: 'w_1w_d', toRailPhys: 36, toRailTag: '3V3', toWireId: 'w_1w_v' },
+      ],
+    };
+  }
+
+  return null;
+}
+
 export function buildSchematicGraph(
   title: string,
   pinGuide: ModulePinGuide[],
@@ -1763,5 +2634,7 @@ export function buildSchematicGraph(
   if (hasRetrofitBox) {
     return buildRetrofitSchematic(title, pinGuide, activePins, retrofitPlan);
   }
+  const specialized = buildSpecializedBusSchematic(title, pinGuide, activePins, inlineComponents);
+  if (specialized) return specialized;
   return buildGenericSchematic(title, pinGuide, activePins, inlineComponents);
 }

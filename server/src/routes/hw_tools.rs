@@ -20,7 +20,7 @@ const PICO_MAIN_PY: &str = include_str!("../../../firmware/pico-micropython/main
 const PICO_WS_CLIENT_PY: &str = include_str!("../../../firmware/pico-micropython/ws_client.py");
 const PICO_DRIVERS_PY: &str = include_str!("../../../firmware/pico-micropython/drivers.py");
 const PICO_OTA_STAGE1_PY: &str = include_str!("../../../firmware/pico-micropython/ota_stage1.py");
-pub const AGENT_VERSION: &str = "0.7.2-mpy";
+pub const AGENT_VERSION: &str = "0.7.8-mpy";
 const OTA_CHUNK_BYTES: usize = 2048;
 
 /// Returns the server's currently bundled MicroPython agent version and file sizes.

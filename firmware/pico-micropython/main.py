@@ -21,7 +21,7 @@ try:
 except ImportError:
     drivers = None
 
-FIRMWARE_VERSION = "0.7.2-mpy"
+FIRMWARE_VERSION = "0.7.8-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -155,10 +155,13 @@ class HardwareManager:
         self.components = {}
         self.handles = {}
         self.i2c_buses = {}  # component_id -> SoftI2C
+        self.uart_buses = {}  # component_id -> (UART, de_pin_or_None)
         self.driver_states = {}  # component_id -> per-driver state dict (e.g. gyro angles & bias)
         self.setpoints = {}
         self.pulse_deadlines = {}  # component_id -> (ticks_ms_deadline, phase)
         self.pulse_counts = {}
+        self.total_pulses = {}  # cumulative debounced pulse counters (rain buckets, flow meters)
+        self.last_edge_ms = {}  # per-GPIO debounce timestamp for pulse_counter
         self.last_pulse_ms = {}
         self._hw_sig = None
         self.led = None
@@ -189,9 +192,18 @@ class HardwareManager:
                         pass
         self.handles.clear()
         self.i2c_buses.clear()
+        for u_item in self.uart_buses.values():
+            try:
+                if hasattr(u_item[0], "deinit"):
+                    u_item[0].deinit()
+            except Exception:
+                pass
+        self.uart_buses.clear()
         self.driver_states.clear()
         self.pulse_deadlines.clear()
         self.pulse_counts.clear()
+        self.total_pulses.clear()
+        self.last_edge_ms.clear()
         self.last_pulse_ms.clear()
 
     def _compute_hw_sig(self, components_list):
@@ -231,6 +243,25 @@ class HardwareManager:
             comp_handles = {}
             sda_gpio = None
             scl_gpio = None
+            uart_tx_gpio = None
+            uart_rx_gpio = None
+            de_re_pin = None
+
+            # Native RS-485 / Modbus RTU over Pico UART + SP3485
+            if cid in self.uart_buses and drivers is not None:
+                u_obj, de_pin, _baud = self.uart_buses[cid]
+                st_u = self.driver_states.setdefault(cid, {})
+                if any(k in ident for k in ("modbus", "rs485", "rs-485", "eastron", "sdm", "renogy", "epever", "pylontech", "soil", "7in1", "evcc", "mbmap", "mbdb")):
+                    try:
+                        mb_val, mb_ch = drivers.read_modbus_sensor(u_obj, de_pin, st_u, ident)
+                        if mb_val is not None:
+                            raw_val = mb_val
+                        if mb_ch:
+                            channels = mb_ch
+                    except Exception as e:
+                        print("Modbus RTU error ({}): {}".format(cat_id or comp.get("name"), e))
+
+            has_pulse_counter = any(b.get("mode") == "pulse_counter" for b in comp.get("pins", []))
 
             for binding in comp.get("pins", []):
                 gpio = int(binding["gpio"])
@@ -246,6 +277,8 @@ class HardwareManager:
                         pin = machine.Pin(gpio, machine.Pin.OUT)
                         pin.value(1 if cfg.get("invert") else 0)
                         comp_handles[role] = pin
+                        if role in ("de_re", "de", "rs485_de"):
+                            de_re_pin = pin
                     elif mode == "digital_in":
                         pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
                         comp_handles[role] = pin
@@ -263,6 +296,29 @@ class HardwareManager:
 
                         pin.irq(trigger=machine.Pin.IRQ_FALLING, handler=_make_irq(gpio))
                         comp_handles[role] = pin
+                    elif mode == "pulse_counter":
+                        # Debounced falling-edge IRQ for anemometers (Davis 6410 / SparkFun / Misol) & rain buckets
+                        pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
+                        self.pulse_counts[gpio] = 0
+                        self.total_pulses[gpio] = 0
+                        self.last_edge_ms[gpio] = 0
+                        self.last_pulse_ms[gpio] = time.ticks_ms()
+
+                        def _make_deb_irq(g):
+                            def _cb(_p):
+                                now = time.ticks_ms()
+                                if time.ticks_diff(now, self.last_edge_ms.get(g, 0)) >= 15:
+                                    self.last_edge_ms[g] = now
+                                    self.pulse_counts[g] = self.pulse_counts.get(g, 0) + 1
+                                    self.total_pulses[g] = self.total_pulses.get(g, 0) + 1
+                            return _cb
+
+                        pin.irq(trigger=machine.Pin.IRQ_FALLING, handler=_make_deb_irq(gpio))
+                        comp_handles[role] = pin
+                    elif mode == "uart_tx":
+                        uart_tx_gpio = gpio
+                    elif mode == "uart_rx":
+                        uart_rx_gpio = gpio
                     elif mode == "i2c_sda":
                         sda_gpio = gpio
                     elif mode == "i2c_scl":
@@ -281,6 +337,27 @@ class HardwareManager:
                     self.i2c_buses[cid] = drivers.make_i2c(sda_gpio, scl_gpio)
                 except Exception as e:
                     print("MCUHive I2C init error on GP{}/GP{}: {}".format(sda_gpio, scl_gpio, e))
+
+            if uart_tx_gpio is not None or uart_rx_gpio is not None:
+                try:
+                    ident_u = "{} {} {}".format(
+                        comp.get("catalog_id") or "",
+                        comp.get("hardware_label") or "",
+                        comp.get("name") or "",
+                    ).lower()
+                    u_id = 1 if (uart_tx_gpio in (4, 8) or uart_rx_gpio in (5, 9)) else 0
+                    baud = 115200 if "epever" in ident_u else (19200 if ("davis" in ident_u or "victron" in ident_u) else (4800 if "soil" in ident_u else 9600))
+                    kwargs = {"baudrate": baud}
+                    if uart_tx_gpio is not None:
+                        kwargs["tx"] = machine.Pin(uart_tx_gpio)
+                    if uart_rx_gpio is not None:
+                        kwargs["rx"] = machine.Pin(uart_rx_gpio)
+                    u = machine.UART(u_id, **kwargs)
+                    self.uart_buses[cid] = (u, de_re_pin, baud)
+                    st_u = self.driver_states.setdefault(cid, {})
+                    st_u["mb_baud"] = baud
+                except Exception as e:
+                    print("MCUHive UART init error on TX={} RX={}: {}".format(uart_tx_gpio, uart_rx_gpio, e))
 
             self.handles[cid] = comp_handles
             sp = state.get("setpoint")
@@ -319,13 +396,19 @@ class HardwareManager:
         if max_v > min_v:
             frac = max(0.0, min(1.0, (value - min_v) / (max_v - min_v)))
 
-        # Allow zeroing integrated gyroscope angles (value == 0 command on IMU/gyro sensor)
-        if comp.get("kind") == "analog_sensor" and component_id in self.driver_states:
-            st = self.driver_states[component_id]
-            if "angles" in st:
+        # Allow zeroing integrated gyroscope angles or cumulative rain-bucket pulse counters (value == 0)
+        if comp.get("kind") == "analog_sensor":
+            if component_id in self.driver_states and "angles" in self.driver_states[component_id]:
+                st = self.driver_states[component_id]
                 st["angles"] = [0.0, 0.0, 0.0]
                 st["last_ms"] = time.ticks_ms()
                 return True
+            for b in comp.get("pins", []):
+                if b.get("mode") == "pulse_counter":
+                    g = int(b["gpio"])
+                    self.total_pulses[g] = 0
+                    self.pulse_counts[g] = 0
+                    return True
 
         # Specialized I2C / NeoPixel actuators
         if cat_id == "emc2101_fan" and component_id in self.i2c_buses and drivers:
@@ -572,6 +655,22 @@ class HardwareManager:
                 except Exception as e:
                     print("Sensor read error ({}): {}".format(cat_id or comp.get("name"), e))
 
+            # Native RS-485 / Modbus RTU over Pico UART + SP3485
+            if cid in self.uart_buses and drivers is not None:
+                u_obj, de_pin, _baud = self.uart_buses[cid]
+                st_u = self.driver_states.setdefault(cid, {})
+                if any(k in ident for k in ("modbus", "rs485", "rs-485", "eastron", "sdm", "renogy", "epever", "pylontech", "soil", "7in1", "evcc", "mbmap", "mbdb")):
+                    try:
+                        mb_val, mb_ch = drivers.read_modbus_sensor(u_obj, de_pin, st_u, ident)
+                        if mb_val is not None:
+                            raw_val = mb_val
+                        if mb_ch:
+                            channels = mb_ch
+                    except Exception as e:
+                        print("Modbus RTU error ({}): {}".format(cat_id or comp.get("name"), e))
+
+            has_pulse_counter = any(b.get("mode") == "pulse_counter" for b in comp.get("pins", []))
+
             for binding in comp.get("pins", []):
                 gpio = int(binding["gpio"])
                 role = binding["role"]
@@ -597,7 +696,14 @@ class HardwareManager:
                     raw_u16 = handle.read_u16()
                     volts = (raw_u16 / 65535.0) * 3.3
                     pin_states[str(gpio)] = {"mode": "adc", "value": round(volts, 4)}
-                    raw_val = volts
+                    if has_pulse_counter and role in ("vane", "wind_dir", "direction"):
+                        # Dual-pin weather anemometer + 20kΩ wind vane (e.g. Davis 6410): keep wind speed as primary & emit compass degrees!
+                        deg = round((volts / 3.3) * 360.0, 1)
+                        sec_val = deg
+                        channels.append({"label": "Direction", "value": deg, "unit": "°"})
+                        channels.append({"label": "Vane V", "value": round(volts, 3), "unit": "V"})
+                    else:
+                        raw_val = volts
                 elif mode == "adc_ac_rms":
                     # Sample ~3 full 60 Hz AC cycles (~50 ms total), subtract dynamic mid-rail DC bias (~1.65V),
                     # and compute true V_rms for non-invasive CT clamps (SCT-013) & AC voltage sensors (ZMPT101B).
@@ -644,6 +750,28 @@ class HardwareManager:
                         rpm = round((pulses / 2.0) * (60000.0 / elapsed), 1)
                     pin_states[str(gpio)] = {"mode": "pulse_in", "value": rpm}
                     sec_val = rpm
+                elif mode == "pulse_counter":
+                    elapsed = time.ticks_diff(now_ms, self.last_pulse_ms.get(gpio, now_ms))
+                    pulses = self.pulse_counts.get(gpio, 0)
+                    self.pulse_counts[gpio] = 0
+                    self.last_pulse_ms[gpio] = now_ms
+                    total = self.total_pulses.get(gpio, 0)
+                    hz = round((pulses * 1000.0) / elapsed, 3) if elapsed > 0 else 0.0
+                    is_rain = ("rain" in ident) or ("bucket" in ident) or (role in ("rain_tip", "rain"))
+                    if is_rain:
+                        pin_states[str(gpio)] = {"mode": "pulse_counter", "value": float(total)}
+                        raw_val = float(total)
+                        sec_val = float(total)
+                        channels.insert(0, {"label": "Tips Total", "value": float(total), "unit": "tips"})
+                        channels.append({"label": "Interval", "value": float(pulses), "unit": "tips"})
+                    else:
+                        pin_states[str(gpio)] = {"mode": "pulse_counter", "value": hz}
+                        raw_val = hz
+                        channels.insert(0, {"label": "Wind Freq", "value": hz, "unit": "Hz"})
+                        channels.append({"label": "Total Pulses", "value": float(total), "unit": "cnt"})
+                elif mode in ("uart_tx", "uart_rx"):
+                    if raw_val is not None:
+                        pin_states[str(gpio)] = {"mode": mode, "value": raw_val}
                 elif mode == "ultrasonic_1pin":
                     # 3-pin single-wire ultrasonic ranger (RadioShack 276-0342 / 02A14, Parallax PING))), Grove)
                     try:

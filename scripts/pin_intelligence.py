@@ -1347,7 +1347,7 @@ CANONICAL_CHIPS: list[dict[str, Any]] = [
     },
 ]
 
-# Native driver regex matching everything implemented in firmware/pico-micropython/{drivers,main}.py (0.7.0-mpy)
+# Native driver regex matching everything implemented in firmware/pico-micropython/{drivers,main}.py (0.7.8-mpy)
 _NATIVE_DRIVER_RE = re.compile(
     r"(?i)("
     r"l3g4200|l3gd20|mpu[- ]?(6050|6500|9250)|adxl345|lis3dh|hmc5883|qmc5883|"
@@ -1355,7 +1355,8 @@ _NATIVE_DRIVER_RE = re.compile(
     r"tmp102|tmp117|lm75|mlx90614|ds3231|ds18b20|dht(11|22)|am2302|"
     r"bh1750|veml7700|tsl2591|tcs34725|ina219|ina260|ina3221|ads1[01]15|"
     r"mcp4725|pca9685|emc2101|qwiic.*relay|stemma.*soil|neopixel|ws2812|"
-    r"hx711|max6675|hc-sr04|2760342|276-0342|ping\)\)\)|sct-?013|servo_pusher"
+    r"hx711|max6675|hc-sr04|2760342|276-0342|ping\)\)\)|sct-?013|servo_pusher|"
+    r"pulse_counter|modbus_rtu|davis_6410|davis_6463|davis_6450|davis_6490|anemometer_pulse|rain_bucket"
     r")"
 )
 
@@ -1377,11 +1378,18 @@ def enrich_and_classify_item(item: dict[str, Any], had_raw_pin_guide: bool) -> d
     ident = f"{item.get('id', '')} {name} {pn} {desc}"
     low = ident.lower()
 
-    # 1. Canonical chip match (prefer specific match on name + part_number first; never hijack appliance blueprints/teardowns)
+    # 1. Canonical chip match (prefer specific match on name + part_number first; never hijack appliance/weather/modbus system entries)
     is_appliance_item = (
         item.get("form_factor") == "appliance"
-        or item.get("category") == "Home Appliances & Retrofits"
-        or src in ("Blakadder", "OpenBeken", "iFixit", "ESPHome Devices")
+        or item.get("category") in (
+            "Home Appliances & Retrofits",
+            "Weather Stations & Meteorology",
+            "Industrial Modbus & RJ45 / RS-485",
+        )
+        or src in (
+            "Blakadder", "OpenBeken", "iFixit", "ESPHome Devices",
+            "mbmap-library", "evcc", "Modbus-Database", "WeeWX", "rtl_433",
+        )
     )
     matched_chip: dict[str, Any] | None = None
     name_pn = f"{name} {pn}"
@@ -1523,7 +1531,7 @@ def enrich_and_classify_item(item: dict[str, Any], had_raw_pin_guide: bool) -> d
         verification = str(item["verification"])
     elif had_raw_pin_guide and matched_chip and matched_chip.get("native") and form_factor != "bare_ic":
         verification = "verified"
-    elif had_raw_pin_guide or src in ("KiCad", "Fritzing", "SparkFun", "ESPHome", "ESPHome Devices", "RadioShack", "DFRobot", "Seeed Studio", "Blakadder", "OpenBeken") or chip_upgraded:
+    elif had_raw_pin_guide or src in ("KiCad", "Fritzing", "SparkFun", "ESPHome", "ESPHome Devices", "RadioShack", "DFRobot", "Seeed Studio", "Blakadder", "OpenBeken", "mbmap-library", "evcc", "Modbus-Database", "WeeWX", "rtl_433") or chip_upgraded:
         verification = "schematic"
     else:
         verification = "inferred"

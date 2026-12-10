@@ -50,6 +50,13 @@ from pin_intelligence import (
     make_guide_row,
     synthesize_pin_guide_from_item,
 )
+from harvest_weather_rj45 import (
+    build_curated_weather_rj45_catalog,
+    build_evcc_modbus_catalog,
+    build_mbmap_library_catalog,
+    build_modbus_database_catalog,
+    build_weather_weewx_rtl433_catalog,
+)
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 CACHE_DIR = ROOT_DIR / "scripts" / ".cache"
@@ -226,6 +233,7 @@ def build_basic_passive_catalog() -> list[dict[str, Any]]:
         ("39_ohm", "39 Ω", "3.3V burden resistor for SCT-013-000 AC current transformers (~55A range) or LED current limiter."),
         ("47_ohm", "47 Ω", "MOSFET gate series resistor to suppress ringing on PWM switching pins."),
         ("100_ohm", "100 Ω", "Series protection resistor for MOSFET gates, optocouplers, or 3.3V LEDs."),
+        ("120_ohm", "120 Ω", "Standard differential bus termination resistor across A+/B- or CAN_H/CAN_L for RS-485 / Modbus RTU, CAN bus, and DMX512 over RJ45."),
         ("150_ohm", "150 Ω", "Current-limiting resistor for 3.3V indicator LEDs (~10 mA)."),
         ("220_ohm", "220 Ω", "Classic GPIO current-limiting resistor for 5mm LEDs and logic protection (~6 mA @ 3.3V)."),
         ("330_ohm", "330 Ω", "Recommended inline data-line protection resistor for WS2812B / NeoPixel strips and LEDs."),
@@ -403,6 +411,14 @@ def build_basic_passive_catalog() -> list[dict[str, Any]]:
         ("inductor_100uh", "100 µH 1A Power Inductor / Ferrite Choke", "Bourns / Wurth", "IND-100UH-1A", "100 µH 1A", "LC power-supply filter choke for reducing switching noise on sensitive analog ADC sensors.", "Wire inline on sensor VCC followed by a 10 µF + 0.1 µF cap to GND.", None),
         ("terminal_2pin", "2-Pin 5.08mm Pitch Screw Terminal Block", "Phoenix / Adafruit", "ADA-724", "300V 10A 2-Pin", "Breadboard/PCB screw terminal block for clean detachable wiring to fans, relays, and external power.", "Solder or plug into protoboard for secure stranded-wire connections.", "https://www.adafruit.com/product/724"),
         ("trs_jack_3_5mm", "3.5mm TRS Stereo Audio Jack Breakout (for SCT-013 CT Clamps)", "SparkFun / Adafruit", "ADA-1699", "3.5mm TRS Jack", "Breadboard-friendly 3.5mm audio jack breakout for plugging in YHDC SCT-013 current transformer plugs without cutting the cable.", "SCT-013 uses Tip and Sleeve (Ring is unused). Wire Tip & Sleeve across your burden resistor and 1.65V mid-rail bias circuit.", "https://www.adafruit.com/product/1699"),
+        ("rj45_breakout", "RJ45 8P8C Modular Jack Breakout Board (8-Pin Screw/Header)", "SparkFun / Generic", "BOB-00716", "RJ45 8P8C", "Breaks out all 8 pins of a standard Cat5/Cat6 RJ45 jack for RS-485/Modbus, DMX512, CAN, 1-Wire, and weather station wiring.", "Verify vendor RJ45 pinout before wiring! Never connect RJ45 power pins (+12V/+24V/PoE) directly to Pico 3.3V GPIOs.", "https://www.sparkfun.com/products/716"),
+        ("rj11_breakout", "RJ11 / RJ12 6P6C Modular Jack Breakout Board (Weather Station Adapter)", "SparkFun / Generic", "RJ12-6P6C-BOB", "RJ11/RJ12 6P6C", "Clean breadboard/screw-terminal adapter for Davis Vantage Pro2, SparkFun, Fine Offset, and Misol RJ11/RJ12 weather sensors.", "Always inspect actual wire colors entering the molded plug (telephone patch cords frequently reverse pin order!).", "https://www.amazon.com/s?k=RJ11+RJ12+6P6C+breakout+board"),
+        ("sp3485", "SP3485 / MAX3485 3.3V Half-Duplex RS-485 Transceiver Breakout", "SparkFun / MaxLinear", "BOB-10124", "SP3485 (3.3V)", "Native 3.3V RS-485 transceiver connecting Raspberry Pi Pico UART directly to Modbus RTU / DMX512 / industrial RJ45 buses with zero 5V level shifting.", "VCC→3V3, GND→GND, DI→GP0 (UART0 TX), RO→GP1 (UART0 RX), DE+RE→GP2; connect A (D+) & B (D-) + 120 Ω terminator to bus.", "https://www.sparkfun.com/products/10124"),
+        ("max485", "MAX485 5V Half-Duplex RS-485 Transceiver Module (Use 2.2k/3.3k Divider on RO!)", "Maxim / Generic", "MAX485-MOD", "MAX485 (5V)", "Ubiquitous low-cost 5V RS-485 module — requires 5V VCC and a 2.2 kΩ + 3.3 kΩ voltage divider on RO before entering Pico 3.3V UART RX (or use 3.3V SP3485 instead!).", "VCC→5V VBUS, GND→GND, DI→GP0, DE+RE→GP2, RO→2.2 kΩ/3.3 kΩ divider→GP1; A/B (+ 120 Ω) to RS-485 bus.", "https://www.amazon.com/s?k=MAX485+RS485+module"),
+        ("pca9615_qwiicbus", "SparkFun QwiicBus PCA9615 Differential I2C-over-RJ45 Endpoint", "SparkFun / NXP", "COM-16988", "PCA9615 Diff-I2C", "Extends 3.3V I2C sensors (BME280, SHT31, ADS1115) up to 100 feet over standard Cat5e/Cat6 RJ45 Ethernet cables.", "Connect local endpoint to Pico 3V3/GND/SDA/SCL, run straight-through Cat5e/Cat6 RJ45 cable to remote endpoint.", "https://www.sparkfun.com/products/16988"),
+        ("mcp2515_can", "MCP2515 SPI CAN Bus Controller + TJA1050 / SN65HVD230 Transceiver", "Microchip / TI", "MCP2515-CAN", "CAN 2.0B SPI", "Bridges Pico SPI0 to differential CAN_H / CAN_L for industrial CANopen and solar BMS (Victron/Pylontech) RJ45 buses.", "Use 3.3V SN65HVD230 transceiver (or level-shift 5V TJA1050 SO/INT), add 120 Ω termination across CAN_H/CAN_L.", "https://www.amazon.com/s?k=MCP2515+CAN+bus+module+3.3V"),
+        ("rfm69hcw", "RFM69HCW 915/868 MHz SPI Packet Radio Transceiver (Davis ISS Receiver)", "HopeRF / Adafruit", "ADA-3070", "915/868 MHz SPI", "3.3V SPI sub-GHz FSK/OOK radio transceiver capable of directly receiving wireless Davis Vantage Pro2 ISS and outdoor weather station broadcasts.", "VCC→3V3 (NEVER 5V!), GND→GND, SCK→GP18, MOSI→GP19, MISO→GP16, CS→GP17, attach 82mm (915 MHz) / 86mm (868 MHz) wire antenna.", "https://www.adafruit.com/product/3070"),
+        ("cc1101", "TI CC1101 Sub-GHz 315/433/868/915 MHz SPI RF Transceiver", "Texas Instruments", "CC1101-SPI", "Sub-GHz SPI", "Multi-band 3.3V sub-GHz SPI transceiver for receiving 433/868/915 MHz Davis, AcuRite, Fine Offset, Ecowitt, and LaCrosse wireless weather stations.", "VCC→3V3 (strictly 3.3V!), GND→GND, SCK→GP18, MOSI→GP19, MISO→GP16, CSN→GP17.", "https://www.amazon.com/s?k=CC1101+433MHz+868MHz+SPI+module"),
     ]
     for slug, name, mfr, pn, val, desc, wiring, url in misc_basics:
         add_passive(
@@ -3854,14 +3870,36 @@ def main() -> None:
     print(f"    [15/16] iFixit Consumer Appliances:         {len(ifixit)} parts")
 
     esphome_devs = build_esphome_devices_catalog(seen_titles, existing_pns)
-    print(f"    [16/16] ESPHome Devices Community Boards:   {len(esphome_devs)} parts")
+    print(f"    [16/21] ESPHome Devices Community Boards:   {len(esphome_devs)} parts")
+
+    curated_wx_rj45 = build_curated_weather_rj45_catalog()
+    print(f"    [17/21] Curated Weather & RJ45/RJ11 Suite:  {len(curated_wx_rj45)} parts")
+    existing_pns.update(re.sub(r"[^A-Z0-9]", "", str(item["part_number"]).upper()) for item in curated_wx_rj45)
+    seen_titles.update(re.sub(r"[^a-z0-9]", "", str(item["name"]).lower()) for item in curated_wx_rj45)
+
+    mbmap = build_mbmap_library_catalog(seen_titles, existing_pns)
+    print(f"    [18/21] mbmap-library Modbus RS-485 Maps:   {len(mbmap)} parts")
+
+    evcc = build_evcc_modbus_catalog(seen_titles, existing_pns)
+    print(f"    [19/21] evcc Solar/Meter/Charger RS-485:    {len(evcc)} parts")
+
+    mbdb = build_modbus_database_catalog(seen_titles, existing_pns)
+    print(f"    [20/21] modbus-database Industrial RTU:     {len(mbdb)} parts")
+
+    wx_oss = build_weather_weewx_rtl433_catalog(seen_titles, existing_pns)
+    print(f"    [21/21] WeeWX & rtl_433 Weather Stations:   {len(wx_oss)} parts")
 
     # Merge, prune storefront noise, cross-enrich chips, classify trust tiers, and enforce unique IDs
     all_items: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     pin_guided_cnt = 0
     pruned_cnt = 0
-    for item in (basics + commodity + appliances + adafruit + kicad + sparkfun + fritzing + esphome + radioshack + pimoroni + m5stack + pihut + blakadder + openbeken + ifixit + esphome_devs):
+    for item in (
+        basics + commodity + appliances + curated_wx_rj45
+        + adafruit + kicad + sparkfun + fritzing + esphome + radioshack
+        + pimoroni + m5stack + pihut + blakadder + openbeken + ifixit + esphome_devs
+        + mbmap + evcc + mbdb + wx_oss
+    ):
         cid = item["id"]
         if cid in seen_ids:
             continue

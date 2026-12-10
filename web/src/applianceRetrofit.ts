@@ -9,6 +9,7 @@ import type {
 } from './types';
 
 export type ApplianceDomain =
+  | 'weather_station'
   | 'sump_water'
   | 'garage_gate'
   | 'hvac_valve'
@@ -21,7 +22,11 @@ export type ControlOption =
   | 'opto'
   | 'servo'
   | 'ac_relay'
-  | 'dry_relay';
+  | 'dry_relay'
+  | 'wx_rj11_wind'
+  | 'wx_rfm69'
+  | 'wx_console_uart'
+  | 'wx_rs485';
 
 export type MonitorOption =
   | 'none'
@@ -31,7 +36,10 @@ export type MonitorOption =
   | 'acs712'
   | 'float_switch'
   | 'reed_switch'
-  | 'ultrasonic_level';
+  | 'ultrasonic_level'
+  | 'wx_rain_bucket'
+  | 'wx_sht31'
+  | 'wx_solar_uv';
 
 export interface RetrofitOptionMeta<T extends string> {
   id: T;
@@ -51,16 +59,16 @@ export interface DomainOptionConfig {
 }
 
 export function isMonitorAdcOption(opt: MonitorOption): boolean {
-  return opt === 'optical_led' || opt === 'sct013' || opt === 'acs712';
+  return opt === 'optical_led' || opt === 'sct013' || opt === 'acs712' || opt === 'wx_solar_uv';
 }
 
 export function isMonitorDualPinOption(opt: MonitorOption): boolean {
-  return opt === 'ultrasonic_level';
+  return opt === 'ultrasonic_level' || opt === 'wx_sht31';
 }
 
 /**
- * Returns true for ALL consumer appliances, retrofit blueprints, and decoded
- * consumer control boards (Blakadder, OpenBeken, ESPHome Devices, iFixit, Curated).
+ * Returns true for ALL consumer appliances, retrofit blueprints, weather station hubs,
+ * and decoded consumer control boards (Blakadder, OpenBeken, ESPHome Devices, iFixit, WeeWX, Curated).
  */
 export function supportsDualPathRetrofit(item: CatalogHardware | null | undefined): boolean {
   if (!item) return false;
@@ -70,12 +78,21 @@ export function supportsDualPathRetrofit(item: CatalogHardware | null | undefine
     item.source === 'iFixit' ||
     item.source === 'Blakadder' ||
     item.source === 'OpenBeken' ||
-    item.source === 'ESPHome Devices'
+    item.source === 'ESPHome Devices' ||
+    item.source === 'WeeWX' ||
+    item.id === 'davis_vantage_pro2_iss'
   );
 }
 
 export function detectApplianceDomain(item: CatalogHardware): ApplianceDomain {
   const blob = `${item.id} ${item.name} ${item.description}`.toLowerCase();
+  if (
+    item.category === 'Weather Stations & Meteorology' ||
+    item.source === 'WeeWX' ||
+    item.id.includes('davis_vantage')
+  ) {
+    return 'weather_station';
+  }
   if (
     item.source === 'Blakadder' ||
     item.source === 'OpenBeken' ||
@@ -97,6 +114,81 @@ export function detectApplianceDomain(item: CatalogHardware): ApplianceDomain {
 
 export function getDomainOptionConfig(item: CatalogHardware): DomainOptionConfig {
   const domain = detectApplianceDomain(item);
+
+  if (domain === 'weather_station') {
+    return {
+      domain,
+      controlGroupTitle: '1. Primary Weather Station / Wind Interface',
+      controlGroupSubtitle: 'choose how your Pico connects to the outdoor station or console',
+      monitorGroupTitle: '2. Companion Weather Sensors (Optional Add-On)',
+      monitorGroupSubtitle: 'combines cleanly with any primary interface above on separate pins',
+      controlOptions: [
+        {
+          id: 'none',
+          shortLabel: 'None',
+          badge: 'Companion Only',
+          summary: 'Only attach a companion rain, temperature, or solar sensor on this Pico.',
+        },
+        {
+          id: 'wx_rj11_wind',
+          shortLabel: 'Option A: Direct RJ11/RJ12 Anemometer',
+          badge: 'Davis 6410 / SparkFun · Native',
+          summary:
+            'Plug the RJ11/RJ12 anemometer cable into a 6P6C breakout (Red=GND, Black=GP14 pulse_counter, Green=GP26 ADC vane, Yellow=3V3) with 10 kΩ pull-up & 100 nF debounce.',
+        },
+        {
+          id: 'wx_rfm69',
+          shortLabel: 'Option B: Wireless 915/868 MHz RFM69 / CC1101',
+          badge: 'Zero Outdoor Wiring · SPI',
+          summary:
+            'Attach a 3.3V RFM69HCW or CC1101 SPI radio to receive wireless Davis ISS / outdoor weather broadcasts directly without touching outdoor cables.',
+        },
+        {
+          id: 'wx_console_uart',
+          shortLabel: 'Option C: Console WeatherLink UART',
+          badge: '19200 8N1 TTL · LOOP',
+          summary:
+            'Tap the Davis Vantage Pro2 / Vue console rear 20-pin WeatherLink expansion header (GP0 TX / GP1 RX) to stream LOOP/LOOP2 packets.',
+        },
+        {
+          id: 'wx_rs485',
+          shortLabel: 'Option D: RS-485 Modbus over RJ45',
+          badge: 'SP3485 3.3V + 120 Ω',
+          summary:
+            'Connect an industrial RS-485 Modbus weather station or gateway over Cat5/RJ45 using a native 3.3V SP3485 transceiver + 120 Ω termination.',
+        },
+      ],
+      monitorOptions: [
+        {
+          id: 'none',
+          shortLabel: 'None',
+          badge: 'Primary Only',
+          summary: 'No second weather sensor channel attached.',
+        },
+        {
+          id: 'wx_rain_bucket',
+          shortLabel: 'Option A: Tipping-Bucket Rain Collector (RJ11)',
+          badge: 'Davis 6463 / 7852 · 0.01 in',
+          summary:
+            'Wire the RJ11 tipping-bucket rain gauge (Red→GP15 pulse_counter + 100 nF debounce, Green+Yellow→GND) for live cumulative rainfall.',
+        },
+        {
+          id: 'wx_sht31',
+          shortLabel: 'Option B: SHT31 Radiation-Shield Temp/Hum',
+          badge: 'I2C 0x44 · Native Driver',
+          summary:
+            'Read the Sensirion SHT31 temperature & humidity assembly inside the radiation shield over Pico I2C (GP4/GP5 + 4.7 kΩ pull-ups).',
+        },
+        {
+          id: 'wx_solar_uv',
+          shortLabel: 'Option C: Davis 6450 Solar / 6490 UV Sensor',
+          badge: '0–3.0V Direct ADC1',
+          summary:
+            'Read a Davis 6450 Solar Pyranometer (1.67 mV per W/m²) or 6490 UV radiometer (150 mV per UVI) directly on Pico ADC (GP27 + 100 nF filter).',
+        },
+      ],
+    };
+  }
 
   if (domain === 'sump_water') {
     return {
@@ -487,6 +579,9 @@ export function getDefaultRetrofitSelection(item: CatalogHardware): {
   monitor: MonitorOption;
 } {
   const domain = detectApplianceDomain(item);
+  if (domain === 'weather_station') {
+    return { control: 'wx_rj11_wind', monitor: 'wx_rain_bucket' };
+  }
   if (domain === 'smart_pcb') {
     return { control: 'native_pcb', monitor: 'none' };
   }
@@ -977,6 +1072,314 @@ export function buildApplianceRetrofitPlan(
       formulaHint: isGarage
         ? 'Control: 500 ms dry-contact pulse (pulse_ms=500).'
         : 'Control: Latched isolated dry-contact relay (1=Closed/Active, 0=Open/Off).',
+    };
+  } else if (control === 'wx_rj11_wind') {
+    const isDavis = /davis/i.test(`${item.id} ${item.name}`);
+    const speedScale = isDavis ? 2.25 : 1.492;
+    controlChannel = {
+      name: `${baseName} — Anemometer & Wind Vane`.slice(0, 64),
+      hardwareLabel: isDavis
+        ? 'Davis 6410 Anemometer (RJ11/RJ12 Breakout)'
+        : `${baseName} RJ11 Anemometer & Vane`,
+      kind: 'analog_sensor',
+      pins: [
+        { role: 'speed', gpio: controlGpio, mode: 'pulse_counter' },
+        { role: 'vane', gpio: 26, mode: 'adc' },
+      ],
+      config: {
+        unit: 'mph',
+        scale: speedScale,
+        offset: 0,
+        min_value: 0,
+        max_value: 160,
+        pwm_freq_hz: null,
+        poll_interval_ms: 2000,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('wx_rj11'),
+          catalog_id: 'passive_basic_rj11_breakout',
+          name: 'RJ11 / RJ12 6P6C Modular Jack Breakout Board (Weather Station Adapter)',
+          part_type: 'connector',
+          value: 'RJ11/RJ12',
+          placement: 'custom',
+          gpio: controlGpio,
+          pin_role: 'speed',
+          quantity: 1,
+          notes: 'Breaks out modular 6P4C/6P6C weather plug cleanly — NEVER plug into an Ethernet port!',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('wx_pu10k'),
+          catalog_id: 'passive_res_10k',
+          name: '10 kΩ 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '10 kΩ',
+          placement: 'pull_up',
+          gpio: controlGpio,
+          pin_role: 'speed',
+          quantity: 1,
+          notes: 'Strong external 3.3V pull-up on wind-speed reed line for long 40 ft outdoor runs.',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('wx_deb100n'),
+          catalog_id: 'passive_cap_100nf',
+          name: '100 nF (0.1 µF) 50V X7R Ceramic Capacitor',
+          part_type: 'capacitor',
+          value: '100 nF',
+          placement: 'decoupling',
+          gpio: controlGpio,
+          pin_role: 'speed',
+          quantity: 1,
+          notes: 'Hardware reed-switch debounce & EMI noise filter between GP14 and AGND.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        {
+          pin: '[Wind] RJ11/RJ12 Pin 6 (Yellow)',
+          target: 'Pico 3V3 (Pin 36)',
+          category: 'power',
+          notes: '3.3V excitation for the 20 kΩ wind-direction potentiometer (check actual wire colors entering plug!).',
+        },
+        {
+          pin: '[Wind] RJ11/RJ12 Pin 3 (Red)',
+          target: 'Pico AGND (Pin 33)',
+          category: 'ground',
+          notes: 'Shared ground for speed reed switch and wind-direction pot.',
+        },
+        {
+          pin: '[Wind] RJ11/RJ12 Pin 4 (Black)',
+          target: `${fmtGp(controlGpio)} (+ 10kΩ PU + 100nF)`,
+          category: 'gpio',
+          pin_role: 'speed',
+          notes: `Native debounced pulse_counter (1 Hz = ${speedScale} mph).`,
+        },
+        {
+          pin: '[Wind] RJ11/RJ12 Pin 5 (Green)',
+          target: fmtGp(26),
+          category: 'gpio',
+          pin_role: 'vane',
+          notes: '0–3.3V analog wind direction wiper → 0–360° compass heading.',
+        },
+      ],
+      parts: [
+        {
+          name: 'RJ11 / RJ12 6P6C Modular Jack Breakout Board + 10 kΩ Pull-Up + 100 nF Cap',
+          role: 'Weather Station Direct Modular Breakout',
+          required: true,
+          connection: `Plug RJ11/RJ12 anemometer into breakout: Yellow→3V3, Red→AGND, Black→GP${controlGpio} (+10kΩ PU & 100nF), Green→GP26.`,
+          purchase_url: 'https://www.amazon.com/s?k=RJ11+RJ12+6P6C+breakout+board',
+          vendor: 'Amazon',
+        },
+      ],
+      wiringNote: `Direct RJ11/RJ12 Wind (Do NOT use Ethernet port): Yellow→3V3, Red→AGND, Black→GP${controlGpio} (pulse_counter + 10kΩ PU + 100nF), Green→GP26 (ADC0 wind direction).`,
+      formulaHint: `Wind Speed = Hz × ${speedScale} mph | Direction = (V / 3.3) × 360°`,
+    };
+  } else if (control === 'wx_rfm69') {
+    controlChannel = {
+      name: `${baseName} — Sub-GHz ISS Receiver`.slice(0, 64),
+      hardwareLabel: `${baseName} via RFM69HCW / CC1101 SPI Radio`,
+      kind: 'analog_sensor',
+      pins: [
+        { role: 'sck', gpio: 18, mode: 'digital_out' },
+        { role: 'mosi', gpio: 19, mode: 'digital_out' },
+        { role: 'miso', gpio: 16, mode: 'digital_in' },
+        { role: 'cs', gpio: 17, mode: 'digital_out' },
+      ],
+      config: {
+        unit: '°F',
+        scale: 1,
+        offset: 0,
+        min_value: -40,
+        max_value: 140,
+        pwm_freq_hz: null,
+        poll_interval_ms: 5000,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('wx_rfm'),
+          catalog_id: 'passive_basic_rfm69hcw',
+          name: 'RFM69HCW 915/868 MHz SPI Packet Radio Transceiver (Davis ISS Receiver)',
+          part_type: 'transceiver',
+          value: 'RFM69 / CC1101',
+          placement: 'level_shift',
+          gpio: 17,
+          pin_role: 'cs',
+          quantity: 1,
+          notes: 'Strictly 3.3V SPI radio receiving wireless Davis ISS (915 MHz US / 868 MHz EU) or 433 MHz weather packets directly.',
+          purchase_url: 'https://www.adafruit.com/product/3070',
+          vendor: 'Adafruit',
+        },
+        {
+          id: idGen('wx_rfc'),
+          catalog_id: 'passive_cap_100nf',
+          name: '100 nF (0.1 µF) 50V X7R Ceramic Capacitor',
+          part_type: 'capacitor',
+          value: '100 nF',
+          placement: 'decoupling',
+          gpio: null,
+          pin_role: 'power',
+          quantity: 1,
+          notes: 'Local RF supply decoupling across 3V3 and GND.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        { pin: '[RF] RFM69/CC1101 VCC', target: 'Pico 3V3 (Pin 36)', category: 'power', notes: '3.3V ONLY — never power RFM69/CC1101 from 5V!' },
+        { pin: '[RF] RFM69/CC1101 GND', target: 'Pico GND (Pin 38)', category: 'ground', notes: 'Common RF ground.' },
+        { pin: '[RF] SPI SCK', target: fmtGp(18), category: 'gpio', pin_role: 'sck', notes: 'SPI0 Clock.' },
+        { pin: '[RF] SPI MOSI', target: fmtGp(19), category: 'gpio', pin_role: 'mosi', notes: 'SPI0 MOSI.' },
+        { pin: '[RF] SPI MISO', target: fmtGp(16), category: 'gpio', pin_role: 'miso', notes: 'SPI0 MISO.' },
+        { pin: '[RF] SPI CS', target: fmtGp(17), category: 'gpio', pin_role: 'cs', notes: 'SPI0 Chip Select.' },
+        { pin: '[RF] Wire Antenna', target: '82 mm (915 MHz) / 86 mm (868 MHz)', category: 'external', notes: 'Receives wireless ISS broadcasts with zero outdoor rewiring!' },
+      ],
+      parts: [
+        {
+          name: 'Adafruit RFM69HCW 915/868 MHz (or TI CC1101) SPI Radio Breakout',
+          role: 'Wireless Weather Station Receiver',
+          required: true,
+          connection: 'Wire SPI0 to GP16–GP19, VCC to 3V3 (+100 nF), GND to Pin 38, and solder a quarter-wave wire antenna.',
+          purchase_url: 'https://www.adafruit.com/product/3070',
+          vendor: 'Adafruit',
+        },
+      ],
+      wiringNote: 'Wireless Sub-GHz ISS Receiver: Wire 3.3V RFM69HCW or CC1101 to Pico SPI0 (GP16–GP19) + quarter-wave antenna to intercept wireless outdoor ISS broadcasts.',
+      formulaHint: 'Wireless RF ISS Telemetry (915/868/433 MHz FSK)',
+    };
+  } else if (control === 'wx_console_uart') {
+    controlChannel = {
+      name: `${baseName} — Console WeatherLink UART`.slice(0, 64),
+      hardwareLabel: `${baseName} WeatherLink 3.3V TTL Serial`,
+      kind: 'analog_sensor',
+      pins: [
+        { role: 'tx', gpio: 0, mode: 'uart_tx' },
+        { role: 'rx', gpio: 1, mode: 'uart_rx' },
+      ],
+      config: {
+        unit: '°F',
+        scale: 1,
+        offset: 0,
+        min_value: -40,
+        max_value: 140,
+        pwm_freq_hz: null,
+        poll_interval_ms: 5000,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [],
+      pinGuide: [
+        { pin: '[Console] Pin 14 (RX)', target: fmtGp(0), category: 'gpio', pin_role: 'tx', notes: 'Pico UART0 TX sends wakeup/LOOP commands (19200 8N1).' },
+        { pin: '[Console] Pin 16 (TX)', target: fmtGp(1), category: 'gpio', pin_role: 'rx', notes: 'Pico UART0 RX receives 99-byte Davis LOOP packets.' },
+        { pin: '[Console] Pin 18 (GND)', target: 'Pico GND (Pin 38)', category: 'ground', notes: 'Common 3.3V logic ground.' },
+      ],
+      parts: [
+        {
+          name: '2×10-Pin 2.0mm Pitch Header Cable (Davis Console Back-Bay Expansion)',
+          role: 'Console WeatherLink TTL Tap',
+          required: true,
+          connection: 'Connect Console Pin 14 (RX)→GP0, Pin 16 (TX)→GP1, Pin 18 (GND)→GND.',
+          purchase_url: 'https://www.weewx.com/docs/hardware.htm#vantage_notes',
+          vendor: 'WeeWX Docs',
+        },
+      ],
+      wiringNote: 'Console WeatherLink TTL UART (19200 8N1): Console Pin 14 (RX)→GP0, Pin 16 (TX)→GP1, Pin 18 (GND)→Pin 38.',
+      formulaHint: 'Davis Console Serial LOOP/LOOP2 Protocol (19200 8N1)',
+    };
+  } else if (control === 'wx_rs485') {
+    controlChannel = {
+      name: `${baseName} — RS-485 Modbus (RJ45)`.slice(0, 64),
+      hardwareLabel: `${baseName} via SP3485 + RJ45 Breakout`,
+      kind: 'analog_sensor',
+      pins: [
+        { role: 'tx', gpio: 0, mode: 'uart_tx' },
+        { role: 'rx', gpio: 1, mode: 'uart_rx' },
+        { role: 'de_re', gpio: 2, mode: 'digital_out' },
+      ],
+      config: {
+        unit: 'raw',
+        scale: 0.1,
+        offset: 0,
+        min_value: 0,
+        max_value: 500,
+        pwm_freq_hz: null,
+        poll_interval_ms: 3000,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('wx_sp3485'),
+          catalog_id: 'passive_basic_sp3485',
+          name: 'SP3485 / MAX3485 3.3V Half-Duplex RS-485 Transceiver Breakout',
+          part_type: 'transceiver',
+          value: 'SP3485 (3.3V)',
+          placement: 'level_shift',
+          gpio: 0,
+          pin_role: 'tx',
+          quantity: 1,
+          notes: 'Native 3.3V RS-485 transceiver (DI→GP0, RO→GP1, DE+RE→GP2, VCC→3V3, GND→GND).',
+          purchase_url: 'https://www.sparkfun.com/products/10124',
+          vendor: 'SparkFun',
+        },
+        {
+          id: idGen('wx_r120'),
+          catalog_id: 'passive_res_120_ohm',
+          name: '120 Ω 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '120 Ω',
+          placement: 'inline_series',
+          gpio: 0,
+          pin_role: 'tx',
+          quantity: 1,
+          notes: 'Differential RS-485 termination resistor bridged across A (D+) and B (D-).',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('wx_rj45'),
+          catalog_id: 'passive_basic_rj45_breakout',
+          name: 'RJ45 8P8C Modular Jack Breakout Board (8-Pin Screw/Header)',
+          part_type: 'connector',
+          value: 'RJ45 8P8C',
+          placement: 'custom',
+          gpio: 1,
+          pin_role: 'rx',
+          quantity: 1,
+          notes: 'Breaks out Cat5/Cat6 RJ45 pins cleanly (Pin 4=A+, Pin 5=B-, Pins 7/8=GND — verify vendor pinout!).',
+          purchase_url: 'https://www.sparkfun.com/products/716',
+          vendor: 'SparkFun',
+        },
+      ],
+      pinGuide: [
+        { pin: '[RS485] SP3485 VCC', target: 'Pico 3V3 (Pin 36)', category: 'power', notes: 'Native 3.3V SP3485 supply.' },
+        { pin: '[RS485] SP3485 GND', target: 'Pico GND (Pin 38)', category: 'ground', notes: 'Shared ground to RJ45 Pins 7/8.' },
+        { pin: '[RS485] SP3485 DI (TX)', target: fmtGp(0), category: 'gpio', pin_role: 'tx', notes: 'UART0 TX (9600 8N1 Modbus RTU).' },
+        { pin: '[RS485] SP3485 RO (RX)', target: fmtGp(1), category: 'gpio', pin_role: 'rx', notes: 'UART0 RX.' },
+        { pin: '[RS485] SP3485 DE/RE', target: fmtGp(2), category: 'gpio', pin_role: 'de_re', notes: 'Half-duplex TX/RX direction control.' },
+        { pin: '[RS485] RJ45 Pin 4 / Pin 5', target: 'RS-485 A (D+) / B (D-) + 120 Ω', category: 'external', notes: 'Verify vendor RJ45 pinout; keep 12V/24V sensor power completely off Pico pins!' },
+      ],
+      parts: [
+        {
+          name: 'SP3485 3.3V RS-485 Breakout + RJ45 8P8C Breakout + 120 Ω Resistor',
+          role: 'RS-485 / Modbus RTU over RJ45',
+          required: true,
+          connection: 'Wire SP3485 to GP0/GP1/GP2, bridge 120 Ω across A+/B-, and break out Cat5/RJ45 Pins 4/5/7-8.',
+          purchase_url: 'https://www.sparkfun.com/products/10124',
+          vendor: 'SparkFun',
+        },
+      ],
+      wiringNote: 'RS-485 over RJ45: SP3485 (3.3V) on GP0/GP1/GP2 + 120 Ω termination across A+/B- into RJ45 Breakout (Pins 4/5/7-8).',
+      formulaHint: 'Native MicroPython Modbus RTU Master (FC03/FC04, CRC-16)',
     };
   }
 
@@ -1598,6 +2001,182 @@ export function buildApplianceRetrofitPlan(
       ],
       wiringNote: `Monitoring (Ultrasonic Level): Power VCC from 5V VBUS, TRIG → GP${trigGpio}, ECHO via 2.2 kΩ + 3.3 kΩ 5V→3.0V divider → GP${echoGpio} (reads live distance in cm).`,
       formulaHint: 'Monitoring: Distance_cm = Echo_µs / 58 (set Sensor Low Alert when pit water rises close to sensor!).',
+    };
+  } else if (monitor === 'wx_rain_bucket') {
+    const rainGpio = monitorGpio === controlGpio ? 15 : monitorGpio;
+    const rainRole = control !== 'none' ? 'monitor_rain' : 'rain_tip';
+    monitorChannel = {
+      name: `${baseName} — Rain Collector (RJ11)`.slice(0, 64),
+      hardwareLabel: 'Davis 6463 / 7852 Tipping-Bucket Rain Collector',
+      kind: 'analog_sensor',
+      pins: [{ role: rainRole, gpio: rainGpio, mode: 'pulse_counter' }],
+      config: {
+        unit: 'in',
+        scale: 0.01,
+        offset: 0,
+        min_value: 0,
+        max_value: 50,
+        pwm_freq_hz: null,
+        poll_interval_ms: 2000,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('mon_rain_rj11'),
+          catalog_id: 'passive_basic_rj11_breakout',
+          name: 'RJ11 / RJ12 6P6C Modular Jack Breakout Board (Weather Station Adapter)',
+          part_type: 'connector',
+          value: 'RJ11/RJ12',
+          placement: 'custom',
+          gpio: rainGpio,
+          pin_role: rainRole,
+          quantity: 1,
+          notes: 'Breaks out Davis 6463/7852 4-wire RJ11 plug (Red=Reed A, Green+Yellow=GND, Black=NC).',
+          purchase_url: null,
+          vendor: null,
+        },
+        {
+          id: idGen('mon_rain_c'),
+          catalog_id: 'passive_cap_100nf',
+          name: '100 nF (0.1 µF) 50V X7R Ceramic Capacitor',
+          part_type: 'capacitor',
+          value: '100 nF',
+          placement: 'decoupling',
+          gpio: rainGpio,
+          pin_role: rainRole,
+          quantity: 1,
+          notes: 'Hardware reed-switch debounce cap between Rain GPIO and Pico GND.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        { pin: '[Rain] RJ11 Pin 3 (Red)', target: `${fmtGp(rainGpio)} (+ 100nF to GND)`, category: 'gpio', pin_role: rainRole, notes: 'Debounced pulse_counter (0.01 in/tip; send 0 to reset).' },
+        { pin: '[Rain] RJ11 Pins 2 & 4 (Grn+Yel)', target: 'Pico GND (Pin 38)', category: 'ground', notes: 'Dry-contact return.' },
+      ],
+      parts: [
+        {
+          name: 'RJ11 / RJ12 6P6C Breakout Board + 100 nF Debounce Cap (Rain Collector)',
+          role: 'Companion Rain Gauge Channel',
+          required: true,
+          connection: `Wire Red→GP${rainGpio} (+100 nF to GND), Green+Yellow→Pico GND.`,
+          purchase_url: 'https://www.amazon.com/s?k=RJ11+RJ12+6P6C+breakout+board',
+          vendor: 'Amazon',
+        },
+      ],
+      wiringNote: `Rain Collector (RJ11): Red→GP${rainGpio} (pulse_counter + 100nF debounce), Green+Yellow→GND (0.01 in/tip).`,
+      formulaHint: 'Rainfall (in) = Tips × 0.01 (change scale to 0.2 for mm)',
+    };
+  } else if (monitor === 'wx_sht31') {
+    const sdaGpio = 4;
+    const sclGpio = 5;
+    monitorChannel = {
+      name: `${baseName} — SHT31 Temp & Humidity`.slice(0, 64),
+      hardwareLabel: 'Davis 7345 / Sensirion SHT31 (I2C 0x44)',
+      kind: 'temperature_sensor',
+      pins: [
+        { role: 'sda', gpio: sdaGpio, mode: 'i2c_sda' },
+        { role: 'scl', gpio: sclGpio, mode: 'i2c_scl' },
+      ],
+      config: {
+        unit: '°F',
+        scale: 1.8,
+        offset: 32,
+        min_value: -40,
+        max_value: 140,
+        pwm_freq_hz: null,
+        poll_interval_ms: 2000,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('mon_sht_pu'),
+          catalog_id: 'passive_res_4_7k',
+          name: '4.7 kΩ 1/4W 1% Metal Film Resistor',
+          part_type: 'resistor',
+          value: '4.7 kΩ',
+          placement: 'pull_up',
+          gpio: sdaGpio,
+          pin_role: 'sda',
+          quantity: 2,
+          notes: 'I2C SDA/SCL pull-ups to 3V3 for radiation-shield cable run.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        { pin: '[Temp/Hum] SHT31 VCC', target: 'Pico 3V3 (Pin 36)', category: 'power', notes: '3.3V supply.' },
+        { pin: '[Temp/Hum] SHT31 GND', target: 'Pico GND (Pin 38)', category: 'ground', notes: 'Common ground.' },
+        { pin: '[Temp/Hum] SHT31 SDA', target: `${fmtGp(sdaGpio)} (+ 4.7kΩ PU)`, category: 'gpio', pin_role: 'sda', notes: 'Native SHT31 I2C 0x44 data.' },
+        { pin: '[Temp/Hum] SHT31 SCL', target: `${fmtGp(sclGpio)} (+ 4.7kΩ PU)`, category: 'gpio', pin_role: 'scl', notes: 'I2C clock.' },
+      ],
+      parts: [
+        {
+          name: 'Sensirion SHT31 / Davis 7345 Temp & Humidity Assembly + 2× 4.7 kΩ Pull-Ups',
+          role: 'Radiation-Shield Temp & Humidity',
+          required: true,
+          connection: 'Wire VCC→3V3, GND→Pin 38, SDA→GP4, SCL→GP5 (native drivers.read_sht3x 0x44).',
+          purchase_url: 'https://www.adafruit.com/product/2857',
+          vendor: 'Adafruit',
+        },
+      ],
+      wiringNote: 'SHT31 Temp/Humidity (I2C 0x44): VCC→3V3, GND→Pin 38, SDA→GP4, SCL→GP5 (+ 4.7 kΩ pull-ups).',
+      formulaHint: 'Native SHT31 I2C (0x44): °F + %RH secondary',
+    };
+  } else if (monitor === 'wx_solar_uv') {
+    const solGpio = monitorGpio === 26 ? 27 : monitorGpio;
+    const solRole = control !== 'none' ? 'monitor_adc' : 'adc';
+    monitorChannel = {
+      name: `${baseName} — Solar Radiation / UV`.slice(0, 64),
+      hardwareLabel: 'Davis 6450 Solar Pyranometer / 6490 UV',
+      kind: 'analog_sensor',
+      pins: [{ role: solRole, gpio: solGpio, mode: 'adc' }],
+      config: {
+        unit: 'W/m²',
+        scale: 600,
+        offset: 0,
+        min_value: 0,
+        max_value: 1800,
+        pwm_freq_hz: null,
+        poll_interval_ms: 2000,
+        pulse_ms: null,
+        invert: false,
+      },
+      inlineComponents: [
+        {
+          id: idGen('mon_sol_c'),
+          catalog_id: 'passive_cap_100nf',
+          name: '100 nF (0.1 µF) 50V X7R Ceramic Capacitor',
+          part_type: 'capacitor',
+          value: '100 nF',
+          placement: 'decoupling',
+          gpio: solGpio,
+          pin_role: solRole,
+          quantity: 1,
+          notes: 'Smooths analog solar/UV output on Pico ADC.',
+          purchase_url: null,
+          vendor: null,
+        },
+      ],
+      pinGuide: [
+        { pin: '[Solar/UV] VCC (+3V)', target: 'Pico 3V3 (Pin 36)', category: 'power', notes: '3.3V supply.' },
+        { pin: '[Solar/UV] GND', target: 'Pico AGND (Pin 33)', category: 'ground', notes: 'Quiet analog ground.' },
+        { pin: '[Solar/UV] Analog OUT', target: `${fmtGp(solGpio)} (+ 100nF to AGND)`, category: 'gpio', pin_role: solRole, notes: '0–3.0V direct Pico ADC (6450 Solar: ×600 W/m²; 6490 UV: ×6.667 UVI).' },
+      ],
+      parts: [
+        {
+          name: 'Davis 6450 Solar Radiation Sensor (or 6490 UV Sensor) + 100 nF Cap',
+          role: 'Solar Irradiance / UV Channel',
+          required: true,
+          connection: `Wire VCC→3V3, GND→AGND, Signal→GP${solGpio} (+100 nF to AGND).`,
+          purchase_url: 'https://www.davisinstruments.com/products/solar-radiation-sensor',
+          vendor: 'Davis Instruments',
+        },
+      ],
+      wiringNote: `Solar / UV Sensor: VCC→3V3, GND→AGND, OUT→GP${solGpio} (+100 nF). Scale=600 for 6450 Solar W/m² or 6.667 for 6490 UV Index.`,
+      formulaHint: 'Davis 6450: W/m² = V × 600 | Davis 6490: UVI = V × 6.667',
     };
   }
 

@@ -175,6 +175,66 @@ const INLINE_QUICK_PRESETS: Array<{
       vendor: 'Adafruit',
     },
   },
+  {
+    label: '+ SP3485 3.3V RS-485',
+    item: {
+      catalog_id: 'passive_basic_sp3485',
+      name: 'SP3485 / MAX3485 3.3V Half-Duplex RS-485 Transceiver Breakout',
+      part_type: 'transceiver',
+      value: 'SP3485 (3.3V)',
+      placement: 'level_shift',
+      pin_role: 'tx',
+      quantity: 1,
+      notes: 'Native 3.3V RS-485 transceiver for Modbus RTU / DMX512 / RJ45 industrial sensors.',
+      purchase_url: 'https://www.sparkfun.com/products/10124',
+      vendor: 'SparkFun',
+    },
+  },
+  {
+    label: '+ 120 Ω RS-485/CAN Term',
+    item: {
+      catalog_id: 'passive_res_120_ohm',
+      name: '120 Ω 1/4W 1% Metal Film Resistor',
+      part_type: 'resistor',
+      value: '120 Ω',
+      placement: 'inline_series',
+      pin_role: 'tx',
+      quantity: 1,
+      notes: 'Differential bus termination across RS-485 A+/B- or CAN_H/CAN_L.',
+      purchase_url: 'https://www.adafruit.com/product/4293',
+      vendor: 'Adafruit',
+    },
+  },
+  {
+    label: '+ RJ45 8P8C Breakout',
+    item: {
+      catalog_id: 'passive_basic_rj45_breakout',
+      name: 'RJ45 8P8C Modular Jack Breakout Board (8-Pin Screw/Header)',
+      part_type: 'connector',
+      value: 'RJ45 8P8C',
+      placement: 'custom',
+      pin_role: 'rx',
+      quantity: 1,
+      notes: 'Breaks out Cat5/Cat6 RJ45 pins cleanly for RS-485, DMX512, CAN, or 1-Wire.',
+      purchase_url: 'https://www.sparkfun.com/products/716',
+      vendor: 'SparkFun',
+    },
+  },
+  {
+    label: '+ RJ11/RJ12 Weather Jack',
+    item: {
+      catalog_id: 'passive_basic_rj11_breakout',
+      name: 'RJ11 / RJ12 6P6C Modular Jack Breakout Board (Weather Station Adapter)',
+      part_type: 'connector',
+      value: 'RJ11/RJ12',
+      placement: 'custom',
+      pin_role: 'speed',
+      quantity: 1,
+      notes: 'Modular breakout for Davis Vantage Pro2, SparkFun, Fine Offset & Misol weather sensors.',
+      purchase_url: 'https://www.amazon.com/s?k=RJ11+RJ12+6P6C+breakout+board',
+      vendor: 'Amazon',
+    },
+  },
 ];
 
 function inferInlinePartType(item: CatalogHardware): string {
@@ -199,6 +259,10 @@ function makeInlineId(): string {
 function suggestRecipeId(item: CatalogHardware | null): string | null {
   if (!item) return null;
   const hay = `${item.id} ${item.name} ${item.part_number} ${item.category}`.toLowerCase();
+  if (hay.includes('davis') || hay.includes('anemometer') || hay.includes('rain collector') || hay.includes('weather meter')) return 'rj11_weather_anemometer_rain';
+  if (hay.includes('modbus') || hay.includes('rs485') || hay.includes('rs-485') || hay.includes('renogy') || hay.includes('epever') || hay.includes('eastron') || hay.includes('dmx512')) return 'rs485_modbus_rj45';
+  if (hay.includes('qwiicbus') || hay.includes('pca9615')) return 'rj45_diff_i2c_qwiicbus';
+  if (hay.includes('rfm69') || hay.includes('cc1101') || item.source === 'rtl_433') return 'subghz_davis_iss_radio';
   if (hay.includes('sct-013-000') || hay.includes('sct013_000')) return 'ac_ct_current';
   if (hay.includes('sct-013') || hay.includes('sct013') || hay.includes('current transformer')) return 'ac_ct_voltage';
   if (hay.includes('bare_jqc3f') || hay.includes('bare relay') || hay.includes('solenoid')) return 'bare_relay_coil';

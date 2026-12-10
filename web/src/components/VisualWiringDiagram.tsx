@@ -293,10 +293,10 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
 
   const BUS_START_X = RIGHT_PILL_END + 10; // 242
 
-  const COL0_X = twoStage ? 358 : 466;
-  const COL0_W = twoStage ? 112 : 198;
-  const COL1_X = 542;
-  const COL1_W = 196;
+  const COL0_X = twoStage ? 336 : 466;
+  const COL0_W = twoStage ? 128 : 198;
+  const COL1_X = 562;
+  const COL1_W = 192;
 
   const TARGET_X = twoStage ? 832 : hasBoxes ? 764 : 494;
   const TARGET_W = SVG_W - TARGET_X - 12;
@@ -967,7 +967,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
             renderVerticalBridge(b.x, b.y1, b.y2, b.label, b.partType, b.topColor, b.botColor, b.id),
           )}
 
-          {/* ==================== STAGE 5: BOX-TO-BOX & BOX-TO-TARGET WIRES ==================== */}
+          {/* ==================== STAGE 5: BOX-TO-BOX, BUS BRIDGES (120 Ω TERM) & BOX-TO-TARGET WIRES ==================== */}
           {graph.boxToBox.map((w) => {
             const fromPin = placedBoxes.get(w.fromBoxId)?.pinPos.get(w.fromPinId);
             const toPin = placedBoxes.get(w.toBoxId)?.pinPos.get(w.toPinId);
@@ -991,6 +991,18 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
                 )}
               </g>
             );
+          })}
+
+          {(graph.busBridges ?? []).map((bb) => {
+            const wFrom = graph.boxToBox.find((w) => w.id === bb.fromWireId);
+            const wTo = graph.boxToBox.find((w) => w.id === bb.toWireId);
+            if (!wFrom || !wTo) return null;
+            const p1 = placedBoxes.get(wFrom.fromBoxId)?.pinPos.get(wFrom.fromPinId);
+            const p1End = placedBoxes.get(wFrom.toBoxId)?.pinPos.get(wFrom.toPinId);
+            const p2 = placedBoxes.get(wTo.fromBoxId)?.pinPos.get(wTo.fromPinId);
+            if (!p1 || !p1End || !p2) return null;
+            const bx = p1.x + (p1End.x - p1.x) * 0.36;
+            return renderVerticalBridge(bx, p1.y, p2.y, bb.label, bb.partType, wFrom.color, wTo.color, bb.id);
           })}
 
           {graph.boxToTarget.map((w) => {

@@ -278,6 +278,41 @@ class VirtualPico:
                     ]
                     for p in pins:
                         pin_states[str(p["gpio"])] = {"mode": p["mode"], "value": mag}
+                elif any(p["mode"] == "pulse_counter" for p in pins):
+                    ident_s = f"{cat_id or ''} {c.get('hardware_label', '')} {c.get('name', '')}".lower()
+                    if "rain" in ident_s or "bucket" in ident_s:
+                        tips = float(int(self.tick // 6))
+                        entry["raw_value"] = tips
+                        entry["secondary_value"] = tips
+                        entry["channels"] = [
+                            {"label": "Tips Total", "value": tips, "unit": "tips"},
+                            {"label": "Interval", "value": 1.0 if self.tick % 6 == 0 else 0.0, "unit": "tips"},
+                        ]
+                        for p in pins:
+                            pin_states[str(p["gpio"])] = {"mode": "pulse_counter", "value": tips}
+                    else:
+                        wind_hz = round(3.8 + math.sin(self.tick * 0.14) * 2.1 + random.uniform(-0.2, 0.2), 2)
+                        wind_deg = round((225.0 + math.sin(self.tick * 0.05) * 35.0) % 360.0, 1)
+                        entry["raw_value"] = max(0.0, wind_hz)
+                        entry["secondary_value"] = wind_deg
+                        entry["channels"] = [
+                            {"label": "Wind Freq", "value": max(0.0, wind_hz), "unit": "Hz"},
+                            {"label": "Direction", "value": wind_deg, "unit": "°"},
+                        ]
+                        for p in pins:
+                            if p["mode"] == "pulse_counter":
+                                pin_states[str(p["gpio"])] = {"mode": "pulse_counter", "value": max(0.0, wind_hz)}
+                            elif p["mode"] == "adc":
+                                pin_states[str(p["gpio"])] = {"mode": "adc", "value": round((wind_deg / 360.0) * 3.3, 3)}
+                elif any(p["mode"] in ("uart_tx", "uart_rx") for p in pins):
+                    mb_val = round(385.0 + math.sin(self.tick * 0.12) * 42.0 + random.uniform(-3.0, 3.0), 1)
+                    entry["raw_value"] = mb_val
+                    entry["channels"] = [
+                        {"label": "Modbus Reg 0", "value": mb_val, "unit": ""},
+                        {"label": "Bus Status", "value": 1.0, "unit": "OK"},
+                    ]
+                    for p in pins:
+                        pin_states[str(p["gpio"])] = {"mode": p["mode"], "value": mb_val}
                 elif any(p["mode"] in ("ultrasonic_1pin", "ultrasonic_echo") for p in pins):
                     dist_cm = round(48.0 + math.sin(self.tick * 0.1) * 14.0 + random.uniform(-0.6, 0.6), 1)
                     entry["raw_value"] = dist_cm
@@ -319,7 +354,7 @@ class VirtualPico:
                     "device_id": self.device_id,
                     "token": self.token,
                     "board_type": self.board_type,
-                    "firmware_version": "0.7.2-sim",
+                    "firmware_version": "0.7.8-sim",
                     "ip_address": self.ip,
                     "rssi": -54,
                     "uptime_s": int(time.time() - boot_ts),
