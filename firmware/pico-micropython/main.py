@@ -1,74 +1,98 @@
-# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython)
-# Supports:
-# - Zero-touch flash config-block bootstrap (patched UF2 sector) OR local config.json
-# - Site-bound WebSocket authentication (device_id + site_id + token)
-# - Dynamic pin, PWM, ADC, I2C, 1-Wire (DS18B20), NeoPixel, and Tachometer RPM binding
-# - Live I2C bus scanning, interactive pin-test mode, and OTA agent/driver self-updates
-# - Phase 5: Hardware watchdog timer, reboot diagnostics, and autonomous disconnected edge failsafes
-
+# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython 0.8.3-mpy)
+# Ultra-low boot RAM: drivers.py is lazy-loaded ONLY after TLS connects & unloaded before wss:// reconnects!
 import gc
 import json
 import math
 import os
 import struct
+import sys
 import time
 import machine
 import network
+gc.collect()
 from ws_client import WebSocketClient, WebSocketClosed
+gc.collect()
 
-try:
-    import drivers
-except ImportError:
-    drivers = None
-
-FIRMWARE_VERSION = "0.8.0-mpy"
+FIRMWARE_VERSION = "0.8.3-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
 UF2_CFG_MAGIC = b"MCUHIVE_CFG1\x00"
 
+_drivers_mod = None
+
+
+def _get_drivers():
+    global _drivers_mod
+    if _drivers_mod is None:
+        gc.collect()
+        try:
+            import drivers as _d
+            _drivers_mod = _d
+            gc.collect()
+        except Exception as e:
+            print("drivers load err:", e)
+            return None
+    return _drivers_mod
+
+
+def _unload_drivers():
+    global _drivers_mod
+    _drivers_mod = None
+    if "drivers" in sys.modules:
+        try:
+            del sys.modules["drivers"]
+        except Exception:
+            pass
+    gc.collect()
+
+
+def _make_i2c(sda_g, scl_g, freq=100000):
+    try:
+        sda = machine.Pin(int(sda_g), machine.Pin.OPEN_DRAIN, machine.Pin.PULL_UP)
+        scl = machine.Pin(int(scl_g), machine.Pin.OPEN_DRAIN, machine.Pin.PULL_UP)
+    except Exception:
+        sda = machine.Pin(int(sda_g))
+        scl = machine.Pin(int(scl_g))
+    return machine.SoftI2C(sda=sda, scl=scl, freq=freq, timeout=5000)
+
 
 def detect_reset_reason():
     try:
-        cause = machine.reset_cause()
-        if cause == getattr(machine, "WDT_RESET", -1):
-            return "watchdog"
-        if cause == getattr(machine, "PWRON_RESET", -1):
-            return "power_on"
-        if cause == getattr(machine, "SOFT_RESET", -1):
-            return "soft_reset"
-        if cause == getattr(machine, "DEEPSLEEP_RESET", -1):
-            return "deep_sleep"
+        c = machine.reset_cause()
+        for attr, name in (("WDT_RESET", "watchdog"), ("PWRON_RESET", "power_on"), ("SOFT_RESET", "soft_reset"), ("DEEPSLEEP_RESET", "deep_sleep")):
+            if c == getattr(machine, attr, -1):
+                return name
     except Exception:
         pass
     return "unknown"
 
 
 def increment_boot_count():
-    count = 0
+    n = 0
     try:
         with open(BOOT_STATE_PATH, "r") as f:
-            count = int(json.load(f).get("boot_count", 0))
+            n = int(json.load(f).get("boot_count", 0))
     except Exception:
         pass
-    count += 1
+    n += 1
     try:
         with open(BOOT_STATE_PATH, "w") as f:
-            json.dump({"boot_count": count}, f)
+            json.dump({"boot_count": n}, f)
     except Exception:
         pass
-    return count
+    return n
 
 
-def save_local_failsafe(components_list, safety_cfg, telemetry_ms=None):
+def save_local_failsafe(comps, safety, tel_ms=None):
     try:
-        payload = {"components": components_list, "safety": safety_cfg}
-        if telemetry_ms is not None:
-            payload["telemetry_interval_ms"] = int(telemetry_ms)
+        p = {"components": comps, "safety": safety}
+        if tel_ms is not None:
+            p["telemetry_interval_ms"] = int(tel_ms)
         with open(FAILSAFE_PATH, "w") as f:
-            json.dump(payload, f)
+            json.dump(p, f)
     except Exception as e:
-        print("Failed saving local failsafe.json:", e)
+        print("failsafe save err:", e)
 
 
 def load_local_failsafe():
@@ -79,22 +103,20 @@ def load_local_failsafe():
         return None
 
 
-def eval_local_curve(val, points):
-    if not points:
+def eval_local_curve(val, pts):
+    if not pts:
         return 0.0
-    pts = sorted(points, key=lambda p: p[0])
-    if val <= pts[0][0]:
-        return float(pts[0][1])
-    if val >= pts[-1][0]:
-        return float(pts[-1][1])
-    for i in range(len(pts) - 1):
-        x0, y0 = float(pts[i][0]), float(pts[i][1])
-        x1, y1 = float(pts[i + 1][0]), float(pts[i + 1][1])
+    s = sorted(pts, key=lambda p: p[0])
+    if val <= s[0][0]:
+        return float(s[0][1])
+    if val >= s[-1][0]:
+        return float(s[-1][1])
+    for i in range(len(s) - 1):
+        x0, y0 = float(s[i][0]), float(s[i][1])
+        x1, y1 = float(s[i + 1][0]), float(s[i + 1][1])
         if x0 <= val <= x1:
-            if abs(x1 - x0) < 1e-6:
-                return y1
-            return y0 + ((val - x0) / (x1 - x0)) * (y1 - y0)
-    return float(pts[-1][1])
+            return y1 if abs(x1 - x0) < 1e-6 else y0 + ((val - x0) / (x1 - x0)) * (y1 - y0)
+    return float(s[-1][1])
 
 
 def feed_wdt(wdt):
@@ -115,23 +137,19 @@ def detect_board_type():
     return "pico_w"
 
 
-def _bootstrap_config_from_uf2_flash():
-    """If a custom MCUHive-patched UF2 wrote config to the reserved top flash sector, extract it to config.json."""
+def _bootstrap_uf2_cfg():
     try:
         import uctypes
-        board = detect_board_type()
-        addr = 0x103FF000 if board == "pico_2_w" else 0x101FF000
+        addr = 0x103FF000 if detect_board_type() == "pico_2_w" else 0x101FF000
         hdr = uctypes.bytes_at(addr, 21)
         if not hdr.startswith(UF2_CFG_MAGIC):
             return None
-        length, _crc = struct.unpack("<II", hdr[13:21])
-        if length == 0 or length > 3800:
+        ln, _crc = struct.unpack("<II", hdr[13:21])
+        if ln == 0 or ln > 3800:
             return None
-        raw = uctypes.bytes_at(addr + 21, length)
-        cfg = json.loads(raw.decode("utf-8"))
+        cfg = json.loads(uctypes.bytes_at(addr + 21, ln).decode("utf-8"))
         with open(CONFIG_PATH, "w") as f:
             json.dump(cfg, f)
-        print("Bootstrapped config.json from MCUHive UF2 flash sector!")
         return cfg
     except Exception:
         return None
@@ -142,30 +160,28 @@ def load_config():
         with open(CONFIG_PATH, "r") as f:
             return json.load(f)
     except OSError:
-        cfg = _bootstrap_config_from_uf2_flash()
+        cfg = _bootstrap_uf2_cfg()
         if cfg is not None:
             return cfg
         raise
 
 
 class HardwareManager:
-    """Dynamically binds GPIO, PWM, ADC, I2C, 1-Wire, NeoPixel, and Tach pins from server sync_config."""
-
     def __init__(self):
         self.components = {}
         self.handles = {}
-        self.i2c_buses = {}  # component_id -> SoftI2C
-        self.uart_buses = {}  # component_id -> (UART, de_pin_or_None)
-        self.driver_states = {}  # component_id -> per-driver state dict (e.g. gyro angles & bias)
+        self.i2c_buses = {}
+        self.uart_buses = {}
+        self.driver_states = {}
         self.setpoints = {}
-        self.pulse_deadlines = {}  # component_id -> (ticks_ms_deadline, phase)
+        self.pulse_deadlines = {}
         self.pulse_counts = {}
-        self.total_pulses = {}  # cumulative debounced pulse counters (rain buckets, flow meters)
-        self.last_edge_ms = {}  # per-GPIO debounce timestamp for pulse_counter
+        self.total_pulses = {}
+        self.last_edge_ms = {}
         self.last_pulse_ms = {}
-        self.quad_counts = {}  # component_id -> signed quadrature step count
-        self.quad_prev_ab = {}  # component_id -> 2-bit previous (A<<1)|B state
-        self.quad_last_counts = {}  # component_id -> previous telemetry count (for velocity cnt/s)
+        self.quad_counts = {}
+        self.quad_prev_ab = {}
+        self.quad_last_counts = {}
         self.quad_last_ms = {}
         self._hw_sig = None
         self.led = None
@@ -182,218 +198,170 @@ class HardwareManager:
                 pass
 
     def _release_all(self):
-        for comp_handles in self.handles.values():
-            for h in comp_handles.values():
-                if hasattr(h, "deinit"):
-                    try:
-                        h.deinit()
-                    except Exception:
-                        pass
+        for ch in self.handles.values():
+            for h in ch.values():
+                for fn in ("deinit",):
+                    if hasattr(h, fn):
+                        try:
+                            h.deinit()
+                        except Exception:
+                            pass
                 if hasattr(h, "irq"):
                     try:
                         h.irq(handler=None)
                     except Exception:
                         pass
-        self.handles.clear()
-        self.i2c_buses.clear()
-        for u_item in self.uart_buses.values():
+        for u in self.uart_buses.values():
             try:
-                if hasattr(u_item[0], "deinit"):
-                    u_item[0].deinit()
+                if hasattr(u[0], "deinit"):
+                    u[0].deinit()
             except Exception:
                 pass
-        self.uart_buses.clear()
-        self.driver_states.clear()
-        self.pulse_deadlines.clear()
-        self.pulse_counts.clear()
-        self.total_pulses.clear()
-        self.last_edge_ms.clear()
-        self.last_pulse_ms.clear()
-        self.quad_counts.clear()
-        self.quad_prev_ab.clear()
-        self.quad_last_counts.clear()
-        self.quad_last_ms.clear()
+        for d in (
+            self.handles, self.i2c_buses, self.uart_buses, self.driver_states,
+            self.pulse_deadlines, self.pulse_counts, self.total_pulses,
+            self.last_edge_ms, self.last_pulse_ms, self.quad_counts,
+            self.quad_prev_ab, self.quad_last_counts, self.quad_last_ms,
+        ):
+            d.clear()
 
-    def _compute_hw_sig(self, components_list):
-        sig = []
-        for comp in components_list or []:
-            cfg = comp.get("config") or {}
-            pins = [
-                (int(b["gpio"]), b.get("role", ""), b.get("mode", ""))
-                for b in (comp.get("pins") or [])
-            ]
-            sig.append((
-                comp.get("id", ""),
-                comp.get("catalog_id") or "",
-                comp.get("hardware_label") or "",
-                comp.get("kind") or "",
-                tuple(pins),
-                cfg.get("pwm_freq_hz"),
-                bool(cfg.get("invert", False)),
-            ))
-        return tuple(sig)
+    def _hw_signature(self, comps):
+        out = []
+        for c in comps or []:
+            cfg = c.get("config") or {}
+            ps = tuple((int(b["gpio"]), b.get("role", ""), b.get("mode", "")) for b in (c.get("pins") or []))
+            out.append((c.get("id", ""), c.get("catalog_id") or "", c.get("hardware_label") or "", c.get("kind") or "", ps, cfg.get("pwm_freq_hz"), bool(cfg.get("invert", False))))
+        return tuple(out)
 
-    def apply_config(self, components_list):
-        sig = self._compute_hw_sig(components_list)
+    def apply_config(self, comps):
+        sig = self._hw_signature(comps)
         if sig == self._hw_sig and self.components:
-            # Wiring/driver config unchanged (e.g. live polling rate or label update):
-            # refresh metadata without resetting I2C buses or gyro angle integrators!
-            self.components = {comp["id"]: comp for comp in components_list}
+            self.components = {c["id"]: c for c in comps}
             return
         self._release_all()
         self._hw_sig = sig
         self.components = {}
-        for comp in components_list:
+        for comp in comps:
             cid = comp["id"]
             self.components[cid] = comp
             cfg = comp.get("config", {})
             state = comp.get("state", {})
-            comp_handles = {}
-            sda_gpio = None
-            scl_gpio = None
-            uart_tx_gpio = None
-            uart_rx_gpio = None
-            de_re_pin = None
-            quad_a_pin = None
-            quad_b_pin = None
-
-            for binding in comp.get("pins", []):
-                gpio = int(binding["gpio"])
-                role = binding["role"]
-                mode = binding["mode"]
+            hs = {}
+            sda = scl = utx = urx = de_pin = qa = qb = None
+            for b in comp.get("pins", []):
+                g = int(b["gpio"])
+                role, mode = b["role"], b["mode"]
                 try:
                     if mode == "pwm":
-                        pwm = machine.PWM(machine.Pin(gpio))
+                        pwm = machine.PWM(machine.Pin(g))
                         pwm.freq(int(cfg.get("pwm_freq_hz") or 25000))
                         pwm.duty_u16(0)
-                        comp_handles[role] = pwm
+                        hs[role] = pwm
                     elif mode == "digital_out":
-                        pin = machine.Pin(gpio, machine.Pin.OUT)
-                        pin.value(1 if cfg.get("invert") else 0)
-                        comp_handles[role] = pin
+                        p = machine.Pin(g, machine.Pin.OUT)
+                        p.value(1 if cfg.get("invert") else 0)
+                        hs[role] = p
                         if role in ("de_re", "de", "rs485_de"):
-                            de_re_pin = pin
+                            de_pin = p
                     elif mode == "digital_in":
-                        pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
-                        comp_handles[role] = pin
+                        hs[role] = machine.Pin(g, machine.Pin.IN, machine.Pin.PULL_UP)
                     elif mode in ("adc", "adc_ac_rms", "adc_4_20ma"):
-                        comp_handles[role] = machine.ADC(machine.Pin(gpio))
+                        hs[role] = machine.ADC(machine.Pin(g))
                     elif mode == "quadrature_a":
-                        pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
-                        comp_handles[role] = pin
-                        quad_a_pin = pin
+                        qa = machine.Pin(g, machine.Pin.IN, machine.Pin.PULL_UP)
+                        hs[role] = qa
                     elif mode == "quadrature_b":
-                        pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
-                        comp_handles[role] = pin
-                        quad_b_pin = pin
+                        qb = machine.Pin(g, machine.Pin.IN, machine.Pin.PULL_UP)
+                        hs[role] = qb
                     elif mode == "pulse_in":
-                        pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
-                        self.pulse_counts[gpio] = 0
-                        self.last_pulse_ms[gpio] = time.ticks_ms()
+                        p = machine.Pin(g, machine.Pin.IN, machine.Pin.PULL_UP)
+                        self.pulse_counts[g] = 0
+                        self.last_pulse_ms[g] = time.ticks_ms()
 
-                        def _make_irq(g):
+                        def _mk_irq(gg):
                             def _cb(_p):
-                                self.pulse_counts[g] = self.pulse_counts.get(g, 0) + 1
+                                self.pulse_counts[gg] = self.pulse_counts.get(gg, 0) + 1
                             return _cb
 
-                        pin.irq(trigger=machine.Pin.IRQ_FALLING, handler=_make_irq(gpio))
-                        comp_handles[role] = pin
+                        p.irq(trigger=machine.Pin.IRQ_FALLING, handler=_mk_irq(g))
+                        hs[role] = p
                     elif mode == "pulse_counter":
-                        # Debounced falling-edge IRQ for anemometers (Davis 6410 / SparkFun / Misol) & rain buckets
-                        pin = machine.Pin(gpio, machine.Pin.IN, machine.Pin.PULL_UP)
-                        self.pulse_counts[gpio] = 0
-                        self.total_pulses[gpio] = 0
-                        self.last_edge_ms[gpio] = 0
-                        self.last_pulse_ms[gpio] = time.ticks_ms()
+                        p = machine.Pin(g, machine.Pin.IN, machine.Pin.PULL_UP)
+                        self.pulse_counts[g] = 0
+                        self.total_pulses[g] = 0
+                        self.last_edge_ms[g] = 0
+                        self.last_pulse_ms[g] = time.ticks_ms()
 
-                        def _make_deb_irq(g):
+                        def _mk_deb(gg):
                             def _cb(_p):
-                                now = time.ticks_ms()
-                                if time.ticks_diff(now, self.last_edge_ms.get(g, 0)) >= 15:
-                                    self.last_edge_ms[g] = now
-                                    self.pulse_counts[g] = self.pulse_counts.get(g, 0) + 1
-                                    self.total_pulses[g] = self.total_pulses.get(g, 0) + 1
+                                nw = time.ticks_ms()
+                                if time.ticks_diff(nw, self.last_edge_ms.get(gg, 0)) >= 15:
+                                    self.last_edge_ms[gg] = nw
+                                    self.pulse_counts[gg] = self.pulse_counts.get(gg, 0) + 1
+                                    self.total_pulses[gg] = self.total_pulses.get(gg, 0) + 1
                             return _cb
 
-                        pin.irq(trigger=machine.Pin.IRQ_FALLING, handler=_make_deb_irq(gpio))
-                        comp_handles[role] = pin
+                        p.irq(trigger=machine.Pin.IRQ_FALLING, handler=_mk_deb(g))
+                        hs[role] = p
                     elif mode == "uart_tx":
-                        uart_tx_gpio = gpio
+                        utx = g
                     elif mode == "uart_rx":
-                        uart_rx_gpio = gpio
+                        urx = g
                     elif mode == "i2c_sda":
-                        sda_gpio = gpio
+                        sda = g
                     elif mode == "i2c_scl":
-                        scl_gpio = gpio
+                        scl = g
                     elif mode == "onewire":
-                        comp_handles[role] = gpio
-                    elif mode in ("ultrasonic_1pin", "ultrasonic_echo"):
-                        comp_handles[role] = machine.Pin(gpio, machine.Pin.IN)
+                        hs[role] = g
                     else:
-                        comp_handles[role] = machine.Pin(gpio, machine.Pin.IN)
+                        hs[role] = machine.Pin(g, machine.Pin.IN)
                 except Exception as e:
-                    print("MCUHive pin bind error GP{}: {}".format(gpio, e))
+                    print("pin bind err GP{}: {}".format(g, e))
 
-            if sda_gpio is not None and scl_gpio is not None and drivers is not None:
+            if sda is not None and scl is not None:
                 try:
-                    self.i2c_buses[cid] = drivers.make_i2c(sda_gpio, scl_gpio)
+                    self.i2c_buses[cid] = _make_i2c(sda, scl)
                 except Exception as e:
-                    print("MCUHive I2C init error on GP{}/GP{}: {}".format(sda_gpio, scl_gpio, e))
+                    print("I2C init err:", e)
 
-            if uart_tx_gpio is not None or uart_rx_gpio is not None:
+            if utx is not None or urx is not None:
                 try:
-                    ident_u = "{} {} {}".format(
-                        comp.get("catalog_id") or "",
-                        comp.get("hardware_label") or "",
-                        comp.get("name") or "",
-                    ).lower()
-                    u_id = 1 if (uart_tx_gpio in (4, 8) or uart_rx_gpio in (5, 9)) else 0
-                    baud = (
-                        115200 if "epever" in ident_u else (
-                            38400 if "bronkhorst" in ident_u else (
-                                19200 if ("davis" in ident_u or "victron" in ident_u or "alicat" in ident_u) else (
-                                    4800 if "soil" in ident_u else 9600
-                                )
-                            )
-                        )
-                    )
-                    kwargs = {"baudrate": baud}
-                    if uart_tx_gpio is not None:
-                        kwargs["tx"] = machine.Pin(uart_tx_gpio)
-                    if uart_rx_gpio is not None:
-                        kwargs["rx"] = machine.Pin(uart_rx_gpio)
-                    u = machine.UART(u_id, **kwargs)
-                    self.uart_buses[cid] = (u, de_re_pin, baud)
-                    st_u = self.driver_states.setdefault(cid, {})
-                    st_u["mb_baud"] = baud
+                    iu = "{} {} {}".format(comp.get("catalog_id") or "", comp.get("hardware_label") or "", comp.get("name") or "").lower()
+                    uid = 1 if (utx in (4, 8) or urx in (5, 9)) else 0
+                    baud = 115200 if "epever" in iu else (38400 if "bronkhorst" in iu else (19200 if ("davis" in iu or "victron" in iu or "alicat" in iu) else (4800 if "soil" in iu else 9600)))
+                    kw = {"baudrate": baud}
+                    if utx is not None:
+                        kw["tx"] = machine.Pin(utx)
+                    if urx is not None:
+                        kw["rx"] = machine.Pin(urx)
+                    self.uart_buses[cid] = (machine.UART(uid, **kw), de_pin, baud)
+                    self.driver_states.setdefault(cid, {})["mb_baud"] = baud
                 except Exception as e:
-                    print("MCUHive UART init error on TX={} RX={}: {}".format(uart_tx_gpio, uart_rx_gpio, e))
+                    print("UART init err:", e)
 
-            if quad_a_pin is not None and quad_b_pin is not None:
+            if qa is not None and qb is not None:
                 self.quad_counts[cid] = 0
                 self.quad_last_counts[cid] = 0
                 self.quad_last_ms[cid] = time.ticks_ms()
-                self.quad_prev_ab[cid] = (quad_a_pin.value() << 1) | quad_b_pin.value()
-                _QLUT = (0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0)
+                self.quad_prev_ab[cid] = (qa.value() << 1) | qb.value()
+                lut = (0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0)
 
-                def _make_quad_irq(comp_id, pa, pb):
+                def _mk_q(cc, pa, pb):
                     def _qcb(_p):
                         cur = (pa.value() << 1) | pb.value()
-                        prev = self.quad_prev_ab.get(comp_id, cur)
-                        d = _QLUT[(prev << 2) | cur]
+                        d = lut[(self.quad_prev_ab.get(cc, cur) << 2) | cur]
                         if d:
-                            self.quad_counts[comp_id] = self.quad_counts.get(comp_id, 0) + d
-                        self.quad_prev_ab[comp_id] = cur
+                            self.quad_counts[cc] = self.quad_counts.get(cc, 0) + d
+                        self.quad_prev_ab[cc] = cur
                     return _qcb
 
-                q_handler = _make_quad_irq(cid, quad_a_pin, quad_b_pin)
-                trig = machine.Pin.IRQ_RISING | machine.Pin.IRQ_FALLING
-                quad_a_pin.irq(trigger=trig, handler=q_handler)
-                quad_b_pin.irq(trigger=trig, handler=q_handler)
+                qh = _mk_q(cid, qa, qb)
+                tr = machine.Pin.IRQ_RISING | machine.Pin.IRQ_FALLING
+                qa.irq(trigger=tr, handler=qh)
+                qb.irq(trigger=tr, handler=qh)
 
-            self.handles[cid] = comp_handles
+            self.handles[cid] = hs
             sp = state.get("setpoint")
-            # Never replay momentary pulse triggers (e.g., coffee-maker button taps) on reboot or reconnect!
             if sp is not None and not int(cfg.get("pulse_ms") or 0):
                 self.apply_setpoint(cid, float(sp))
 
@@ -401,142 +369,94 @@ class HardwareManager:
         cfg = comp.get("config") or {}
         if int(cfg.get("pwm_freq_hz") or 0) == 50:
             return True
-        ident = "{} {} {}".format(
-            comp.get("catalog_id") or "",
-            comp.get("hardware_label") or "",
-            comp.get("name") or "",
-        ).lower()
-        return "servo" in ident or "sg90" in ident or "mg90" in ident
+        idn = "{} {} {}".format(comp.get("catalog_id") or "", comp.get("hardware_label") or "", comp.get("name") or "").lower()
+        return "servo" in idn or "sg90" in idn or "mg90" in idn
 
-    def _servo_duty_u16(self, frac, invert=False):
-        f = max(0.0, min(1.0, (1.0 - frac) if invert else frac))
-        # Standard 50 Hz hobby servo pulse width: 500 us (0 deg) .. 2400 us (180 deg) in 20,000 us period
-        pulse_us = 500.0 + f * 1900.0
-        return int((pulse_us / 20000.0) * 65535.0)
+    def _servo_duty(self, frac, inv=False):
+        f = max(0.0, min(1.0, (1.0 - frac) if inv else frac))
+        return int(((500.0 + f * 1900.0) / 20000.0) * 65535.0)
 
-    def apply_setpoint(self, component_id, value):
-        comp = self.components.get(component_id)
+    def apply_setpoint(self, cid, value):
+        comp = self.components.get(cid)
         if not comp:
             return False
-        self.setpoints[component_id] = value
+        self.setpoints[cid] = value
         cfg = comp.get("config", {})
         cat_id = comp.get("catalog_id") or ""
         min_v = float(cfg.get("min_value", 0.0))
         max_v = float(cfg.get("max_value", 100.0))
-        invert = bool(cfg.get("invert", False))
-        frac = 0.0
-        if max_v > min_v:
-            frac = max(0.0, min(1.0, (value - min_v) / (max_v - min_v)))
+        inv = bool(cfg.get("invert", False))
+        frac = max(0.0, min(1.0, (value - min_v) / (max_v - min_v))) if max_v > min_v else 0.0
 
-        # Allow zeroing integrated gyroscope angles or cumulative rain-bucket pulse counters (value == 0)
         if comp.get("kind") == "analog_sensor":
-            if component_id in self.driver_states and "angles" in self.driver_states[component_id]:
-                st = self.driver_states[component_id]
-                st["angles"] = [0.0, 0.0, 0.0]
-                st["last_ms"] = time.ticks_ms()
+            if cid in self.driver_states and "angles" in self.driver_states[cid]:
+                self.driver_states[cid]["angles"] = [0.0, 0.0, 0.0]
+                self.driver_states[cid]["last_ms"] = time.ticks_ms()
                 return True
             for b in comp.get("pins", []):
-                if b.get("mode") == "pulse_counter":
+                m = b.get("mode")
+                if m == "pulse_counter":
                     g = int(b["gpio"])
                     self.total_pulses[g] = 0
                     self.pulse_counts[g] = 0
                     return True
-                if b.get("mode") in ("quadrature_a", "quadrature_b"):
-                    self.quad_counts[component_id] = 0
-                    self.quad_last_counts[component_id] = 0
-                    self.quad_last_ms[component_id] = time.ticks_ms()
+                if m in ("quadrature_a", "quadrature_b"):
+                    self.quad_counts[cid] = self.quad_last_counts[cid] = 0
+                    self.quad_last_ms[cid] = time.ticks_ms()
                     return True
 
-        # Specialized I2C / NeoPixel actuators
-        if cat_id == "emc2101_fan" and component_id in self.i2c_buses and drivers:
-            try:
-                drivers.set_emc2101_pwm(self.i2c_buses[component_id], value)
-                return True
-            except Exception as e:
-                print("EMC2101 set error:", e)
-        if cat_id == "sparkfun_qwiic_relay" and component_id in self.i2c_buses and drivers:
-            try:
-                drivers.set_qwiic_relay(self.i2c_buses[component_id], value > 0.5)
-                return True
-            except Exception as e:
-                print("Qwiic relay error:", e)
         ident = "{} {} {}".format(cat_id, comp.get("hardware_label") or "", comp.get("name") or "").lower()
-        if "mcp4725" in ident and component_id in self.i2c_buses and drivers:
-            try:
-                return drivers.set_mcp4725_dac(self.i2c_buses[component_id], value)
-            except Exception as e:
-                print("MCP4725 set error:", e)
-        if "pca9685" in ident and component_id in self.i2c_buses and drivers:
-            try:
-                st = self.driver_states.setdefault(component_id, {})
-                return drivers.set_pca9685_pwm(self.i2c_buses[component_id], value, st)
-            except Exception as e:
-                print("PCA9685 set error:", e)
-        if (cat_id == "neopixel_ws2812b" or "ws2812" in ident or "neopixel" in ident) and drivers:
-            for b in comp.get("pins", []):
+        if cid in self.i2c_buses or cat_id == "neopixel_ws2812b" or "ws2812" in ident or "neopixel" in ident:
+            drv = _get_drivers()
+            if drv is not None:
                 try:
-                    drivers.set_neopixel_brightness(b["gpio"], value)
-                    return True
+                    res = drv.dispatch_setpoint(ident, cat_id, comp, cid, value, self.i2c_buses, self.driver_states)
+                    if res is not None:
+                        return res
                 except Exception as e:
-                    print("NeoPixel error:", e)
+                    print("driver set err:", e)
 
-        comp_handles = self.handles.get(component_id, {})
+        hs = self.handles.get(cid, {})
         pulse_ms = int(cfg.get("pulse_ms") or 0)
-        is_servo = self._is_servo(comp)
         if pulse_ms > 0:
             pulse_ms = max(50, min(10000, pulse_ms))
-        self.pulse_deadlines.pop(component_id, None)
+        is_srv = self._is_servo(comp)
+        self.pulse_deadlines.pop(cid, None)
 
-        for binding in comp.get("pins", []):
-            role = binding["role"]
-            mode = binding["mode"]
-            handle = comp_handles.get(role)
-            if handle is None:
+        for b in comp.get("pins", []):
+            h = hs.get(b["role"])
+            if h is None:
                 continue
+            mode = b["mode"]
             if mode == "pwm":
-                if is_servo:
+                if is_srv:
                     try:
-                        handle.freq(50)
+                        h.freq(50)
                     except Exception:
                         pass
                     if value > min_v:
-                        handle.duty_u16(self._servo_duty_u16(frac, invert))
+                        h.duty_u16(self._servo_duty(frac, inv))
                         if pulse_ms > 0:
-                            self.pulse_deadlines[component_id] = (
-                                time.ticks_add(time.ticks_ms(), pulse_ms),
-                                "servo_return",
-                            )
+                            self.pulse_deadlines[cid] = (time.ticks_add(time.ticks_ms(), pulse_ms), "srv_ret")
                     else:
-                        handle.duty_u16(self._servo_duty_u16(0.0, invert))
-                        self.pulse_deadlines[component_id] = (
-                            time.ticks_add(time.ticks_ms(), 450),
-                            "servo_relax",
-                        )
+                        h.duty_u16(self._servo_duty(0.0, inv))
+                        self.pulse_deadlines[cid] = (time.ticks_add(time.ticks_ms(), 450), "srv_rel")
                 else:
-                    duty_frac = (1.0 - frac) if invert else frac
-                    handle.duty_u16(int(duty_frac * 65535))
+                    h.duty_u16(int(((1.0 - frac) if inv else frac) * 65535))
                     if pulse_ms > 0 and value > min_v:
-                        self.pulse_deadlines[component_id] = (
-                            time.ticks_add(time.ticks_ms(), pulse_ms),
-                            "pwm_release",
-                        )
+                        self.pulse_deadlines[cid] = (time.ticks_add(time.ticks_ms(), pulse_ms), "pwm_rel")
             elif mode == "digital_out":
-                active = value > min_v
-                level = (0 if active else 1) if invert else (1 if active else 0)
-                handle.value(level)
-                if pulse_ms > 0 and active:
-                    self.pulse_deadlines[component_id] = (
-                        time.ticks_add(time.ticks_ms(), pulse_ms),
-                        "digital_release",
-                    )
+                act = value > min_v
+                h.value((0 if act else 1) if inv else (1 if act else 0))
+                if pulse_ms > 0 and act:
+                    self.pulse_deadlines[cid] = (time.ticks_add(time.ticks_ms(), pulse_ms), "dig_rel")
         return True
 
     def tick_fast(self, wdt=None):
-        """High-rate background loop for hardware-timed momentary button/servo releases and rate gyros."""
         if self.pulse_deadlines:
-            now_ms = time.ticks_ms()
-            for cid, (deadline, phase) in list(self.pulse_deadlines.items()):
-                if time.ticks_diff(now_ms, deadline) < 0:
+            now = time.ticks_ms()
+            for cid, (dl, ph) in list(self.pulse_deadlines.items()):
+                if time.ticks_diff(now, dl) < 0:
                     continue
                 comp = self.components.get(cid)
                 if not comp:
@@ -544,37 +464,37 @@ class HardwareManager:
                     continue
                 cfg = comp.get("config") or {}
                 min_v = float(cfg.get("min_value", 0.0))
-                invert = bool(cfg.get("invert", False))
-                comp_handles = self.handles.get(cid, {})
-                if phase == "digital_release":
+                inv = bool(cfg.get("invert", False))
+                hs = self.handles.get(cid, {})
+                if ph == "dig_rel":
                     self.pulse_deadlines.pop(cid, None)
                     for b in comp.get("pins", []):
-                        h = comp_handles.get(b["role"])
+                        h = hs.get(b["role"])
                         if h is not None and b["mode"] == "digital_out":
-                            h.value(1 if invert else 0)
+                            h.value(1 if inv else 0)
                     self.setpoints[cid] = min_v
-                elif phase == "pwm_release":
+                elif ph == "pwm_rel":
                     self.pulse_deadlines.pop(cid, None)
                     for b in comp.get("pins", []):
-                        h = comp_handles.get(b["role"])
+                        h = hs.get(b["role"])
                         if h is not None and b["mode"] == "pwm":
-                            h.duty_u16(65535 if invert else 0)
+                            h.duty_u16(65535 if inv else 0)
                     self.setpoints[cid] = min_v
-                elif phase == "servo_return":
+                elif ph == "srv_ret":
                     for b in comp.get("pins", []):
-                        h = comp_handles.get(b["role"])
+                        h = hs.get(b["role"])
                         if h is not None and b["mode"] == "pwm":
-                            h.duty_u16(self._servo_duty_u16(0.0, invert))
-                    self.pulse_deadlines[cid] = (time.ticks_add(now_ms, 450), "servo_relax")
-                elif phase == "servo_relax":
+                            h.duty_u16(self._servo_duty(0.0, inv))
+                    self.pulse_deadlines[cid] = (time.ticks_add(now, 450), "srv_rel")
+                elif ph == "srv_rel":
                     self.pulse_deadlines.pop(cid, None)
                     for b in comp.get("pins", []):
-                        h = comp_handles.get(b["role"])
+                        h = hs.get(b["role"])
                         if h is not None and b["mode"] == "pwm":
-                            h.duty_u16(0)  # De-energize servo coil so it sits dead-silent!
+                            h.duty_u16(0)
                     self.setpoints[cid] = min_v
 
-        if drivers is None:
+        if _drivers_mod is None or not self.i2c_buses:
             return
         for cid, i2c in self.i2c_buses.items():
             st = self.driver_states.get(cid)
@@ -583,373 +503,228 @@ class HardwareManager:
             comp = self.components.get(cid)
             if not comp:
                 continue
-            ident = "{} {}".format(comp.get("catalog_id") or "", comp.get("hardware_label") or "").lower()
-            if "l3g4200" in ident or "l3gd20" in ident:
+            idn = "{} {}".format(comp.get("catalog_id") or "", comp.get("hardware_label") or "").lower()
+            if "l3g4200" in idn or "l3gd20" in idn:
                 feed_wdt(wdt)
                 try:
-                    drivers.read_l3g_gyro(i2c, st)
+                    _drivers_mod.read_l3g_gyro(i2c, st)
                 except Exception:
                     pass
 
     def read_telemetry(self, wdt=None):
         pin_states = {}
         comp_readings = []
-        now_ms = time.ticks_ms()
+        now = time.ticks_ms()
 
         for cid, comp in self.components.items():
             feed_wdt(wdt)
-            comp_handles = self.handles.get(cid, {})
+            hs = self.handles.get(cid, {})
             kind = comp.get("kind", "")
             cat_id = comp.get("catalog_id") or ""
             ident = "{} {} {}".format(cat_id, comp.get("hardware_label") or "", comp.get("name") or "").lower()
-            raw_val = None
-            val = None
-            sec_val = None
-            channels = []
+            raw = val = sec = None
+            chs = []
 
-            # Specialized I2C drivers matched across ALL catalog sources by chip family
             i2c = self.i2c_buses.get(cid)
-            if i2c is not None and drivers is not None:
-                st = self.driver_states.setdefault(cid, {})
-                try:
-                    if "l3g4200" in ident or "l3gd20" in ident:
-                        raw_val, channels = drivers.read_l3g_gyro(i2c, st)
-                    elif "mpu6050" in ident or "mpu-6050" in ident or "mpu6500" in ident or "mpu9250" in ident:
-                        raw_val, channels = drivers.read_mpu6050(i2c, st)
-                    elif "adxl345" in ident:
-                        raw_val, channels = drivers.read_adxl345(i2c, st)
-                    elif "lis3dh" in ident:
-                        raw_val, channels = drivers.read_lis3dh(i2c, st)
-                    elif "mcp9808" in ident:
-                        raw_val = drivers.read_mcp9808_c(i2c)
-                    elif "sht40" in ident or "sht41" in ident or "sht45" in ident:
-                        raw_val, sec_val = drivers.read_sht40(i2c)
-                    elif "sht30" in ident or "sht31" in ident or "sht35" in ident:
-                        raw_val, sec_val = drivers.read_sht3x(i2c)
-                    elif "aht20" in ident or "aht10" in ident or "aht21" in ident:
-                        raw_val, sec_val = drivers.read_aht20(i2c)
-                    elif "bme280" in ident or "bmp280" in ident:
-                        raw_val = drivers.read_bme280(i2c)
-                    elif "emc2101" in ident:
-                        val = self.setpoints.get(cid, 0.0)
-                        sec_val = drivers.read_emc2101_rpm(i2c)
-                    elif "ina219" in ident:
-                        raw_val, sec_val = drivers.read_ina219(i2c)
-                    elif "ina260" in ident:
-                        raw_val, sec_val = drivers.read_ina260(i2c, st)
-                    elif "ina3221" in ident:
-                        raw_val, sec_val, channels = drivers.read_ina3221(i2c, st)
-                    elif "bh1750" in ident:
-                        raw_val = drivers.read_bh1750(i2c)
-                    elif "veml7700" in ident:
-                        raw_val = drivers.read_veml7700(i2c, st)
-                    elif "tsl2591" in ident:
-                        raw_val, channels = drivers.read_tsl2591(i2c, st)
-                    elif "tcs34725" in ident:
-                        raw_val, channels = drivers.read_tcs34725(i2c, st)
-                    elif "ads1115" in ident or "ads1015" in ident:
-                        raw_val, channels = drivers.read_ads1115(i2c)
-                    elif "tmp102" in ident or "tmp117" in ident or "lm75" in ident:
-                        raw_val = drivers.read_tmp102_117_lm75_c(i2c, st, ident)
-                    elif "htu21" in ident or "si7021" in ident:
-                        raw_val, sec_val = drivers.read_htu21_si7021(i2c, st)
-                    elif "mlx90614" in ident:
-                        raw_val, sec_val = drivers.read_mlx90614(i2c, st)
-                    elif "hmc5883" in ident:
-                        raw_val, channels = drivers.read_magnetometer(i2c, st, is_qmc=False)
-                    elif "qmc5883" in ident:
-                        raw_val, channels = drivers.read_magnetometer(i2c, st, is_qmc=True)
-                    elif "ds3231" in ident:
-                        raw_val = drivers.read_ds3231_temp_c(i2c, st)
-                    elif "mcp4725" in ident or "pca9685" in ident or "qwiic_relay" in ident:
-                        val = self.setpoints.get(cid, 0.0)
-                    else:
-                        # Wiring-only I2C part: verify live bus ACK presence so user can confirm wiring!
-                        raw_val, channels = drivers.probe_i2c_wiring(i2c, st)
-                except Exception as e:
-                    print("I2C read error ({}): {}".format(cat_id or comp.get("name"), e))
-
-            # Specialized non-I2C bit-bang / single-wire chip drivers (DHT11/22, HX711, MAX6675)
-            if i2c is None and drivers is not None:
-                try:
-                    if "dht11" in ident or "dht22" in ident or "am2302" in ident:
-                        for b in comp.get("pins", []):
-                            raw_val, sec_val = drivers.read_dht(b["gpio"], is_dht11=("dht11" in ident))
-                            if raw_val is not None:
-                                pin_states[str(int(b["gpio"]))] = {"mode": "digital_in", "value": raw_val}
-                            break
-                    elif "hx711" in ident:
-                        dt_h = comp_handles.get("dt") or comp_handles.get("dout")
-                        sck_h = comp_handles.get("sck") or comp_handles.get("pd_sck")
-                        if dt_h is not None and sck_h is not None:
-                            raw_val = drivers.read_hx711(dt_h, sck_h)
-                    elif "max6675" in ident:
-                        sck_h = comp_handles.get("sck")
-                        miso_h = comp_handles.get("miso") or comp_handles.get("so")
-                        cs_h = comp_handles.get("cs")
-                        if sck_h is not None and miso_h is not None and cs_h is not None:
-                            raw_val = drivers.read_max6675_c(sck_h, miso_h, cs_h)
-                    elif "max31855" in ident:
-                        sck_h = comp_handles.get("sck") or comp_handles.get("clk")
-                        miso_h = comp_handles.get("miso") or comp_handles.get("do") or comp_handles.get("so")
-                        cs_h = comp_handles.get("cs")
-                        if sck_h is not None and miso_h is not None and cs_h is not None:
-                            raw_val, channels = drivers.read_max31855_c(sck_h, miso_h, cs_h)
-                    elif "max31856" in ident:
-                        sck_h = comp_handles.get("sck") or comp_handles.get("clk")
-                        mosi_h = comp_handles.get("mosi") or comp_handles.get("sdi")
-                        miso_h = comp_handles.get("miso") or comp_handles.get("sdo")
-                        cs_h = comp_handles.get("cs")
-                        if sck_h is not None and mosi_h is not None and miso_h is not None and cs_h is not None:
-                            st_spi = self.driver_states.setdefault(cid, {})
-                            raw_val, channels = drivers.read_max31856_c(sck_h, mosi_h, miso_h, cs_h, st_spi)
-                    elif "max31865" in ident or "pt100" in ident or "pt1000" in ident:
-                        sck_h = comp_handles.get("sck") or comp_handles.get("clk")
-                        mosi_h = comp_handles.get("mosi") or comp_handles.get("sdi")
-                        miso_h = comp_handles.get("miso") or comp_handles.get("sdo")
-                        cs_h = comp_handles.get("cs")
-                        if sck_h is not None and mosi_h is not None and miso_h is not None and cs_h is not None:
-                            st_spi = self.driver_states.setdefault(cid, {})
-                            raw_val, channels = drivers.read_max31865_rtd_c(
-                                sck_h, mosi_h, miso_h, cs_h, st_spi, is_pt1000=("pt1000" in ident)
-                            )
-                except Exception as e:
-                    print("Sensor read error ({}): {}".format(cat_id or comp.get("name"), e))
-
-            # Native RS-485 / Modbus RTU OR RS-232 / SCPI ASCII over Pico UART
-            if cid in self.uart_buses and drivers is not None:
-                u_obj, de_pin, _baud = self.uart_buses[cid]
-                st_u = self.driver_states.setdefault(cid, {})
-                if any(k in ident for k in ("modbus", "rs485", "rs-485", "eastron", "sdm", "renogy", "epever", "pylontech", "soil", "7in1", "evcc", "mbmap", "mbdb", "omron", "e5cc", "e5cn")):
+            if i2c is not None:
+                drv = _get_drivers()
+                if drv is not None:
                     try:
-                        mb_val, mb_ch = drivers.read_modbus_sensor(u_obj, de_pin, st_u, ident)
-                        if mb_val is not None:
-                            raw_val = mb_val
-                        if mb_ch:
-                            channels = mb_ch
+                        raw, val, sec, chs = drv.dispatch_i2c_read(i2c, ident, self.driver_states.setdefault(cid, {}), cid, self.setpoints)
                     except Exception as e:
-                        print("Modbus RTU error ({}): {}".format(cat_id or comp.get("name"), e))
-                else:
+                        print("I2C read err:", e)
+            elif any(k in ident for k in ("dht11", "dht22", "am2302", "hx711", "max6675", "max31855", "max31856", "max31865", "pt100")):
+                drv = _get_drivers()
+                if drv is not None:
                     try:
-                        sc_val, sc_ch = drivers.read_scpi_ascii(u_obj, st_u, ident)
-                        if sc_val is not None:
-                            raw_val = sc_val
-                        if sc_ch:
-                            channels = sc_ch
+                        raw, sec, chs = drv.dispatch_chip_read(ident, comp, hs, self.driver_states.setdefault(cid, {}), pin_states)
                     except Exception as e:
-                        print("SCPI/UART error ({}): {}".format(cat_id or comp.get("name"), e))
+                        print("chip read err:", e)
 
-            has_pulse_counter = any(b.get("mode") == "pulse_counter" for b in comp.get("pins", []))
-
-            for binding in comp.get("pins", []):
-                gpio = int(binding["gpio"])
-                role = binding["role"]
-                mode = binding["mode"]
-                handle = comp_handles.get(role)
-
-                if mode == "onewire" and drivers is not None:
+            if cid in self.uart_buses:
+                drv = _get_drivers()
+                if drv is not None:
+                    u_obj, de_pin, _b = self.uart_buses[cid]
                     try:
-                        t_c = drivers.read_ds18b20_c(gpio)
-                        if t_c is not None:
-                            raw_val = t_c
-                            pin_states[str(gpio)] = {"mode": "onewire", "value": t_c}
-                    except Exception:
-                        pass
+                        uv, uc = drv.dispatch_uart_read(u_obj, de_pin, self.driver_states.setdefault(cid, {}), ident)
+                        if uv is not None:
+                            raw = uv
+                        if uc:
+                            chs = uc
+                    except Exception as e:
+                        print("UART read err:", e)
+
+            has_pc = any(b.get("mode") == "pulse_counter" for b in comp.get("pins", []))
+            for b in comp.get("pins", []):
+                g = int(b["gpio"])
+                role, mode = b["role"], b["mode"]
+                h = hs.get(role)
+
+                if mode == "onewire":
+                    drv = _get_drivers()
+                    if drv is not None:
+                        try:
+                            tc = drv.read_ds18b20_c(g)
+                            if tc is not None:
+                                raw = tc
+                                pin_states[str(g)] = {"mode": "onewire", "value": tc}
+                        except Exception:
+                            pass
                     continue
 
-                if handle is None:
-                    if mode in ("i2c_sda", "i2c_scl") and raw_val is not None:
-                        pin_states[str(gpio)] = {"mode": mode, "value": raw_val}
+                if h is None:
+                    if mode in ("i2c_sda", "i2c_scl") and raw is not None:
+                        pin_states[str(g)] = {"mode": mode, "value": raw}
                     continue
 
                 if mode == "adc":
-                    raw_u16 = handle.read_u16()
-                    volts = (raw_u16 / 65535.0) * 3.3
-                    pin_states[str(gpio)] = {"mode": "adc", "value": round(volts, 4)}
-                    if has_pulse_counter and role in ("vane", "wind_dir", "direction"):
-                        # Dual-pin weather anemometer + 20kΩ wind vane (e.g. Davis 6410): keep wind speed as primary & emit compass degrees!
-                        deg = round((volts / 3.3) * 360.0, 1)
-                        sec_val = deg
-                        channels.append({"label": "Direction", "value": deg, "unit": "°"})
-                        channels.append({"label": "Vane V", "value": round(volts, 3), "unit": "V"})
+                    v = (h.read_u16() / 65535.0) * 3.3
+                    pin_states[str(g)] = {"mode": "adc", "value": round(v, 4)}
+                    if has_pc and role in ("vane", "wind_dir", "direction"):
+                        deg = round((v / 3.3) * 360.0, 1)
+                        sec = deg
+                        chs.append({"label": "Direction", "value": deg, "unit": "°"})
+                        chs.append({"label": "Vane V", "value": round(v, 3), "unit": "V"})
                     else:
-                        raw_val = volts
+                        raw = v
                 elif mode == "adc_ac_rms":
-                    # Sample ~3 full 60 Hz AC cycles (~50 ms total), subtract dynamic mid-rail DC bias (~1.65V),
-                    # and compute true V_rms for non-invasive CT clamps (SCT-013) & AC voltage sensors (ZMPT101B).
-                    n_samp = 240
-                    samples = [0] * n_samp
-                    total_u16 = 0
-                    for s_idx in range(n_samp):
-                        v_u16 = handle.read_u16()
-                        samples[s_idx] = v_u16
-                        total_u16 += v_u16
+                    n = 240
+                    smps = [0] * n
+                    tot = 0
+                    for idx in range(n):
+                        u = h.read_u16()
+                        smps[idx] = u
+                        tot += u
                         time.sleep_us(190)
-                    mean_u16 = total_u16 / n_samp
-                    sq_sum = 0.0
-                    scale_v = 3.3 / 65535.0
-                    for v_u16 in samples:
-                        dv = (v_u16 - mean_u16) * scale_v
-                        sq_sum += dv * dv
-                    v_rms = math.sqrt(sq_sum / n_samp)
-                    if v_rms < 0.006:
-                        v_rms = 0.0
-                    v_rms = round(v_rms, 4)
-                    pin_states[str(gpio)] = {"mode": "adc_ac_rms", "value": v_rms}
-                    raw_val = v_rms
+                    mean = tot / n
+                    sc = 3.3 / 65535.0
+                    sq = 0.0
+                    for u in smps:
+                        dv = (u - mean) * sc
+                        sq += dv * dv
+                    vrms = math.sqrt(sq / n)
+                    vrms = 0.0 if vrms < 0.006 else round(vrms, 4)
+                    pin_states[str(g)] = {"mode": "adc_ac_rms", "value": vrms}
+                    raw = vrms
                 elif mode == "adc_4_20ma":
-                    if drivers is not None:
-                        ma, fault_code, ch_420 = drivers.read_4_20ma_loop(handle)
-                        pin_states[str(gpio)] = {"mode": "adc_4_20ma", "value": ma}
-                        raw_val = ma
-                        sec_val = fault_code
-                        channels = ch_420
+                    drv = _get_drivers()
+                    if drv is not None:
+                        raw, sec, chs = drv.read_4_20ma_loop(h)
+                        pin_states[str(g)] = {"mode": "adc_4_20ma", "value": raw}
                     else:
-                        volts = (handle.read_u16() / 65535.0) * 3.3
-                        ma = round((volts / 150.0) * 1000.0, 3)
-                        pin_states[str(gpio)] = {"mode": "adc_4_20ma", "value": ma}
-                        raw_val = ma
+                        raw = round((((h.read_u16() / 65535.0) * 3.3) / 150.0) * 1000.0, 3)
+                        pin_states[str(g)] = {"mode": "adc_4_20ma", "value": raw}
                 elif mode == "quadrature_a":
                     pos = self.quad_counts.get(cid, 0)
-                    prev_pos = self.quad_last_counts.get(cid, pos)
-                    elapsed = time.ticks_diff(now_ms, self.quad_last_ms.get(cid, now_ms))
-                    vel = round(((pos - prev_pos) * 1000.0) / elapsed, 2) if elapsed > 0 else 0.0
-                    self.quad_last_counts[cid] = pos
-                    self.quad_last_ms[cid] = now_ms
-                    pin_states[str(gpio)] = {"mode": "quadrature_a", "value": float(pos)}
-                    raw_val = float(pos)
-                    sec_val = vel
-                    channels = [
-                        {"label": "Position", "value": float(pos), "unit": "cnt"},
-                        {"label": "Velocity", "value": vel, "unit": "cnt/s"},
-                    ]
+                    prev = self.quad_last_counts.get(cid, pos)
+                    el = time.ticks_diff(now, self.quad_last_ms.get(cid, now))
+                    vel = round(((pos - prev) * 1000.0) / el, 2) if el > 0 else 0.0
+                    self.quad_last_counts[cid], self.quad_last_ms[cid] = pos, now
+                    pin_states[str(g)] = {"mode": "quadrature_a", "value": float(pos)}
+                    raw, sec = float(pos), vel
+                    chs = [{"label": "Position", "value": float(pos), "unit": "cnt"}, {"label": "Velocity", "value": vel, "unit": "cnt/s"}]
                 elif mode == "quadrature_b":
-                    pin_states[str(gpio)] = {"mode": "quadrature_b", "value": float(handle.value())}
+                    pin_states[str(g)] = {"mode": "quadrature_b", "value": float(h.value())}
                 elif mode == "digital_in":
-                    v = handle.value()
-                    pin_states[str(gpio)] = {"mode": "digital_in", "value": float(v)}
-                    if raw_val is None:
-                        raw_val = float(v)
+                    v = float(h.value())
+                    pin_states[str(g)] = {"mode": "digital_in", "value": v}
+                    if raw is None:
+                        raw = v
                 elif mode == "digital_out":
-                    v = handle.value()
-                    pin_states[str(gpio)] = {"mode": "digital_out", "value": float(v)}
+                    pin_states[str(g)] = {"mode": "digital_out", "value": float(h.value())}
                 elif mode == "pwm":
-                    pct = round((handle.duty_u16() / 65535.0) * 100.0, 1)
-                    pin_states[str(gpio)] = {"mode": "pwm", "value": pct}
+                    pct = round((h.duty_u16() / 65535.0) * 100.0, 1)
+                    pin_states[str(g)] = {"mode": "pwm", "value": pct}
                     if kind in ("fan_controller", "pwm_output"):
                         val = self.setpoints.get(cid, pct)
                 elif mode == "pulse_in":
-                    elapsed = time.ticks_diff(now_ms, self.last_pulse_ms.get(gpio, now_ms))
-                    pulses = self.pulse_counts.get(gpio, 0)
-                    self.pulse_counts[gpio] = 0
-                    self.last_pulse_ms[gpio] = now_ms
-                    rpm = 0.0
-                    if elapsed > 0:
-                        rpm = round((pulses / 2.0) * (60000.0 / elapsed), 1)
-                    pin_states[str(gpio)] = {"mode": "pulse_in", "value": rpm}
-                    sec_val = rpm
+                    el = time.ticks_diff(now, self.last_pulse_ms.get(g, now))
+                    ps = self.pulse_counts.get(g, 0)
+                    self.pulse_counts[g] = 0
+                    self.last_pulse_ms[g] = now
+                    rpm = round((ps / 2.0) * (60000.0 / el), 1) if el > 0 else 0.0
+                    pin_states[str(g)] = {"mode": "pulse_in", "value": rpm}
+                    sec = rpm
                 elif mode == "pulse_counter":
-                    elapsed = time.ticks_diff(now_ms, self.last_pulse_ms.get(gpio, now_ms))
-                    pulses = self.pulse_counts.get(gpio, 0)
-                    self.pulse_counts[gpio] = 0
-                    self.last_pulse_ms[gpio] = now_ms
-                    total = self.total_pulses.get(gpio, 0)
-                    hz = round((pulses * 1000.0) / elapsed, 3) if elapsed > 0 else 0.0
-                    is_rain = ("rain" in ident) or ("bucket" in ident) or (role in ("rain_tip", "rain"))
-                    if is_rain:
-                        pin_states[str(gpio)] = {"mode": "pulse_counter", "value": float(total)}
-                        raw_val = float(total)
-                        sec_val = float(total)
-                        channels.insert(0, {"label": "Tips Total", "value": float(total), "unit": "tips"})
-                        channels.append({"label": "Interval", "value": float(pulses), "unit": "tips"})
+                    el = time.ticks_diff(now, self.last_pulse_ms.get(g, now))
+                    ps = self.pulse_counts.get(g, 0)
+                    self.pulse_counts[g] = 0
+                    self.last_pulse_ms[g] = now
+                    tot = self.total_pulses.get(g, 0)
+                    hz = round((ps * 1000.0) / el, 3) if el > 0 else 0.0
+                    if "rain" in ident or "bucket" in ident or role in ("rain_tip", "rain"):
+                        pin_states[str(g)] = {"mode": "pulse_counter", "value": float(tot)}
+                        raw = sec = float(tot)
+                        chs.insert(0, {"label": "Tips Total", "value": float(tot), "unit": "tips"})
+                        chs.append({"label": "Interval", "value": float(ps), "unit": "tips"})
                     else:
-                        pin_states[str(gpio)] = {"mode": "pulse_counter", "value": hz}
-                        raw_val = hz
-                        channels.insert(0, {"label": "Wind Freq", "value": hz, "unit": "Hz"})
-                        channels.append({"label": "Total Pulses", "value": float(total), "unit": "cnt"})
+                        pin_states[str(g)] = {"mode": "pulse_counter", "value": hz}
+                        raw = hz
+                        chs.insert(0, {"label": "Wind Freq", "value": hz, "unit": "Hz"})
+                        chs.append({"label": "Total Pulses", "value": float(tot), "unit": "cnt"})
                 elif mode in ("uart_tx", "uart_rx"):
-                    if raw_val is not None:
-                        pin_states[str(gpio)] = {"mode": mode, "value": raw_val}
+                    if raw is not None:
+                        pin_states[str(g)] = {"mode": mode, "value": raw}
                 elif mode == "ultrasonic_1pin":
-                    # 3-pin single-wire ultrasonic ranger (RadioShack 276-0342 / 02A14, Parallax PING))), Grove)
                     try:
-                        handle.init(machine.Pin.OUT)
-                        handle.value(0)
+                        h.init(machine.Pin.OUT)
+                        h.value(0)
                         time.sleep_us(2)
-                        handle.value(1)
+                        h.value(1)
                         time.sleep_us(5)
-                        handle.value(0)
-                        handle.init(machine.Pin.IN)
-                        dur_us = machine.time_pulse_us(handle, 1, 30000)
-                        if dur_us > 0:
-                            dist_cm = round(dur_us / 58.0, 1)
-                            pin_states[str(gpio)] = {"mode": "ultrasonic_1pin", "value": dist_cm}
-                            raw_val = dist_cm
+                        h.value(0)
+                        h.init(machine.Pin.IN)
+                        du = machine.time_pulse_us(h, 1, 30000)
+                        if du > 0:
+                            raw = round(du / 58.0, 1)
+                            pin_states[str(g)] = {"mode": mode, "value": raw}
                     except Exception:
                         pass
                 elif mode == "ultrasonic_echo":
-                    # 4-pin ultrasonic ranger (HC-SR04, US-100, JSN-SR04T)
                     try:
-                        trig_h = comp_handles.get("trig") or comp_handles.get("trigger")
-                        if trig_h is not None:
-                            trig_h.value(0)
+                        tr = hs.get("trig") or hs.get("trigger")
+                        if tr is not None:
+                            tr.value(0)
                             time.sleep_us(2)
-                            trig_h.value(1)
+                            tr.value(1)
                             time.sleep_us(10)
-                            trig_h.value(0)
-                        dur_us = machine.time_pulse_us(handle, 1, 30000)
-                        if dur_us > 0:
-                            dist_cm = round(dur_us / 58.0, 1)
-                            pin_states[str(gpio)] = {"mode": "ultrasonic_echo", "value": dist_cm}
-                            raw_val = dist_cm
+                            tr.value(0)
+                        du = machine.time_pulse_us(h, 1, 30000)
+                        if du > 0:
+                            raw = round(du / 58.0, 1)
+                            pin_states[str(g)] = {"mode": mode, "value": raw}
                     except Exception:
                         pass
 
-            if kind == "temperature_sensor" and raw_val is None:
+            if kind == "temperature_sensor" and raw is None:
                 try:
-                    adc4 = machine.ADC(4)
-                    volts = (adc4.read_u16() / 65535.0) * 3.3
-                    temp_c = 27.0 - (volts - 0.706) / 0.001721
-                    raw_val = round(temp_c, 2)
+                    v4 = (machine.ADC(4).read_u16() / 65535.0) * 3.3
+                    raw = round(27.0 - (v4 - 0.706) / 0.001721, 2)
                 except Exception:
                     pass
-
             if kind == "relay_switch" and val is None:
                 val = self.setpoints.get(cid, 0.0)
 
             entry = {"component_id": cid}
-            if raw_val is not None:
-                entry["raw_value"] = raw_val
+            if raw is not None:
+                entry["raw_value"] = raw
             if val is not None:
                 entry["value"] = val
-            if sec_val is not None:
-                entry["secondary_value"] = sec_val
-            if channels:
-                entry["channels"] = channels
+            if sec is not None:
+                entry["secondary_value"] = sec
+            if chs:
+                entry["channels"] = chs
             comp_readings.append(entry)
 
         return pin_states, comp_readings
 
 
-_WIFI_STATUS_NAMES = {
-    0: "IDLE (link down)",
-    1: "CONNECTING (joining AP)",
-    2: "NO_IP (associated, waiting for DHCP)",
-    3: "GOT_IP (connected)",
-    -1: "CONNECT_FAIL (check WPA2/WPA3 router setting or signal)",
-    -2: "NO_AP_FOUND (2.4 GHz SSID not found — SSID is case-sensitive, 5 GHz unsupported)",
-    -3: "WRONG_PASSWORD (incorrect Wi-Fi password)",
-}
-
-
-def _describe_wifi_status(st):
-    return _WIFI_STATUS_NAMES.get(st, "UNKNOWN (code={})".format(st))
+_WIFI_ST = {0: "IDLE", 1: "CONNECTING", 2: "NO_IP", 3: "GOT_IP", -1: "CONNECT_FAIL", -2: "NO_AP_FOUND", -3: "WRONG_PASSWORD"}
 
 
 def connect_wifi(ssid, password, hw, wdt=None):
     wlan = network.WLAN(network.STA_IF)
     wlan.active(True)
-    # Disable CYW43439 Wi-Fi power-saving sleep so DNS/TLS packets never stall at the AP
     try:
         wlan.config(pm=0xA11140)
     except Exception:
@@ -967,102 +742,79 @@ def connect_wifi(ssid, password, hw, wdt=None):
         feed_wdt(wdt)
         st = wlan.status()
         if st != last_st:
-            print("Wi-Fi: status {} — {}".format(st, _describe_wifi_status(st)))
+            print("Wi-Fi: status {} ({})".format(st, _WIFI_ST.get(st, str(st))))
             last_st = st
         if wlan.isconnected() or st == 3:
             hw.set_status_led(True)
-            # Brief settle so lwIP DHCP gateway/DNS routes are ready before first socket call
             time.sleep_ms(200)
             feed_wdt(wdt)
-            ip = wlan.ifconfig()[0]
-            try:
-                rssi = wlan.status("rssi")
-                print("Wi-Fi: connected! IP={} RSSI={} dBm".format(ip, rssi))
-            except Exception:
-                print("Wi-Fi: connected! IP={}".format(ip))
+            print("Wi-Fi: connected IP={}".format(wlan.ifconfig()[0]))
             return wlan
         if st < 0:
-            reason = "status={} ({})".format(st, _describe_wifi_status(st))
             if st == -2:
                 try:
                     feed_wdt(wdt)
-                    nets = wlan.scan()
-                    feed_wdt(wdt)
-                    near = []
-                    seen = []
-                    for n in sorted(nets, key=lambda x: -x[3]):
-                        ap_ssid = n[0].decode("utf-8", "ignore")
-                        if not ap_ssid:
-                            continue
-                        if ap_ssid not in seen and len(seen) < 6:
-                            seen.append("{} ({} dBm)".format(ap_ssid, n[3]))
-                        if ap_ssid.lower() == ssid.lower() and ap_ssid != ssid and ap_ssid not in near:
-                            near.append(ap_ssid)
-                    if near:
-                        print("Wi-Fi: HINT — found case-different 2.4 GHz SSID: {} (SSIDs are case-sensitive!)".format(", ".join(near)))
-                    if seen:
-                        print("Wi-Fi: visible 2.4 GHz networks: " + ", ".join(seen))
-                except Exception as scan_err:
-                    print("Wi-Fi: scan error:", scan_err)
-            raise RuntimeError("Wi-Fi failed: " + reason)
+                    nets = sorted(wlan.scan(), key=lambda x: -x[3])[:6]
+                    print("Wi-Fi visible:", ", ".join(n[0].decode("utf-8", "ignore") for n in nets if n[0]))
+                except Exception:
+                    pass
+            raise RuntimeError("Wi-Fi failed: status={}".format(st))
         hw.set_status_led((i % 2) == 0)
         time.sleep(0.25)
         hw.set_status_led(False)
         time.sleep(0.25)
-    final_st = wlan.status()
-    raise RuntimeError("Wi-Fi timed out: status={} ({})".format(final_st, _describe_wifi_status(final_st)))
+    raise RuntimeError("Wi-Fi timed out: status={}".format(wlan.status()))
 
 
 def apply_offline_failsafes(hw, safety_cfg):
-    """Applies configured fixed setpoints or local failsafe thermostat curves while disconnected."""
-    fallbacks = (safety_cfg or {}).get("fallbacks") or []
-    if not fallbacks:
+    fbs = (safety_cfg or {}).get("fallbacks") or []
+    if not fbs:
         return
-    _pins, readings = hw.read_telemetry()
-    sensor_vals = {}
-    for r in readings:
+    _ps, rds = hw.read_telemetry()
+    svals = {}
+    for r in rds:
         cid = r.get("component_id")
-        comp = hw.components.get(cid)
-        if not comp:
+        c = hw.components.get(cid)
+        if not c:
             continue
-        cfg = comp.get("config", {})
-        if "raw_value" in r and r["raw_value"] is not None:
-            scale = float(cfg.get("scale", 1.0))
-            offset = float(cfg.get("offset", 0.0))
-            sensor_vals[cid] = float(r["raw_value"]) * scale + offset
-        elif "value" in r and r["value"] is not None:
-            sensor_vals[cid] = float(r["value"])
-
-    for fb in fallbacks:
+        cfg = c.get("config", {})
+        if r.get("raw_value") is not None:
+            svals[cid] = float(r["raw_value"]) * float(cfg.get("scale", 1.0)) + float(cfg.get("offset", 0.0))
+        elif r.get("value") is not None:
+            svals[cid] = float(r["value"])
+    for fb in fbs:
         cid = fb.get("component_id")
-        mode = fb.get("mode", "hold_last")
         if not cid or cid not in hw.components:
             continue
-        if mode == "fixed_setpoint" and fb.get("fixed_value") is not None:
+        m = fb.get("mode", "hold_last")
+        if m == "fixed_setpoint" and fb.get("fixed_value") is not None:
             hw.apply_setpoint(cid, float(fb["fixed_value"]))
-        elif mode == "local_thermostat":
-            src = fb.get("sensor_component_id")
-            pts = fb.get("curve_points") or []
-            if src in sensor_vals and pts:
-                out_sp = eval_local_curve(sensor_vals[src], pts)
-                hw.apply_setpoint(cid, out_sp)
+        elif m == "local_thermostat":
+            src, pts = fb.get("sensor_component_id"), fb.get("curve_points") or []
+            if src in svals and pts:
+                hw.apply_setpoint(cid, eval_local_curve(svals[src], pts))
 
 
 def apply_ota_files(files_dict):
-    for fname, content in files_dict.items():
-        if fname not in ("main.py", "ws_client.py", "drivers.py"):
+    for fn, content in files_dict.items():
+        if fn not in ("main.py", "ws_client.py", "drivers.py"):
             continue
-        tmp = fname + ".tmp"
+        tmp = fn + ".tmp"
         with open(tmp, "w") as f:
             f.write(content)
         try:
-            os.remove(fname)
+            os.remove(fn)
         except OSError:
             pass
-        os.rename(tmp, fname)
+        os.rename(tmp, fn)
 
 
 def run():
+    gc.collect()
+    try:
+        gc.threshold(gc.mem_free() // 4 + gc.mem_alloc())
+    except Exception:
+        pass
     hw = HardwareManager()
     boot_ms = time.ticks_ms()
     reset_reason = detect_reset_reason()
@@ -1078,18 +830,19 @@ def run():
     board_type = cfg.get("board_type") or detect_board_type()
     telemetry_ms = int(cfg.get("telemetry_interval_ms", 2000))
     cfg = None
-    print(
-        "MCUHive Agent {} booting (device={}, site={}, board={}, reset={}, boot=#{})".format(
-            FIRMWARE_VERSION, device_id, site_id, board_type, reset_reason, boot_count
-        )
-    )
 
-    # Restore saved components & safety config from flash immediately so offline cold-boots remain safe
+    print("MCUHive Agent {} booting (device={}, site={}, board={}, reset={}, boot=#{})".format(
+        FIRMWARE_VERSION, device_id, site_id, board_type, reset_reason, boot_count
+    ))
+
+    # Load saved safety & telemetry rate, but defer hw.apply_config() until AFTER first TLS handshake
+    # (or offline failsafe timeout) so mbedTLS gets a pristine, unfragmented RP2040 heap!
     safety_cfg = {"watchdog_enabled": True, "watchdog_timeout_ms": 8000, "offline_timeout_s": 30, "fallbacks": []}
+    cached_comps = None
     cached = load_local_failsafe()
     if cached:
         if cached.get("components"):
-            hw.apply_config(cached["components"])
+            cached_comps = cached["components"]
         if cached.get("safety"):
             safety_cfg = cached["safety"]
         if cached.get("telemetry_interval_ms") is not None:
@@ -1100,15 +853,11 @@ def run():
     cached = None
     gc.collect()
 
-    # Brief USB/REPL startup grace window before networking starts
-    # so re-flashing over WebSerial or interrupting via Ctrl-C can stop cleanly first.
     for i in range(10):
         hw.set_status_led((i % 2) == 0)
         time.sleep(0.25)
     hw.set_status_led(False)
 
-    # Defer arming the RP2040 hardware watchdog until after the initial Wi-Fi + TLS handshake
-    # succeeds (or after 45 s offline), so a slow DNS/TLS handshake can never cause a boot loop!
     wdt = None
 
     def _ensure_wdt():
@@ -1117,15 +866,14 @@ def run():
             return wdt
         if safety_cfg.get("watchdog_enabled", True):
             try:
-                # RP2040 hardware WDT maximum timeout is 8388 ms
                 wdt_ms = max(1000, min(8300, int(safety_cfg.get("watchdog_timeout_ms", 8000))))
                 wdt = machine.WDT(timeout=wdt_ms)
-                print("MCUHive hardware watchdog armed:", wdt_ms, "ms")
+                print("MCUHive WDT armed:", wdt_ms, "ms")
             except Exception as e:
-                print("Watchdog unavailable:", e)
+                print("WDT unavailable:", e)
         return wdt
 
-    last_server_comm_ms = time.ticks_ms()
+    last_comm_ms = time.ticks_ms()
     failsafe_active = False
 
     while True:
@@ -1139,22 +887,24 @@ def run():
             except Exception:
                 rssi = -55
 
+            # Free driver module bytecode right before TLS handshake so mbedTLS always has huge contiguous RAM!
+            if server_url.startswith("wss://"):
+                _unload_drivers()
             gc.collect()
             print("Hub: connecting to {} (site={}, free RAM: {} B)...".format(server_url, site_id, gc.mem_free()))
-            # If hardware WDT is already armed (reconnect path), run a bounded Timer feeder
-            # (at most 4 feeds @ 2.5 s) so a slow TLS handshake on weak Wi-Fi cannot reboot the Pico.
+
             conn_timer = None
             if wdt is not None:
                 try:
-                    rem_feeds = [4]
+                    rem = [4]
 
-                    def _conn_wdt_cb(_t):
-                        if rem_feeds[0] > 0:
-                            rem_feeds[0] -= 1
+                    def _wcb(_t):
+                        if rem[0] > 0:
+                            rem[0] -= 1
                             feed_wdt(wdt)
 
                     conn_timer = machine.Timer(-1)
-                    conn_timer.init(period=2500, mode=machine.Timer.PERIODIC, callback=_conn_wdt_cb)
+                    conn_timer.init(period=2500, mode=machine.Timer.PERIODIC, callback=_wcb)
                 except Exception:
                     conn_timer = None
             try:
@@ -1165,6 +915,7 @@ def run():
                         conn_timer.deinit()
                     except Exception:
                         pass
+
             uptime_s = max(0, time.ticks_diff(time.ticks_ms(), boot_ms) // 1000)
             ws.send_text(json.dumps({
                 "type": "hello",
@@ -1181,140 +932,106 @@ def run():
                 "free_mem_bytes": gc.mem_free(),
             }))
             print("Hub: WebSocket connected! Sent hello as '{}' (free RAM: {} B)".format(device_id, gc.mem_free()))
-            last_server_comm_ms = time.ticks_ms()
+            last_comm_ms = time.ticks_ms()
             failsafe_active = False
+            last_tx = last_fast = last_comm_ms
 
-            last_tx = time.ticks_ms()
-            last_fast = last_tx
             while True:
                 feed_wdt(wdt)
-                now_loop = time.ticks_ms()
-                if time.ticks_diff(now_loop, last_fast) >= 80:
-                    last_fast = now_loop
+                now_l = time.ticks_ms()
+                if time.ticks_diff(now_l, last_fast) >= 80:
+                    last_fast = now_l
                     hw.tick_fast(wdt)
                 msg = ws.recv_text()
                 if msg:
-                    last_server_comm_ms = time.ticks_ms()
+                    last_comm_ms = time.ticks_ms()
                     data = json.loads(msg)
-                    mtype = data.get("type")
-                    if mtype == "sync_config":
+                    mt = data.get("type")
+                    if mt == "sync_config":
                         comps = data.get("components", [])
+                        cached_comps = None
                         hw.apply_config(comps)
-                        if "safety" in data and data["safety"]:
+                        if data.get("safety"):
                             safety_cfg = data["safety"]
-                        if "telemetry_interval_ms" in data and data["telemetry_interval_ms"] is not None:
+                        if data.get("telemetry_interval_ms") is not None:
                             try:
-                                new_ms = max(150, min(60000, int(data["telemetry_interval_ms"])))
-                                if new_ms != telemetry_ms:
-                                    telemetry_ms = new_ms
+                                nm = max(150, min(60000, int(data["telemetry_interval_ms"])))
+                                if nm != telemetry_ms:
+                                    telemetry_ms = nm
                                     last_tx = time.ticks_add(time.ticks_ms(), -telemetry_ms)
                             except Exception:
                                 pass
                         save_local_failsafe(comps, safety_cfg, telemetry_ms)
-                        print("Hub: synced {} component(s) (poll={} ms).".format(len(comps), telemetry_ms))
+                        print("Hub: synced {} component(s) (poll={} ms, free={} B)".format(len(comps), telemetry_ms, gc.mem_free()))
                         _ensure_wdt()
-                    elif mtype == "command":
+                    elif mt == "command":
                         cid = data.get("component_id")
-                        action = data.get("action")
-                        cmd_id = data.get("command_id", "")
-                        ok = False
-                        if action == "set_setpoint" and cid:
-                            ok = hw.apply_setpoint(cid, float(data.get("value", 0.0)))
-                        ws.send_text(json.dumps({
-                            "type": "ack",
-                            "command_id": cmd_id,
-                            "ok": ok,
-                        }))
+                        ok = hw.apply_setpoint(cid, float(data.get("value", 0.0))) if (data.get("action") == "set_setpoint" and cid) else False
+                        ws.send_text(json.dumps({"type": "ack", "command_id": data.get("command_id", ""), "ok": ok}))
                         last_tx = time.ticks_add(time.ticks_ms(), -telemetry_ms)
-                    elif mtype == "scan_i2c":
-                        req_id = data.get("request_id", "")
+                    elif mt == "scan_i2c":
+                        rid = data.get("request_id", "")
                         try:
-                            addrs = drivers.scan_i2c_bus(data.get("sda_gpio", 0), data.get("scl_gpio", 1)) if drivers else []
-                            ws.send_text(json.dumps({
-                                "type": "i2c_scan_result",
-                                "request_id": req_id,
-                                "addresses": addrs,
-                                "error": None,
-                            }))
+                            drv = _get_drivers()
+                            addrs = drv.scan_i2c_bus(data.get("sda_gpio", 0), data.get("scl_gpio", 1)) if drv else []
+                            ws.send_text(json.dumps({"type": "i2c_scan_result", "request_id": rid, "addresses": addrs, "error": None}))
                         except Exception as e:
-                            ws.send_text(json.dumps({
-                                "type": "i2c_scan_result",
-                                "request_id": req_id,
-                                "addresses": [],
-                                "error": str(e),
-                            }))
-                    elif mtype == "pin_test":
-                        req_id = data.get("request_id", "")
+                            ws.send_text(json.dumps({"type": "i2c_scan_result", "request_id": rid, "addresses": [], "error": str(e)}))
+                    elif mt == "pin_test":
+                        rid = data.get("request_id", "")
                         g = int(data.get("gpio", 0))
                         try:
-                            val = drivers.run_pin_test(g, data.get("mode", "read"), data.get("value"), data.get("duration_ms")) if drivers else None
-                            ws.send_text(json.dumps({
-                                "type": "pin_test_result",
-                                "request_id": req_id,
-                                "gpio": g,
-                                "ok": True,
-                                "value": val,
-                                "error": None,
-                            }))
+                            drv = _get_drivers()
+                            v = drv.run_pin_test(g, data.get("mode", "read"), data.get("value"), data.get("duration_ms")) if drv else None
+                            ws.send_text(json.dumps({"type": "pin_test_result", "request_id": rid, "gpio": g, "ok": True, "value": v, "error": None}))
                         except Exception as e:
-                            ws.send_text(json.dumps({
-                                "type": "pin_test_result",
-                                "request_id": req_id,
-                                "gpio": g,
-                                "ok": False,
-                                "value": None,
-                                "error": str(e),
-                            }))
-                    elif mtype == "ota_chunk":
-                        cmd_id = data.get("command_id", "")
+                            ws.send_text(json.dumps({"type": "pin_test_result", "request_id": rid, "gpio": g, "ok": False, "value": None, "error": str(e)}))
+                    elif mt == "ota_chunk":
+                        cid = data.get("command_id", "")
                         feed_wdt(wdt)
                         try:
-                            fname = data.get("filename", "")
-                            if fname not in ("main.py", "ws_client.py", "drivers.py"):
-                                raise ValueError("Invalid OTA filename")
-                            mode = "a" if data.get("append") else "w"
-                            with open(fname + ".ota", mode) as f:
+                            fn = data.get("filename", "")
+                            if fn not in ("main.py", "ws_client.py", "drivers.py"):
+                                raise ValueError("Bad OTA file")
+                            with open(fn + ".ota", "a" if data.get("append") else "w") as f:
                                 f.write(data.get("data", ""))
                             gc.collect()
-                            ws.send_text(json.dumps({"type": "ack", "command_id": cmd_id, "ok": True}))
+                            ws.send_text(json.dumps({"type": "ack", "command_id": cid, "ok": True}))
                         except Exception as e:
-                            ws.send_text(json.dumps({"type": "ack", "command_id": cmd_id, "ok": False, "error": str(e)}))
-                    elif mtype == "ota_commit":
-                        cmd_id = data.get("command_id", "")
+                            ws.send_text(json.dumps({"type": "ack", "command_id": cid, "ok": False, "error": str(e)}))
+                    elif mt == "ota_commit":
+                        cid = data.get("command_id", "")
                         feed_wdt(wdt)
                         try:
-                            files_list = data.get("files", [])
-                            for fname in files_list:
-                                if fname not in ("main.py", "ws_client.py", "drivers.py"):
+                            fl = data.get("files", [])
+                            for fn in fl:
+                                if fn in ("main.py", "ws_client.py", "drivers.py") and os.stat(fn + ".ota")[6] <= 0:
+                                    raise OSError("Empty OTA: " + fn)
+                            for fn in fl:
+                                if fn not in ("main.py", "ws_client.py", "drivers.py"):
                                     continue
-                                if os.stat(fname + ".ota")[6] <= 0:
-                                    raise OSError("Empty OTA file: " + fname)
-                            for fname in files_list:
-                                if fname not in ("main.py", "ws_client.py", "drivers.py"):
-                                    continue
-                                tmp = fname + ".ota"
                                 try:
-                                    os.remove(fname)
+                                    os.remove(fn)
                                 except OSError:
                                     pass
-                                os.rename(tmp, fname)
-                            ws.send_text(json.dumps({"type": "ack", "command_id": cmd_id, "ok": True}))
+                                os.rename(fn + ".ota", fn)
+                            ws.send_text(json.dumps({"type": "ack", "command_id": cid, "ok": True}))
                             ws.close()
                             time.sleep(0.5)
                             machine.reset()
                         except Exception as e:
-                            ws.send_text(json.dumps({"type": "ack", "command_id": cmd_id, "ok": False, "error": str(e)}))
-                    elif mtype == "ota_update":
-                        cmd_id = data.get("command_id", "")
+                            ws.send_text(json.dumps({"type": "ack", "command_id": cid, "ok": False, "error": str(e)}))
+                    elif mt == "ota_update":
+                        cid = data.get("command_id", "")
                         try:
                             apply_ota_files(data.get("files", {}))
-                            ws.send_text(json.dumps({"type": "ack", "command_id": cmd_id, "ok": True}))
+                            ws.send_text(json.dumps({"type": "ack", "command_id": cid, "ok": True}))
                             ws.close()
                             time.sleep(0.5)
                             machine.reset()
                         except Exception as e:
-                            ws.send_text(json.dumps({"type": "ack", "command_id": cmd_id, "ok": False, "error": str(e)}))
-                    elif mtype == "ping":
+                            ws.send_text(json.dumps({"type": "ack", "command_id": cid, "ok": False, "error": str(e)}))
+                    elif mt == "ping":
                         ws.send_text(json.dumps({"type": "pong"}))
 
                 now = time.ticks_ms()
@@ -1325,30 +1042,37 @@ def run():
                         rssi = wlan.status("rssi")
                     except Exception:
                         rssi = None
-                    pin_states, comp_readings = hw.read_telemetry(wdt)
-                    uptime_s = max(0, time.ticks_diff(now, boot_ms) // 1000)
+                    ps, cr = hw.read_telemetry(wdt)
                     ws.send_text(json.dumps({
                         "type": "telemetry",
                         "rssi": rssi,
-                        "uptime_s": uptime_s,
+                        "uptime_s": max(0, time.ticks_diff(now, boot_ms) // 1000),
                         "free_mem_bytes": gc.mem_free(),
                         "failsafe_active": failsafe_active,
-                        "pin_states": pin_states,
-                        "components": comp_readings,
+                        "pin_states": ps,
+                        "components": cr,
                     }))
         except (WebSocketClosed, Exception) as e:
             print("MCUHive connection interrupted ({}): {}".format(type(e).__name__, e))
             hw.set_status_led(False)
             if ws:
                 ws.close()
-            # Evaluate disconnected failsafe states if offline longer than configured timeout
-            offline_ms = int(safety_cfg.get("offline_timeout_s", 30)) * 1000
+            gc.collect()
+            if getattr(e, "args", None) and e.args and e.args[0] == 12:
+                try:
+                    import micropython
+                    micropython.mem_info()
+                except Exception:
+                    pass
+            off_ms = int(safety_cfg.get("offline_timeout_s", 30)) * 1000
             for _ in range(3):
                 feed_wdt(wdt)
-                if time.ticks_diff(time.ticks_ms(), last_server_comm_ms) >= offline_ms:
+                if time.ticks_diff(time.ticks_ms(), last_comm_ms) >= off_ms:
                     _ensure_wdt()
+                    if not hw.components and cached_comps:
+                        hw.apply_config(cached_comps)
                     if not failsafe_active:
-                        print("MCUHive entering autonomous edge failsafe mode!")
+                        print("MCUHive entering offline edge failsafe!")
                     failsafe_active = True
                     apply_offline_failsafes(hw, safety_cfg)
                 time.sleep(1)
