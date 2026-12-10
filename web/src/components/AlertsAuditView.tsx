@@ -289,7 +289,7 @@ export const AlertsAuditView: React.FC<AlertsAuditViewProps> = ({
 
       {/* SUBTAB 2: ALERT RULES & NOTIFICATION CHANNELS */}
       {subTab === 'rules' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 16 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 340px), 1fr))', gap: 16 }}>
           {/* Alert Rules Column */}
           <div className="card" style={{ padding: 16 }}>
             <h3 style={{ margin: '0 0 12px', fontSize: 15 }}>Alert Trigger Rules</h3>

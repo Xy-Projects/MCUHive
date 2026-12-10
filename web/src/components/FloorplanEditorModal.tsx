@@ -183,12 +183,7 @@ export const FloorplanEditorModal: React.FC<FloorplanEditorModalProps> = ({
               zones.map((z, idx) => (
                 <div
                   key={z.id}
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1.4fr 74px 74px 74px 74px 44px 32px',
-                    gap: 8,
-                    alignItems: 'end',
-                  }}
+                  className="floorplan-zone-row"
                 >
                   <div className="field">
                     <label>Room Name</label>

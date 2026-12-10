@@ -9,11 +9,13 @@ import {
   Globe,
   LogOut,
   Map as MapIcon,
+  Menu,
   PanelRightOpen,
   Plus,
   Settings,
   Sparkles,
   Users,
+  X,
 } from 'lucide-react';
 import { api, connectUiWebSocket } from './api';
 import { AdminUsersModal } from './components/AdminUsersModal';
@@ -83,7 +85,20 @@ export default function App() {
 
   const [tab, setTab] = useState<TopTab>('map');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 900 : false,
+  );
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 900px)');
+    const onChange = () => setIsMobile(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
 
@@ -487,6 +502,14 @@ export default function App() {
 
   const onlineInSite = siteDevices.filter((d) => d.online).length;
   const canProvisionInActiveSite = Boolean(activeSite?.permissions.can_configure);
+  const unreadAlertCount = siteAlerts.filter(
+    (a) => !a.acknowledged && (!activeSite || a.site_id === activeSite.id),
+  ).length;
+  const switchTab = (next: TopTab) => {
+    setTab(next);
+    setMobileInspectorOpen(false);
+    setMobileMenuOpen(false);
+  };
 
   return (
     <div className="app-shell">
@@ -605,7 +628,7 @@ export default function App() {
             href="https://ko-fi.com/xyprojects"
             target="_blank"
             rel="noopener noreferrer"
-            className="btn btn-sm kofi-btn"
+            className="btn btn-sm kofi-btn desktop-only"
             title="Support MCUHive on Ko-fi"
           >
             <Coffee size={13} />
@@ -615,7 +638,8 @@ export default function App() {
           <div className="hub-pill mono" title="Live WebSocket link to MCUHive hub">
             <span className={`status-dot ${wsConnected ? 'online' : 'offline'}`} />
             <span>
-              {onlineInSite}/{siteDevices.length} Online
+              {onlineInSite}/{siteDevices.length}
+              <span className="desktop-only-inline"> Online</span>
             </span>
           </div>
 
@@ -628,7 +652,7 @@ export default function App() {
 
           {user.is_owner && (
             <button
-              className="btn btn-sm"
+              className="btn btn-sm desktop-only"
               onClick={() => setShowAdminUsers(true)}
               title="Manage users and per-site / per-device permissions"
             >
@@ -638,14 +662,14 @@ export default function App() {
           )}
 
           {canProvisionInActiveSite && (
-            <button className="btn btn-sm btn-primary" onClick={() => setShowProvision(true)}>
+            <button className="btn btn-sm btn-primary desktop-only" onClick={() => setShowProvision(true)}>
               <Plus size={14} />
               Adopt Pico
             </button>
           )}
 
           <button
-            className="btn btn-sm btn-ghost"
+            className="btn btn-sm btn-ghost desktop-only"
             onClick={handleLogout}
             title={`Signed in as ${user.display_name} (@${user.username}) — click to sign out`}
           >
@@ -654,6 +678,86 @@ export default function App() {
             </span>
             <LogOut size={13} />
           </button>
+
+          {/* Compact Mobile Overflow Menu */}
+          <div className="mobile-menu-wrap mobile-only">
+            <button
+              type="button"
+              className="btn btn-icon"
+              aria-label="Open menu"
+              onClick={() => setMobileMenuOpen((o) => !o)}
+            >
+              {mobileMenuOpen ? <X size={16} /> : <Menu size={16} />}
+            </button>
+            {mobileMenuOpen && (
+              <div className="mobile-menu-popover">
+                <div className="mobile-menu-user">
+                  <strong>{user.display_name}</strong>
+                  <span className="mono">@{user.username}</span>
+                </div>
+                {canProvisionInActiveSite && (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ width: '100%', justifyContent: 'flex-start' }}
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setShowProvision(true);
+                    }}
+                  >
+                    <Plus size={14} /> Adopt Pico
+                  </button>
+                )}
+                {user.is_owner && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ width: '100%', justifyContent: 'flex-start' }}
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        setShowSiteSettings(true);
+                      }}
+                    >
+                      <Settings size={14} /> Site Settings
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ width: '100%', justifyContent: 'flex-start' }}
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        setShowAdminUsers(true);
+                      }}
+                    >
+                      <Users size={14} /> Manage Users
+                    </button>
+                  </>
+                )}
+                <a
+                  href="https://ko-fi.com/xyprojects"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn kofi-btn"
+                  style={{ width: '100%', justifyContent: 'flex-start' }}
+                  onClick={() => setMobileMenuOpen(false)}
+                >
+                  <Coffee size={14} /> Support on Ko-fi
+                </a>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ width: '100%', justifyContent: 'flex-start', color: 'var(--rose)' }}
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    handleLogout();
+                  }}
+                >
+                  <LogOut size={14} /> Sign Out
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -661,25 +765,57 @@ export default function App() {
       <main className="workspace" style={{ position: 'relative' }}>
         {tab === 'map' && (
           <>
-            <DeviceMap
-              site={activeSite}
-              devices={siteDevices}
-              groups={siteGroups}
-              selectedId={selectedDevice?.id ?? null}
-              canSeedDemo={user.is_owner}
-              onSelect={(id) => {
-                setSelectedId(id);
-                setSidebarCollapsed(false);
-              }}
-              onMoveDevice={handleMoveDevice}
-              onOpenProvision={() => setShowProvision(true)}
-              onOpenFloorplan={() => setShowFloorplan(true)}
-              onOpenGroups={() => setShowGroups(true)}
-              onQuickGroupAction={handleQuickGroupAction}
-              onSeedDemo={handleSeedDemo}
-              seedingDemo={seedingDemo}
-            />
-            {sidebarCollapsed ? (
+            {(!isMobile || !mobileInspectorOpen) && (
+              <DeviceMap
+                site={activeSite}
+                devices={siteDevices}
+                groups={siteGroups}
+                selectedId={selectedDevice?.id ?? null}
+                canSeedDemo={user.is_owner}
+                onSelect={(id) => {
+                  setSelectedId(id);
+                  setSidebarCollapsed(false);
+                  if (isMobile) setMobileInspectorOpen(true);
+                }}
+                onMoveDevice={handleMoveDevice}
+                onOpenProvision={() => setShowProvision(true)}
+                onOpenFloorplan={() => setShowFloorplan(true)}
+                onOpenGroups={() => setShowGroups(true)}
+                onQuickGroupAction={handleQuickGroupAction}
+                onSeedDemo={handleSeedDemo}
+                seedingDemo={seedingDemo}
+              />
+            )}
+            {isMobile ? (
+              mobileInspectorOpen && (
+                <DevicePanel
+                  device={selectedDevice}
+                  siteTelemetryMs={activeSite?.telemetry_interval_ms}
+                  catalog={catalog}
+                  validGpios={validGpios}
+                  telemetry={selectedDevice ? telemetryByDevice[selectedDevice.id] ?? [] : []}
+                  trendWindow={trendWindow}
+                  onTrendWindowChange={setTrendWindow}
+                  onSendCommand={handleSendCommand}
+                  onAddComponent={(dev) => setWizardTarget({ device: dev, editing: null })}
+                  onEditComponent={(dev, comp) => setWizardTarget({ device: dev, editing: comp })}
+                  onDeleteComponent={handleDeleteComponent}
+                  onUpdateDeviceMeta={handleUpdateDeviceMeta}
+                  onDeleteDevice={(id) => {
+                    handleDeleteDevice(id);
+                    setMobileInspectorOpen(false);
+                  }}
+                  onReplaceDevice={(dev) => {
+                    setReplaceTarget(dev);
+                    setShowProvision(true);
+                  }}
+                  onDeviceUpdated={(updated) => {
+                    setDevices((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+                  }}
+                  onMobileBack={() => setMobileInspectorOpen(false)}
+                />
+              )
+            ) : sidebarCollapsed ? (
               <button
                 type="button"
                 className="btn btn-sm"
@@ -839,6 +975,57 @@ export default function App() {
           />
         )}
       </main>
+
+      {/* Mobile Bottom Tab Bar (Native PWA Navigation) */}
+      <nav className="mobile-bottom-nav" aria-label="Mobile Navigation">
+        <button
+          type="button"
+          className={`mobile-nav-btn ${tab === 'map' ? 'active' : ''}`}
+          onClick={() => switchTab('map')}
+        >
+          <MapIcon size={18} />
+          <span>Devices</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${tab === 'trends' ? 'active' : ''}`}
+          onClick={() => switchTab('trends')}
+        >
+          <Activity size={18} />
+          <span>Trends</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${tab === 'automation' ? 'active' : ''}`}
+          onClick={() => switchTab('automation')}
+        >
+          <GitBranch size={18} />
+          <span>Rules</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${tab === 'alerts' ? 'active' : ''}`}
+          onClick={() => switchTab('alerts')}
+        >
+          <span className="mobile-nav-icon-wrap">
+            <Bell size={18} />
+            {unreadAlertCount > 0 && (
+              <span className="mobile-nav-badge mono">
+                {unreadAlertCount > 9 ? '9+' : unreadAlertCount}
+              </span>
+            )}
+          </span>
+          <span>Alerts</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${tab === 'catalog' ? 'active' : ''}`}
+          onClick={() => switchTab('catalog')}
+        >
+          <BookOpen size={18} />
+          <span>Catalog</span>
+        </button>
+      </nav>
 
       {/* Modals */}
       {showSiteSettings && user.is_owner && (

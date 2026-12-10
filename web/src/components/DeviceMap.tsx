@@ -1,9 +1,12 @@
 import React, { useRef, useState } from 'react';
 import {
+  ChevronRight,
   Cpu,
   Fan,
   Image,
   Layers,
+  LayoutList,
+  Map as MapIcon,
   Move,
   Plus,
   Power,
@@ -46,6 +49,7 @@ export const DeviceMap: React.FC<DeviceMapProps> = ({
   seedingDemo,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const [mobileView, setMobileView] = useState<'list' | 'map'>('list');
   const [dragState, setDragState] = useState<{
     id: string;
     x: number;
@@ -85,22 +89,222 @@ export const DeviceMap: React.FC<DeviceMapProps> = ({
     return { x: dev.map_x, y: dev.map_y };
   };
 
-  return (
-    <div
-      className="map-stage"
-      ref={stageRef}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-    >
-      <div className="map-toolbar">
-        <div className="map-hint">
-          <Move size={13} />
-          <span>
-            <strong>{site?.name ?? 'Site'}</strong> · Click any Pi to inspect pins & controls
-            {site?.permissions.can_configure ? ' · Drag nodes to arrange map' : ''}
+  const renderDeviceChips = (dev: Device) =>
+    dev.components.length === 0 ? (
+      <span className="metric-chip" style={{ color: 'var(--text-muted)', fontWeight: 400 }}>
+        No hardware mapped yet
+      </span>
+    ) : (
+      dev.components.map((comp) => {
+        if (comp.kind === 'temperature_sensor') {
+          return (
+            <span key={comp.id} className="metric-chip temp mono">
+              <Thermometer size={11} />
+              {comp.state.value != null ? `${comp.state.value.toFixed(1)}${comp.config.unit}` : '—'}
+            </span>
+          );
+        }
+        if (comp.kind === 'fan_controller') {
+          const pct = comp.state.setpoint ?? comp.state.value;
+          return (
+            <span key={comp.id} className="metric-chip fan mono">
+              <Fan size={11} />
+              {pct != null ? `${Math.round(pct)}%` : '—'}
+              {comp.state.secondary_value != null
+                ? ` · ${Math.round(comp.state.secondary_value)} RPM`
+                : ''}
+            </span>
+          );
+        }
+        if (comp.kind === 'relay_switch') {
+          const isOn = (comp.state.setpoint ?? comp.state.value ?? 0) > 0.5;
+          return (
+            <span key={comp.id} className={`metric-chip mono ${isOn ? 'relay-on' : ''}`}>
+              <Power size={11} />
+              {comp.name}: {isOn ? 'ON' : 'OFF'}
+            </span>
+          );
+        }
+        return (
+          <span key={comp.id} className="metric-chip mono">
+            {comp.name}:{' '}
+            {comp.state.value != null ? `${comp.state.value}${comp.config.unit}` : '—'}
           </span>
+        );
+      })
+    );
+
+  return (
+    <div className={`map-outer-wrap mobile-mode-${mobileView}`}>
+      {/* Mobile-First Touch Device List View (shown on <=900px when List mode active) */}
+      <div className="mobile-devices-view">
+        <div className="mobile-devices-toolbar">
+          <div className="window-pills" role="group" aria-label="View mode">
+            <button
+              type="button"
+              className={`window-pill ${mobileView === 'list' ? 'active' : ''}`}
+              onClick={() => setMobileView('list')}
+            >
+              <LayoutList size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
+              List
+            </button>
+            <button
+              type="button"
+              className={`window-pill ${mobileView === 'map' ? 'active' : ''}`}
+              onClick={() => setMobileView('map')}
+            >
+              <MapIcon size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
+              Map
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {site && (
+              <button className="btn btn-sm" onClick={onOpenGroups}>
+                <Layers size={13} />
+                Groups ({groups.length})
+              </button>
+            )}
+            {site?.permissions.can_configure && (
+              <button className="btn btn-sm btn-primary" onClick={onOpenProvision}>
+                <Plus size={13} />
+                Adopt
+              </button>
+            )}
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+
+        {groups.length > 0 && (
+          <div className="mobile-groups-strip">
+            {groups.map((grp) => (
+              <div className="group-pill-card" key={grp.id}>
+                <Layers size={13} color="var(--accent)" />
+                <strong>{grp.name}</strong>
+                <button
+                  className="btn btn-sm"
+                  style={{ padding: '4px 8px', fontSize: 11 }}
+                  onClick={() => onQuickGroupAction(grp.id, 'fan_controller', 25)}
+                >
+                  25%
+                </button>
+                <button
+                  className="btn btn-sm"
+                  style={{ padding: '4px 8px', fontSize: 11 }}
+                  onClick={() => onQuickGroupAction(grp.id, 'fan_controller', 100)}
+                >
+                  Max
+                </button>
+                <button
+                  className="btn btn-sm"
+                  style={{ padding: '4px 8px', fontSize: 11 }}
+                  onClick={() => onQuickGroupAction(grp.id, 'fan_controller', 0)}
+                >
+                  Off
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {devices.length === 0 ? (
+          <div className="map-empty-card" style={{ margin: '12px auto', width: '100%' }}>
+            <div
+              style={{
+                width: 44,
+                height: 44,
+                margin: '0 auto 10px',
+                borderRadius: 12,
+                background: 'var(--accent-soft)',
+                color: 'var(--accent)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Cpu size={22} />
+            </div>
+            <h3 style={{ margin: '0 0 6px', fontSize: 16 }}>
+              No Picos at &ldquo;{site?.name ?? 'This Site'}&rdquo; Yet
+            </h3>
+            <p style={{ margin: '0 0 14px', fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+              {site?.permissions.can_configure
+                ? 'Adopt a Pico W / Pico 2 W or load the demo fleet to explore live controls & wiring diagrams.'
+                : 'No devices are currently assigned for you to view at this site.'}
+            </p>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+              {site?.permissions.can_configure && (
+                <button className="btn btn-primary" onClick={onOpenProvision}>
+                  <Plus size={15} /> Adopt Real Pico
+                </button>
+              )}
+              {canSeedDemo && (
+                <button className="btn" onClick={onSeedDemo} disabled={seedingDemo}>
+                  <Sparkles size={15} /> {seedingDemo ? 'Loading…' : 'Load Demo Fleet'}
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="mobile-device-list">
+            {devices.map((dev) => (
+              <button
+                type="button"
+                key={dev.id}
+                className={`mobile-device-card ${dev.id === selectedId ? 'selected' : ''}`}
+                onClick={() => onSelect(dev.id)}
+              >
+                <div className="map-node-header">
+                  <div className="map-node-title">
+                    <span className={`status-dot ${dev.online ? 'online' : 'offline'}`} />
+                    <span>{dev.name}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                    <span className="board-badge">
+                      {dev.board_type === 'pico_2_w' ? 'Pico 2 W' : 'Pico W'}
+                    </span>
+                    <ChevronRight size={16} color="var(--text-muted)" />
+                  </div>
+                </div>
+                <div className="map-node-meta">
+                  <span>{dev.room}</span>
+                  <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Wifi size={11} color={dev.online ? '#10b981' : '#64748b'} />
+                    {dev.online
+                      ? dev.rssi != null
+                        ? `${dev.rssi} dBm`
+                        : 'Online'
+                      : 'Offline'}
+                  </span>
+                </div>
+                <div className="map-node-chips">{renderDeviceChips(dev)}</div>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Interactive Spatial Floorplan Canvas (always on Desktop, toggled via 'Map' on Mobile) */}
+      <div
+        className="map-stage"
+        ref={stageRef}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+      >
+        <div className="map-toolbar">
+          <div className="map-hint">
+            <Move size={13} />
+            <span>
+              <strong>{site?.name ?? 'Site'}</strong> · Click any Pi to inspect pins &amp; controls
+              {site?.permissions.can_configure ? ' · Drag nodes to arrange map' : ''}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-sm mobile-only"
+              onClick={() => setMobileView('list')}
+            >
+              <LayoutList size={13} /> List View
+            </button>
           {site && (
             <button className="btn btn-sm" onClick={onOpenGroups}>
               <Layers size={13} />
@@ -268,54 +472,7 @@ export const DeviceMap: React.FC<DeviceMapProps> = ({
               </span>
             </div>
 
-            <div className="map-node-chips">
-              {dev.components.length === 0 ? (
-                <span className="metric-chip" style={{ color: 'var(--text-muted)', fontWeight: 400 }}>
-                  No hardware mapped yet
-                </span>
-              ) : (
-                dev.components.map((comp) => {
-                  if (comp.kind === 'temperature_sensor') {
-                    return (
-                      <span key={comp.id} className="metric-chip temp mono">
-                        <Thermometer size={11} />
-                        {comp.state.value != null ? `${comp.state.value.toFixed(1)}${comp.config.unit}` : '—'}
-                      </span>
-                    );
-                  }
-                  if (comp.kind === 'fan_controller') {
-                    const pct = comp.state.setpoint ?? comp.state.value;
-                    return (
-                      <span key={comp.id} className="metric-chip fan mono">
-                        <Fan size={11} />
-                        {pct != null ? `${Math.round(pct)}%` : '—'}
-                        {comp.state.secondary_value != null
-                          ? ` · ${Math.round(comp.state.secondary_value)} RPM`
-                          : ''}
-                      </span>
-                    );
-                  }
-                  if (comp.kind === 'relay_switch') {
-                    const isOn = (comp.state.setpoint ?? comp.state.value ?? 0) > 0.5;
-                    return (
-                      <span
-                        key={comp.id}
-                        className={`metric-chip mono ${isOn ? 'relay-on' : ''}`}
-                      >
-                        <Power size={11} />
-                        {comp.name}: {isOn ? 'ON' : 'OFF'}
-                      </span>
-                    );
-                  }
-                  return (
-                    <span key={comp.id} className="metric-chip mono">
-                      {comp.name}:{' '}
-                      {comp.state.value != null ? `${comp.state.value}${comp.config.unit}` : '—'}
-                    </span>
-                  );
-                })
-              )}
-            </div>
+            <div className="map-node-chips">{renderDeviceChips(dev)}</div>
           </div>
         );
       })}
@@ -354,6 +511,7 @@ export const DeviceMap: React.FC<DeviceMapProps> = ({
           ))}
         </div>
       )}
+      </div>
     </div>
   );
 };

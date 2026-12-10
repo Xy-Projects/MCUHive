@@ -1207,7 +1207,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 260px), 1fr))',
                 gap: 10,
               }}
             >
@@ -2141,7 +2141,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                       gap: 7,
                     }}
                   >
-                    <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 110px 64px 30px', gap: 6, alignItems: 'center' }}>
+                    <div className="inline-part-row-top">
                       <input
                         className="input"
                         value={inl.name}
@@ -2173,7 +2173,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                         <Trash2 size={13} />
                       </button>
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '120px 150px 160px 1fr', gap: 6, alignItems: 'center' }}>
+                    <div className="inline-part-row-bot">
                       <select
                         className="select"
                         style={{ fontSize: 11.5 }}

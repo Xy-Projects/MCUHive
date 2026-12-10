@@ -181,7 +181,7 @@
 - [ ] **Non-Wi-Fi Pico / Pico 2 / Arduino Bridge** (USB-serial tether to host/Pi hub or W5500 Ethernet HAT support)
 - [ ] Personal API keys, TLS (`wss://` / `https://`), and per-device client certificate / mTLS support for remote sites over WAN/VPN
 - [ ] Production packaging: multi-arch Docker image (`linux/amd64`, `linux/arm64`), `docker-compose.yml`, and Raspberry Pi `systemd` installer
-- [ ] Responsive mobile-first PWA view for walking around each site while wiring boards
+- [x] Responsive mobile-first PWA view for walking around each site while wiring boards (`v0.8.4`)
 
 ### Phase 10 — Unknown Device Reverse-Engineering Pipeline & MCUHive Bench Probe Kit
 - [ ] **Recommended MCUHive Bench Probe Build (Open-Source Hardware Debug Rig)**
@@ -219,6 +219,15 @@
 ---
 
 ## Fixes & Changelog
+
+### v0.8.4 — Mobile-First PWA Redesign Across MCUHive & MCUHive-Web (2026-12-10)
+- **Feature (MCUHive Mobile-First PWA — `web/`)**:
+  - Added PWA installability (`web/public/manifest.webmanifest`, `web/public/icon.svg`, `viewport-fit=cover`, `apple-mobile-web-app-capable`, `theme-color`).
+  - Added compact mobile topbar with overflow action menu (`Adopt Pico`, `Site Settings`, `Users`, `Donate`, `Sign Out`) and a native-style fixed 5-tab **Bottom Navigation Bar** (`Devices`, `Trends`, `Rules`, `Alerts` w/ badge, `Catalog`) with iOS/Android safe-area inset padding.
+  - Added a mobile-first **Device Card List / Spatial Map** toggle in `DeviceMap.tsx` + full-screen **Device Inspector** slide view with `← Back to Devices` bar in `DevicePanel.tsx` / `App.tsx`.
+  - Added **Pan / Zoom (`Fit` / `100%` / `150%`) + Fullscreen Lightbox** controls to `VisualWiringDiagram.tsx` (defaulting to pan-friendly `100%` width on phones so pin numbers and PSU details stay sharp while wiring hardware!).
+  - Converted 29-source & 20-category catalog filter bars into sleek single-row horizontally swipeable ribbons on mobile, converted all modals (`ComponentWizard`, `ProvisionModal`, `SiteSettingsModal`, `AdminUsersModal`, `CustomCatalogModal`, `FloorplanEditorModal`) into full-viewport mobile sheets, prevented iOS auto-zoom (`16px` mobile inputs), and fixed all fixed-width grids (`minmax(min(100%, ...), 1fr)`).
+- **Feature (`MCUHive-Web` / `mcuhive.net` Mobile Redesign)**: Fixed mobile header overflow with compact actions + swipeable quick-section nav bar, stacked the Hero Mini-Dashboard preview cards vertically on phones so simulated Pico nodes never overlap, fixed `minmax(min(100%, ...), 1fr)` card grids, stacked Roadmap items cleanly, and added a mobile swipe hint on the Architecture diagram.
 
 ### v0.8.3 — RP2040 Anti-Fragmentation & Lazy-Driver Firmware (`0.8.3-mpy` / `BUG-014`) (2026-12-10)
 - **Fix (`BUG-014`)**: Fixed `OSError: [Errno 12] ENOMEM` during `wss://` TLS (`mbedtls`) handshake on RP2040 Raspberry Pi Pico W caused by `0.8.0-mpy` growing to `115.2 KB` of eagerly compiled source (`main.py` `63.1 KB` + `drivers.py` `40.9 KB` + `ws_client.py` `11.2 KB`) and running `hw.apply_config()` before `ssl.wrap_socket()`, fragmenting the 264 KB SRAM heap:

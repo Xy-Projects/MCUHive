@@ -320,7 +320,7 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
                 </button>
               </div>
               {pins.map((p, idx) => (
-                <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1fr 110px 130px 30px', gap: 8 }}>
+                <div key={idx} className="inline-part-row-top">
                   <input
                     className="input mono"
                     value={p.role}
@@ -390,7 +390,7 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
               </div>
               {companions.map((c, idx) => (
                 <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 6, borderTop: '1px dashed var(--border)' }}>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 30px', gap: 6 }}>
+                  <div className="inline-part-row-top">
                     <input
                       className="input"
                       value={c.name}

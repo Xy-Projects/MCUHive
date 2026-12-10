@@ -1,5 +1,5 @@
-import React, { useId } from 'react';
-import { AlertTriangle, ExternalLink } from 'lucide-react';
+import React, { useId, useState } from 'react';
+import { AlertTriangle, ExternalLink, Maximize2, X } from 'lucide-react';
 import type { ApplianceRetrofitPlan } from '../applianceRetrofit';
 import {
   buildSchematicGraph,
@@ -281,6 +281,10 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
   const uid = useId().replace(/:/g, '');
   const gridId = `pcbGrid_${uid}`;
   const glowId = `glowPin_${uid}`;
+  const [zoom, setZoom] = useState<'fit' | '100' | '150'>(() =>
+    typeof window !== 'undefined' && window.innerWidth <= 768 ? '100' : 'fit',
+  );
+  const [fullscreen, setFullscreen] = useState(false);
 
   const graph = buildSchematicGraph(
     title,
@@ -824,15 +828,20 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
   // ==================== 7. RENDER ====================
   return (
     <div
-      style={{
-        border: '1px solid var(--border)',
-        borderRadius: 'var(--radius-md)',
-        background: 'var(--bg-canvas)',
-        padding: compact ? 8 : 11,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 8,
-      }}
+      className={fullscreen ? 'wiring-fullscreen-shell' : undefined}
+      style={
+        fullscreen
+          ? undefined
+          : {
+              border: '1px solid var(--border)',
+              borderRadius: 'var(--radius-md)',
+              background: 'var(--bg-canvas)',
+              padding: compact ? 8 : 11,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }
+      }
     >
       {/* Header & Legend */}
       <div
@@ -852,7 +861,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
             Pico → Intermediate Modules &amp; Passives → Target
           </span>
         </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 10 }}>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 10 }}>
           <span style={{ color: '#38bdf8' }}>● Control</span>
           <span style={{ color: '#10b981' }}>● Monitor</span>
           <span style={{ color: '#f59e0b' }}>● 3.3V / Resistor</span>
@@ -865,6 +874,26 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
               <span style={{ color: '#fb7185' }}>⚡ Isolated Ext PSU</span>
             </>
           )}
+          <div className="wiring-zoom-bar" role="group" aria-label="Schematic zoom">
+            {(['fit', '100', '150'] as const).map((z) => (
+              <button
+                key={z}
+                type="button"
+                className={`wiring-zoom-btn ${zoom === z ? 'active' : ''}`}
+                onClick={() => setZoom(z)}
+              >
+                {z === 'fit' ? 'Fit' : `${z}%`}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="wiring-zoom-btn"
+              onClick={() => setFullscreen((f) => !f)}
+              title={fullscreen ? 'Exit Fullscreen' : 'Fullscreen Schematic'}
+            >
+              {fullscreen ? <X size={11} /> : <Maximize2 size={11} />}
+            </button>
+          </div>
           {datasheetUrl && (
             <a
               href={datasheetUrl}
@@ -905,34 +934,40 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
         </div>
       )}
 
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: imageUrl && !compact ? 'minmax(0, 1fr) 128px' : '1fr',
-          gap: 10,
-          alignItems: 'start',
-        }}
-      >
-        <svg
-          viewBox={`0 0 ${SVG_W} ${svgH}`}
-          style={{
-            width: '100%',
-            height: 'auto',
-            maxHeight: compact
-              ? orderedPsus.length > 0
-                ? 390
-                : 320
-              : orderedPsus.length > 0
-                ? 580
-                : 480,
-            borderRadius: 8,
-            background: '#0b1220',
-            border: '1px solid rgba(148,163,184,0.2)',
-            display: 'block',
-          }}
-          role="img"
-          aria-label={`Interactive circuit schematic for ${title}`}
-        >
+      <div className={`wiring-diagram-grid ${imageUrl && !compact && !fullscreen ? 'has-photo' : ''}`}>
+        <div className="wiring-svg-scroll">
+          {zoom !== 'fit' && (
+            <div className="wiring-pan-hint mono">← Swipe to pan schematic · tap Fit or Fullscreen →</div>
+          )}
+          <svg
+            viewBox={`0 0 ${SVG_W} ${svgH}`}
+            style={{
+              width:
+                zoom === 'fit'
+                  ? '100%'
+                  : zoom === '150'
+                    ? `${Math.round(SVG_W * 1.18)}px`
+                    : `${Math.round(SVG_W * 0.82)}px`,
+              minWidth: zoom === 'fit' ? undefined : `${Math.round(SVG_W * (zoom === '150' ? 1.18 : 0.82))}px`,
+              height: 'auto',
+              maxHeight:
+                fullscreen || zoom !== 'fit'
+                  ? undefined
+                  : compact
+                    ? orderedPsus.length > 0
+                      ? 390
+                      : 320
+                    : orderedPsus.length > 0
+                      ? 580
+                      : 480,
+              borderRadius: 8,
+              background: '#0b1220',
+              border: '1px solid rgba(148,163,184,0.2)',
+              display: 'block',
+            }}
+            role="img"
+            aria-label={`Interactive circuit schematic for ${title}`}
+          >
           <defs>
             <pattern id={gridId} width="16" height="16" patternUnits="userSpaceOnUse">
               <circle cx="2" cy="2" r="0.6" fill="rgba(148,163,184,0.14)" />
@@ -2065,9 +2100,10 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
               </g>
             );
           })()}
-        </svg>
+          </svg>
+        </div>
 
-        {imageUrl && !compact && (
+        {imageUrl && !compact && !fullscreen && (
           <div
             style={{
               display: 'flex',

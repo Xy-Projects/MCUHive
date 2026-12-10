@@ -324,8 +324,8 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           justifyContent: 'space-between',
         }}
       >
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-          <span style={{ fontSize: 11.5, color: 'var(--text-muted)', fontWeight: 600 }}>Source:</span>
+        <div className="source-pills-strip">
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)', fontWeight: 600, flexShrink: 0 }}>Source:</span>
           <button
             className={`category-pill ${source === 'All' ? 'active' : ''}`}
             onClick={() => setSource('All')}

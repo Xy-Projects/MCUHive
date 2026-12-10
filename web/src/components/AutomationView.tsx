@@ -482,10 +482,8 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
 
           {ruleType === 'curve' ? (
             <div
+              className="responsive-split-2"
               style={{
-                display: 'grid',
-                gridTemplateColumns: 'minmax(260px, 1.1fr) minmax(240px, 1fr)',
-                gap: 16,
                 background: 'var(--bg-elevated)',
                 padding: 14,
                 borderRadius: 10,
@@ -814,7 +812,7 @@ export const AutomationView: React.FC<AutomationViewProps> = ({
           No automation rules configured for <strong>{siteName}</strong> yet.
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: 14 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 320px), 1fr))', gap: 14 }}>
           {rules.map((r) => {
             const isSchedule = r.rule_type === 'schedule';
             const src = deviceLabel(r.source_device_id, r.source_component_id);

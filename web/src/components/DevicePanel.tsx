@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Cpu,
   Download,
@@ -61,6 +62,7 @@ interface DevicePanelProps {
   onReplaceDevice: (device: Device) => void;
   onDeviceUpdated?: (device: Device) => void;
   onCollapse?: () => void;
+  onMobileBack?: () => void;
 }
 
 export const DevicePanel: React.FC<DevicePanelProps> = ({
@@ -80,6 +82,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   onReplaceDevice,
   onDeviceUpdated,
   onCollapse,
+  onMobileBack,
 }) => {
   const [tab, setTab] = useState<'controls' | 'trends' | 'tools'>('controls');
   const [drawerOpen, setDrawerOpen] = useState(true);
@@ -344,6 +347,17 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
 
   return (
     <aside className="side-panel">
+      {onMobileBack && (
+        <div className="mobile-panel-backbar">
+          <button type="button" className="btn btn-sm btn-ghost" onClick={onMobileBack}>
+            <ChevronLeft size={16} />
+            <span>Back to Devices</span>
+          </button>
+          <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            {device.online ? '● Online' : '○ Offline'}
+          </span>
+        </div>
+      )}
       <div className="panel-header">
         {editingMeta ? (
           <form onSubmit={saveEditMeta} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
