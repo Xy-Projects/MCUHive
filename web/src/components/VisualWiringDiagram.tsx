@@ -3,6 +3,7 @@ import { AlertTriangle, ExternalLink } from 'lucide-react';
 import type { ApplianceRetrofitPlan } from '../applianceRetrofit';
 import {
   buildSchematicGraph,
+  type ExternalPowerSupply,
   type IntermediateBox,
   type SeriesPart,
 } from '../schematicModel';
@@ -14,6 +15,7 @@ interface VisualWiringDiagramProps {
   activePins: PinBinding[];
   inlineComponents?: InlineComponent[];
   retrofitPlan?: ApplianceRetrofitPlan | null;
+  supplyVoltage?: string | null;
   imageUrl?: string | null;
   datasheetUrl?: string | null;
   compact?: boolean;
@@ -243,8 +245,16 @@ interface PlacedBox {
   y: number;
   w: number;
   h: number;
-  pinPos: Map<string, { x: number; y: number; side: 'left' | 'right' }>;
+  pinPos: Map<string, { x: number; y: number; side: 'left' | 'right' | 'bottom' }>;
   extraBelow: number;
+}
+
+interface PlacedPsu {
+  psu: ExternalPowerSupply;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 interface WireGeo {
@@ -263,6 +273,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
   activePins,
   inlineComponents = [],
   retrofitPlan,
+  supplyVoltage,
   imageUrl,
   datasheetUrl,
   compact = false,
@@ -277,6 +288,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
     activePins,
     inlineComponents,
     retrofitPlan,
+    supplyVoltage ?? undefined,
   );
 
   // ==================== 1. CHOOSE RESPONSIVE COLUMN GEOMETRY ====================
@@ -315,13 +327,30 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
       }
     }
     const extraBelow = box.rowGaps?.[maxRows - 1] ?? 0;
-    const h = rowYs[maxRows - 1] - y + (box.isolated ? 28 : 20);
-    const pinPos = new Map<string, { x: number; y: number; side: 'left' | 'right' }>();
+    const bottomPins = box.bottomPins ?? [];
+    const hasBottomPins = bottomPins.length > 0;
+    const bottomSpace = hasBottomPins ? (box.isolated ? 42 : 30) : box.isolated ? 28 : 20;
+    const h = rowYs[maxRows - 1] - y + bottomSpace;
+    const pinPos = new Map<string, { x: number; y: number; side: 'left' | 'right' | 'bottom' }>();
     box.leftPins.forEach((p, idx) => {
       pinPos.set(p.id, { x, y: rowYs[idx], side: 'left' });
     });
     box.rightPins.forEach((p, idx) => {
       pinPos.set(p.id, { x: x + w, y: rowYs[idx], side: 'right' });
+    });
+    bottomPins.forEach((p, idx) => {
+      const n = bottomPins.length;
+      const px =
+        n === 1
+          ? box.isolated
+            ? x + w * 0.74
+            : x + w * 0.5
+          : n === 2
+            ? idx === 0
+              ? x + w * 0.28
+              : x + w * 0.72
+            : x + ((idx + 1) / (n + 1)) * w;
+      pinPos.set(p.id, { x: px, y: y + h, side: 'bottom' });
     });
     return { box, x, y, w, h, pinPos, extraBelow };
   };
@@ -388,10 +417,21 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
     }
   };
 
+  const powerSupplies = graph.powerSupplies ?? [];
+  const powerWires = graph.powerWires ?? [];
+
   for (const w of graph.picoToBox) registerPicoPin(w.picoPhys, w.picoTag, w.color);
   for (const w of graph.picoToTarget) registerPicoPin(w.picoPhys, w.picoTag, w.color);
   for (const br of graph.railBridges) {
     registerPicoPin(br.toRailPhys, br.toRailTag, railColor(br.toRailPhys));
+  }
+  // Register Pico GND (Pin 38) or AGND (Pin 33) for every tied/shield external PSU so STAGE 2 creates a clean shared trunk!
+  for (const psu of powerSupplies) {
+    if (psu.groundRelation === 'tied_agnd') {
+      registerPicoPin(33, 'AGND', railColor(33));
+    } else if (psu.groundRelation === 'tied_gnd' || psu.groundRelation === 'shield_only') {
+      registerPicoPin(38, 'GND', railColor(38));
+    }
   }
 
   // Assign ONE clean shared vertical bus trunk per unique active Pico physical pin!
@@ -569,7 +609,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
     });
   }
 
-  // ==================== 6. COMPUTE FINAL CANVAS HEIGHT ====================
+  // ==================== 6. COMPUTE EXTERNAL POWER SUPPLY DOCK & FINAL CANVAS HEIGHT ====================
   const underPicoBottom =
     leftLaneOrder.length > 0 ? PICO_Y + PICO_H + 12 + leftLaneOrder.length * 8 : PICO_Y + PICO_H;
 
@@ -581,7 +621,156 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
     maxBoxBottom = Math.max(maxBoxBottom, sr.y + 18);
   }
   const targetCardBottom = Math.max(PICO_Y + PICO_H, targetCursorY + 8, maxBoxBottom);
-  const svgH = Math.max(underPicoBottom, targetCardBottom) + 18;
+  const upperBottom = Math.max(underPicoBottom, targetCardBottom);
+
+  // Place External Power Supply cards below the upper schematic:
+  // TIED / SHIELD supplies sit on the LEFT (adjacent to Pico's vertical GND/AGND bus trunk),
+  // ISOLATED supplies sit on the RIGHT behind a crimson dashed ⚡ ISOLATION barrier!
+  const tiedPsus = powerSupplies.filter((p) => p.groundRelation !== 'isolated');
+  const isoPsus = powerSupplies.filter((p) => p.groundRelation === 'isolated');
+  const orderedPsus = [...tiedPsus, ...isoPsus];
+
+  const PSU_H = 82;
+  const placedPsus: PlacedPsu[] = [];
+  const psuTermPos = new Map<
+    string,
+    { x: number; y: number; color: string; isGround: boolean; psu: ExternalPowerSupply }
+  >();
+  const groundTieRoutes: {
+    id: string;
+    psu: ExternalPowerSupply;
+    startX: number;
+    gndPhys: number;
+    trunkX: number;
+    laneY: number;
+    color: string;
+    badge: string;
+  }[] = [];
+
+  let dockY = upperBottom;
+  let channelStartY = upperBottom + 20;
+  let isoDividerX: number | null = null;
+  const powerWireLanes = new Map<string, number>();
+
+  if (orderedPsus.length > 0) {
+    const dockLeft = 22;
+    const dockRight = SVG_W - 16;
+    const availW = dockRight - dockLeft;
+    const hasBothGroups = tiedPsus.length > 0 && isoPsus.length > 0;
+    const isoGap = hasBothGroups ? 56 : 0;
+    const cardGap = 18;
+    const n = orderedPsus.length;
+    const psuW = Math.min(
+      310,
+      Math.max(205, Math.floor((availW - isoGap - Math.max(0, n - 1) * cardGap) / n)),
+    );
+    const totalGroupW =
+      n * psuW + Math.max(0, n - 1) * cardGap + (hasBothGroups ? isoGap - cardGap : 0);
+
+    // Count how many tied PSUs have a ground terminal that will tie to Pico's vertical trunk
+    const tiedWithGndCount = tiedPsus.filter((p) => p.terminals.some((t) => t.isGround)).length;
+    const LANE_STEP = 14;
+    channelStartY = upperBottom + 22;
+    const totalLanes = Math.max(1, powerWires.length + tiedWithGndCount);
+    dockY = channelStartY + totalLanes * LANE_STEP + 20;
+
+    // Assign each power wire its own horizontal routing lane (upper lanes),
+    // and ground-tie wires the lower lanes right above the PSU dock (prevents crossings!)
+    powerWires.forEach((pw, idx) => {
+      powerWireLanes.set(pw.id, channelStartY + idx * LANE_STEP);
+    });
+
+    // Compute horizontal start X for the PSU row
+    let startX: number;
+    if (tiedPsus.length === 0) {
+      // Isolated-only PSU(s): anchor toward the right under the isolated target/box, leaving room for left isolation barrier
+      startX = Math.max(dockLeft + 52, Math.min(TARGET_X - 96, dockRight - totalGroupW));
+    } else if (n === 1) {
+      // Single tied/shield PSU: anchor right next to Pico's vertical GND/AGND trunk
+      startX = Math.max(dockLeft, Math.min(BUS_START_X + 26, dockRight - psuW));
+    } else {
+      // Multi-PSU row: start just right of Pico's trunk, clamped cleanly to available width
+      startX = Math.max(dockLeft, Math.min(BUS_START_X + 18, dockRight - totalGroupW));
+    }
+
+    let cursorX = startX;
+    let lastTiedRight: number | null = null;
+    let firstIsoLeft: number | null = null;
+
+    orderedPsus.forEach((psu, idx) => {
+      if (idx === tiedPsus.length && hasBothGroups) {
+        cursorX += isoGap - cardGap;
+      }
+      const placed: PlacedPsu = { psu, x: cursorX, y: dockY, w: psuW, h: PSU_H };
+      placedPsus.push(placed);
+      if (psu.groundRelation !== 'isolated') {
+        lastTiedRight = cursorX + psuW;
+      } else if (firstIsoLeft === null) {
+        firstIsoLeft = cursorX;
+      }
+
+      // Compute terminal positions along top edge of PSU card
+      const terms = psu.terminals;
+      terms.forEach((t, ti) => {
+        const tn = terms.length;
+        const tx =
+          tn === 1
+            ? cursorX + psuW * 0.5
+            : tn === 2
+              ? ti === 0
+                ? cursorX + psuW * 0.27
+                : cursorX + psuW * 0.73
+              : cursorX + 34 + (ti / (tn - 1)) * (psuW - 68);
+        psuTermPos.set(`${psu.id}::${t.id}`, {
+          x: tx,
+          y: dockY,
+          color: t.color,
+          isGround: !!t.isGround,
+          psu,
+        });
+      });
+
+      cursorX += psuW + cardGap;
+    });
+
+    if (firstIsoLeft !== null) {
+      isoDividerX =
+        lastTiedRight !== null ? (lastTiedRight + firstIsoLeft) / 2 : firstIsoLeft - 24;
+    }
+
+    // Build real ground-tie routes & register their Y with STAGE 2 Pico vertical trunks!
+    let tieIdx = 0;
+    for (const placed of placedPsus) {
+      const { psu } = placed;
+      if (psu.groundRelation === 'isolated') continue;
+      const gndTerm = psu.terminals.find((t) => t.isGround);
+      if (!gndTerm) continue;
+      const pos = psuTermPos.get(`${psu.id}::${gndTerm.id}`);
+      if (!pos) continue;
+      const gndPhys = psu.groundRelation === 'tied_agnd' ? 33 : 38;
+      const trunkX = pinTrunkX.get(gndPhys) ?? BUS_START_X;
+      const laneY = channelStartY + (powerWires.length + tieIdx) * LANE_STEP;
+      recordBranchY(gndPhys, laneY);
+      groundTieRoutes.push({
+        id: `gtie_${psu.id}`,
+        psu,
+        startX: pos.x,
+        gndPhys,
+        trunkX,
+        laneY,
+        color: railColor(gndPhys),
+        badge:
+          psu.groundRelation === 'tied_agnd'
+            ? 'TIED AGND · P33'
+            : psu.groundRelation === 'shield_only'
+              ? 'SHIELD GND · P38'
+              : 'TIED GND · P38',
+      });
+      tieIdx += 1;
+    }
+  }
+
+  const svgH = orderedPsus.length > 0 ? dockY + PSU_H + 18 : upperBottom + 18;
 
   // ==================== 7. RENDER ====================
   return (
@@ -621,6 +810,12 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
           <span style={{ color: '#2dd4bf' }}>● Capacitor</span>
           <span style={{ color: '#94a3b8' }}>┄ GND / AGND</span>
           <span style={{ color: '#f43f5e' }}>● 5V / Isolated Target</span>
+          {orderedPsus.length > 0 && (
+            <>
+              <span style={{ color: '#34d399' }}>🔗 Tied Ext PSU</span>
+              <span style={{ color: '#fb7185' }}>⚡ Isolated Ext PSU</span>
+            </>
+          )}
           {datasheetUrl && (
             <a
               href={datasheetUrl}
@@ -674,7 +869,13 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
           style={{
             width: '100%',
             height: 'auto',
-            maxHeight: compact ? 320 : 480,
+            maxHeight: compact
+              ? orderedPsus.length > 0
+                ? 390
+                : 320
+              : orderedPsus.length > 0
+                ? 580
+                : 480,
             borderRadius: 8,
             background: '#0b1220',
             border: '1px solid rgba(148,163,184,0.2)',
@@ -1137,7 +1338,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
                     />
                     <rect
                       x={centerX - 18}
-                      y={y + h - 14}
+                      y={y + h - ((box.bottomPins?.length ?? 0) > 0 ? 27 : 14)}
                       width="36"
                       height="11"
                       rx="3"
@@ -1147,7 +1348,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
                     />
                     <text
                       x={centerX}
-                      y={y + h - 6.2}
+                      y={y + h - ((box.bottomPins?.length ?? 0) > 0 ? 19.2 : 6.2)}
                       textAnchor="middle"
                       fill="#fda4af"
                       fontSize="6.4"
@@ -1204,6 +1405,30 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
                         fontFamily="monospace"
                       >
                         {p.label.slice(0, 17)}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {/* Bottom Power-Entry Pins (fed from External Power Supply Dock below) */}
+                {(box.bottomPins ?? []).map((p) => {
+                  const pos = pinPos.get(p.id);
+                  if (!pos) return null;
+                  const pColor = p.color ?? '#f43f5e';
+                  return (
+                    <g key={p.id}>
+                      <circle cx={pos.x} cy={pos.y} r="4.2" fill="#0f172a" stroke={pColor} strokeWidth="1.5" />
+                      <circle cx={pos.x} cy={pos.y} r="1.6" fill={pColor} />
+                      <text
+                        x={pos.x}
+                        y={pos.y - 8}
+                        textAnchor="middle"
+                        fill="#fde68a"
+                        fontSize="7.1"
+                        fontWeight="700"
+                        fontFamily="monospace"
+                      >
+                        {p.label.slice(0, 18)}
                       </text>
                     </g>
                   );
@@ -1317,6 +1542,472 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
               );
             })}
           </g>
+
+          {/* ==================== STAGE 8: EXTERNAL POWER SUPPLIES, POWER WIRES & GROUND-TIE / ISOLATION ==================== */}
+          {orderedPsus.length > 0 && (() => {
+            // Track multi-wire fanout from the same PSU terminal (draw clean tee-junction solder dots!)
+            const termFanoutLanes = new Map<string, number[]>();
+            powerWires.forEach((pw) => {
+              const lane = powerWireLanes.get(pw.id);
+              if (lane === undefined) return;
+              const k = `${pw.fromSupplyId}::${pw.fromTerminalId}`;
+              const list = termFanoutLanes.get(k) ?? [];
+              list.push(lane);
+              termFanoutLanes.set(k, list);
+            });
+
+            // Track multiple power wires entering the same target terminal so each gets a distinct Y offset
+            const targetInCounts = new Map<string, number>();
+            const targetInSeen = new Map<string, number>();
+            powerWires.forEach((pw) => {
+              if (pw.toTargetId) {
+                targetInCounts.set(pw.toTargetId, (targetInCounts.get(pw.toTargetId) ?? 0) + 1);
+              }
+            });
+
+            let targetGutterIdx = 0;
+            const dockLabelFitsLeft = placedPsus.length > 0 && placedPsus[0].x >= 176;
+
+            return (
+              <g>
+                {/* Subtle horizontal separator between upper schematic & external PSU dock */}
+                <line
+                  x1={14}
+                  y1={upperBottom + 9}
+                  x2={SVG_W - 14}
+                  y2={upperBottom + 9}
+                  stroke="rgba(148,163,184,0.22)"
+                  strokeWidth="1"
+                  strokeDasharray="4 4"
+                />
+
+                {/* Section header placed cleanly in open space on the left */}
+                {dockLabelFitsLeft ? (
+                  <g>
+                    <text
+                      x={18}
+                      y={dockY + 26}
+                      fill="#e2e8f0"
+                      fontSize="8.8"
+                      fontWeight="700"
+                      fontFamily="monospace"
+                    >
+                      EXTERNAL POWER
+                    </text>
+                    <text
+                      x={18}
+                      y={dockY + 38}
+                      fill="#e2e8f0"
+                      fontSize="8.8"
+                      fontWeight="700"
+                      fontFamily="monospace"
+                    >
+                      SUPPLIES ({orderedPsus.length})
+                    </text>
+                    <text
+                      x={18}
+                      y={dockY + 53}
+                      fill="#34d399"
+                      fontSize="7.1"
+                      fontFamily="monospace"
+                    >
+                      🔗 Left = Tied GND
+                    </text>
+                    <text
+                      x={18}
+                      y={dockY + 65}
+                      fill="#fb7185"
+                      fontSize="7.1"
+                      fontFamily="monospace"
+                    >
+                      ⚡ Right = Isolated
+                    </text>
+                  </g>
+                ) : (
+                  <text
+                    x={18}
+                    y={upperBottom + 18}
+                    fill="#cbd5e1"
+                    fontSize="8.2"
+                    fontWeight="700"
+                    fontFamily="monospace"
+                  >
+                    EXTERNAL POWER SUPPLIES ({orderedPsus.length}) · TIED vs. ISOLATED GROUNDING
+                  </text>
+                )}
+
+                {/* Vertical Crimson Galvanic Isolation Divider separating Pico/TIED zone from ISOLATED PSU(s) */}
+                {isoDividerX !== null && (
+                  <g>
+                    <line
+                      x1={isoDividerX}
+                      y1={channelStartY - 8}
+                      x2={isoDividerX}
+                      y2={dockY + PSU_H + 6}
+                      stroke="#f43f5e"
+                      strokeWidth="1.5"
+                      strokeDasharray="4.5 3.5"
+                    />
+                    <rect
+                      x={isoDividerX - 22}
+                      y={dockY + PSU_H / 2 - 12}
+                      width="44"
+                      height="24"
+                      rx="4"
+                      fill="#2b0d17"
+                      stroke="#f43f5e"
+                      strokeWidth="1"
+                    />
+                    <text
+                      x={isoDividerX}
+                      y={dockY + PSU_H / 2 - 2}
+                      textAnchor="middle"
+                      fill="#fda4af"
+                      fontSize="6.6"
+                      fontWeight="700"
+                      fontFamily="monospace"
+                    >
+                      ⚡ ISOL
+                    </text>
+                    <text
+                      x={isoDividerX}
+                      y={dockY + PSU_H / 2 + 8}
+                      textAnchor="middle"
+                      fill="#fecdd3"
+                      fontSize="6.1"
+                      fontWeight="700"
+                      fontFamily="monospace"
+                    >
+                      NO TIE!
+                    </text>
+                  </g>
+                )}
+
+                {/* Ground-Tie Wires: physically link tied PSU 0V/COM directly to Pico GND (P38) or AGND (P33) trunk! */}
+                {groundTieRoutes.map((rt) => {
+                  const midX = (rt.trunkX + rt.startX) / 2;
+                  const isAgnd = rt.psu.groundRelation === 'tied_agnd';
+                  const isShield = rt.psu.groundRelation === 'shield_only';
+                  const pillStroke = isAgnd ? '#2dd4bf' : isShield ? '#f59e0b' : '#34d399';
+                  const pillFill = isAgnd ? '#083344' : isShield ? '#362407' : '#064e3b';
+                  const pillText = isAgnd ? '#5eead4' : isShield ? '#fde68a' : '#6ee7b7';
+                  const badgeW = Math.max(66, rt.badge.length * 4.5 + 10);
+                  const showInlinePill = Math.abs(rt.startX - rt.trunkX) >= badgeW + 10;
+
+                  return (
+                    <g key={rt.id}>
+                      <path
+                        d={`M ${rt.trunkX} ${rt.laneY} H ${rt.startX} V ${dockY}`}
+                        fill="none"
+                        stroke={rt.color}
+                        strokeWidth="1.8"
+                        strokeDasharray="4.5 2.5"
+                        strokeLinejoin="round"
+                      />
+                      {/* Solder junction dot right onto Pico's vertical GND / AGND bus trunk */}
+                      <circle
+                        cx={rt.trunkX}
+                        cy={rt.laneY}
+                        r="3.2"
+                        fill={pillStroke}
+                        stroke="#0b1220"
+                        strokeWidth="1"
+                      />
+                      {showInlinePill && (
+                        <g>
+                          <rect
+                            x={midX - badgeW / 2}
+                            y={rt.laneY - 6.5}
+                            width={badgeW}
+                            height="13"
+                            rx="3"
+                            fill={pillFill}
+                            stroke={pillStroke}
+                            strokeWidth="0.9"
+                          />
+                          <text
+                            x={midX}
+                            y={rt.laneY + 2.5}
+                            textAnchor="middle"
+                            fill={pillText}
+                            fontSize="6.8"
+                            fontWeight="700"
+                            fontFamily="monospace"
+                          >
+                            {rt.badge}
+                          </text>
+                        </g>
+                      )}
+                    </g>
+                  );
+                })}
+
+                {/* Power Feed Wires from External PSU top terminals -> Intermediate Box bottomPins OR Target Terminals */}
+                {powerWires.map((pw, wireIdx) => {
+                  const src = psuTermPos.get(`${pw.fromSupplyId}::${pw.fromTerminalId}`);
+                  const laneY = powerWireLanes.get(pw.id);
+                  if (!src || laneY === undefined) return null;
+
+                  let pathD = '';
+                  let tagX = src.x;
+                  let tagY = dockY - 12;
+
+                  if (pw.toBoxId && pw.toPinId) {
+                    const destBox = placedBoxes.get(pw.toBoxId);
+                    const destPin = destBox?.pinPos.get(pw.toPinId);
+                    if (!destBox || !destPin) return null;
+
+                    // Check if another intermediate box sits directly underneath destBox along x = destPin.x
+                    const blocker = Array.from(placedBoxes.values()).find(
+                      (other) =>
+                        other.box.id !== destBox.box.id &&
+                        other.y + other.h > destPin.y &&
+                        destPin.x >= other.x - 8 &&
+                        destPin.x <= other.x + other.w + 8,
+                    );
+
+                    if (!blocker) {
+                      pathD = `M ${src.x} ${dockY} V ${laneY} H ${destPin.x} V ${destPin.y}`;
+                      if (Math.abs(destPin.x - src.x) >= 54) {
+                        tagX = (src.x + destPin.x) / 2;
+                        tagY = laneY;
+                      } else {
+                        tagX = destPin.x;
+                        tagY = (laneY + destPin.y) / 2;
+                      }
+                    } else {
+                      const bypassX =
+                        Math.max(blocker.x + blocker.w, destBox.x + destBox.w) + 12 + wireIdx * 6;
+                      pathD = `M ${src.x} ${dockY} V ${laneY} H ${bypassX} V ${destPin.y + 10} H ${destPin.x} V ${destPin.y}`;
+                      tagX = Math.abs(bypassX - src.x) >= 54 ? (src.x + bypassX) / 2 : src.x;
+                      tagY = Math.abs(bypassX - src.x) >= 54 ? laneY : dockY - 12;
+                    }
+                  } else if (pw.toTargetId) {
+                    const tp = targetPos.get(pw.toTargetId);
+                    if (!tp) return null;
+                    const gIdx = targetGutterIdx++;
+                    const totalForTarget = targetInCounts.get(pw.toTargetId) ?? 1;
+                    const seenForTarget = targetInSeen.get(pw.toTargetId) ?? 0;
+                    targetInSeen.set(pw.toTargetId, seenForTarget + 1);
+                    const yOffset =
+                      totalForTarget > 1 ? (seenForTarget - (totalForTarget - 1) / 2) * 5.5 : 0;
+                    const gutterX = TARGET_X - 14 - gIdx * 9;
+                    const entryY = tp.y + yOffset;
+                    pathD = `M ${src.x} ${dockY} V ${laneY} H ${gutterX} V ${entryY} H ${TARGET_X}`;
+                    if (Math.abs(gutterX - src.x) >= 56) {
+                      tagX = (src.x + gutterX) / 2;
+                      tagY = laneY;
+                    } else {
+                      tagX = src.x;
+                      tagY = dockY - 12;
+                    }
+                  } else {
+                    return null;
+                  }
+
+                  const fanout = termFanoutLanes.get(`${pw.fromSupplyId}::${pw.fromTerminalId}`) ?? [];
+                  const minFanoutY = fanout.length > 1 ? Math.min(...fanout) : laneY;
+                  const showTeeDot = fanout.length > 1 && laneY > minFanoutY;
+
+                  const tagW = pw.wireTag ? Math.max(40, pw.wireTag.length * 4.8 + 10) : 0;
+
+                  return (
+                    <g key={pw.id}>
+                      <path
+                        d={pathD}
+                        fill="none"
+                        stroke={pw.color}
+                        strokeWidth="1.8"
+                        strokeOpacity="0.95"
+                        strokeLinejoin="round"
+                        strokeDasharray={pw.dashed ? '4 2.5' : undefined}
+                      />
+                      {showTeeDot && (
+                        <circle
+                          cx={src.x}
+                          cy={laneY}
+                          r="2.8"
+                          fill={pw.color}
+                          stroke="#0b1220"
+                          strokeWidth="1"
+                        />
+                      )}
+                      {pw.wireTag && (
+                        <g>
+                          <rect
+                            x={tagX - tagW / 2}
+                            y={tagY - 6}
+                            width={tagW}
+                            height="12"
+                            rx="3"
+                            fill="#0f172a"
+                            stroke={pw.color}
+                            strokeWidth="0.85"
+                          />
+                          <text
+                            x={tagX}
+                            y={tagY + 2.4}
+                            textAnchor="middle"
+                            fill={pw.color}
+                            fontSize="6.9"
+                            fontWeight="700"
+                            fontFamily="monospace"
+                          >
+                            {pw.wireTag}
+                          </text>
+                        </g>
+                      )}
+                    </g>
+                  );
+                })}
+
+                {/* External Power Supply Cards */}
+                {placedPsus.map(({ psu, x, y, w, h }) => {
+                  const isIso = psu.groundRelation === 'isolated';
+                  const isAgnd = psu.groundRelation === 'tied_agnd';
+                  const isShield = psu.groundRelation === 'shield_only';
+                  const borderStroke = isIso
+                    ? '#f43f5e'
+                    : isAgnd
+                      ? '#2dd4bf'
+                      : isShield
+                        ? '#f59e0b'
+                        : '#10b981';
+                  const badgeFill = isIso
+                    ? '#3b0d1b'
+                    : isAgnd
+                      ? '#083344'
+                      : isShield
+                        ? '#362407'
+                        : '#064e3b';
+                  const badgeText = isIso
+                    ? '#fda4af'
+                    : isAgnd
+                      ? '#5eead4'
+                      : isShield
+                        ? '#fde68a'
+                        : '#6ee7b7';
+                  const badgeIcon = isIso ? '⚡' : '🔗';
+                  const maxTitleChars = Math.max(22, Math.floor((w - 16) / 5.4));
+                  const maxNoteChars = Math.max(26, Math.floor((w - 22) / 4.2));
+                  const clippedTitle =
+                    psu.title.length > maxTitleChars
+                      ? `${psu.title.slice(0, maxTitleChars - 1)}…`
+                      : psu.title;
+                  const fullNote = `${badgeIcon} ${psu.groundNote}`;
+                  const clippedNote =
+                    fullNote.length > maxNoteChars
+                      ? `${fullNote.slice(0, maxNoteChars - 1)}…`
+                      : fullNote;
+
+                  return (
+                    <g key={psu.id}>
+                      <title>{`${psu.title} (${psu.voltage}) — ${psu.groundNote}`}</title>
+                      <rect
+                        x={x}
+                        y={y}
+                        width={w}
+                        height={h}
+                        rx="7"
+                        fill="#0f172a"
+                        stroke={borderStroke}
+                        strokeWidth="1.45"
+                      />
+                      {/* Top terminal bar background */}
+                      <path
+                        d={`M ${x} ${y + 7} Q ${x} ${y} ${x + 7} ${y} H ${x + w - 7} Q ${x + w} ${y} ${x + w} ${y + 7} V ${y + 20} H ${x} Z`}
+                        fill="rgba(30, 41, 59, 0.72)"
+                      />
+                      <line
+                        x1={x}
+                        y1={y + 20}
+                        x2={x + w}
+                        y2={y + 20}
+                        stroke="rgba(148,163,184,0.22)"
+                        strokeWidth="0.9"
+                      />
+
+                      {/* Output Terminals along top edge */}
+                      {psu.terminals.map((t) => {
+                        const tpos = psuTermPos.get(`${psu.id}::${t.id}`);
+                        if (!tpos) return null;
+                        return (
+                          <g key={t.id}>
+                            <circle
+                              cx={tpos.x}
+                              cy={tpos.y}
+                              r="4.4"
+                              fill="#0f172a"
+                              stroke={t.color}
+                              strokeWidth="1.6"
+                            />
+                            <circle cx={tpos.x} cy={tpos.y} r="1.8" fill={t.color} />
+                            <text
+                              x={tpos.x}
+                              y={tpos.y + 13.5}
+                              textAnchor="middle"
+                              fill={t.color}
+                              fontSize="7.1"
+                              fontWeight="700"
+                              fontFamily="monospace"
+                            >
+                              {t.label.slice(0, 16)}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* PSU Title & Voltage */}
+                      <text
+                        x={x + w / 2}
+                        y={y + 34}
+                        textAnchor="middle"
+                        fill="#f8fafc"
+                        fontSize="8.8"
+                        fontWeight="700"
+                      >
+                        {clippedTitle}
+                      </text>
+                      <text
+                        x={x + w / 2}
+                        y={y + 47.5}
+                        textAnchor="middle"
+                        fill={isIso ? '#fda4af' : '#fbbf24'}
+                        fontSize="8"
+                        fontWeight="700"
+                        fontFamily="monospace"
+                      >
+                        ⚡ {psu.voltage.slice(0, Math.max(24, Math.floor((w - 20) / 4.8)))}
+                      </text>
+
+                      {/* Unmistakable Grounding Status Banner (TIED vs. ISOLATED!) */}
+                      <rect
+                        x={x + 6}
+                        y={y + 55}
+                        width={w - 12}
+                        height="20"
+                        rx="4"
+                        fill={badgeFill}
+                        stroke={borderStroke}
+                        strokeWidth="0.95"
+                      />
+                      <text
+                        x={x + w / 2}
+                        y={y + 68}
+                        textAnchor="middle"
+                        fill={badgeText}
+                        fontSize="6.9"
+                        fontWeight="700"
+                        fontFamily="monospace"
+                      >
+                        {clippedNote}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          })()}
         </svg>
 
         {imageUrl && !compact && (

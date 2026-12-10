@@ -1026,6 +1026,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                                 pinGuide={catItem.pin_guide}
                                 activePins={comp.pins}
                                 inlineComponents={inlineParts}
+                                supplyVoltage={catItem.supply_voltage}
                                 imageUrl={catItem.image_url}
                                 datasheetUrl={catItem.datasheet_url}
                                 compact={true}

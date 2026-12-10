@@ -1442,6 +1442,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                           activePins={effectiveActivePins}
                           inlineComponents={effectiveInline}
                           retrofitPlan={liveRetrofitPlan}
+                          supplyVoltage={selectedCatalog.supply_voltage}
                           imageUrl={selectedCatalog.image_url}
                           datasheetUrl={selectedCatalog.datasheet_url}
                         />

@@ -825,6 +825,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                       }
                       inlineComponents={inlineDefaults}
                       retrofitPlan={plan}
+                      supplyVoltage={item.supply_voltage}
                       imageUrl={item.image_url}
                       datasheetUrl={item.datasheet_url}
                     />
