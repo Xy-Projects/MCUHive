@@ -1,6 +1,11 @@
 import React, { useId } from 'react';
 import { AlertTriangle, ExternalLink } from 'lucide-react';
 import type { ApplianceRetrofitPlan } from '../applianceRetrofit';
+import {
+  buildSchematicGraph,
+  type IntermediateBox,
+  type SeriesPart,
+} from '../schematicModel';
 import type { InlineComponent, ModulePinGuide, PinBinding } from '../types';
 
 interface VisualWiringDiagramProps {
@@ -15,7 +20,6 @@ interface VisualWiringDiagramProps {
 }
 
 // Physical 40-pin Raspberry Pi Pico W / Pico 2 W pin map
-// Left side: pins 1..20 (top to bottom); Right side: pins 40..21 (top to bottom)
 const PICO_LEFT_PINS: { phys: number; label: string; gpio?: number; kind: 'gpio' | 'gnd' | 'pwr' }[] = [
   { phys: 1, label: 'GP0', gpio: 0, kind: 'gpio' },
   { phys: 2, label: 'GP1', gpio: 1, kind: 'gpio' },
@@ -62,206 +66,42 @@ const PICO_RIGHT_PINS: { phys: number; label: string; gpio?: number; kind: 'gpio
   { phys: 21, label: 'GP16', gpio: 16, kind: 'gpio' },
 ];
 
-const CAT_COLORS: Record<string, { stroke: string; fill: string; text: string }> = {
-  gpio: { stroke: '#38bdf8', fill: 'rgba(56,189,248,0.22)', text: '#7dd3fc' },
-  monitor: { stroke: '#10b981', fill: 'rgba(16,185,129,0.22)', text: '#34d399' },
-  power: { stroke: '#f59e0b', fill: 'rgba(245,158,11,0.22)', text: '#fbbf24' },
-  power5v: { stroke: '#f43f5e', fill: 'rgba(244,63,94,0.22)', text: '#fb7185' },
-  ground: { stroke: '#94a3b8', fill: 'rgba(148,163,184,0.22)', text: '#cbd5e1' },
-  tie: { stroke: '#10b981', fill: 'rgba(16,185,129,0.18)', text: '#34d399' },
-  external: { stroke: '#f43f5e', fill: 'rgba(244,63,94,0.18)', text: '#fda4af' },
-  optional: { stroke: '#64748b', fill: 'rgba(100,116,139,0.12)', text: '#94a3b8' },
-};
-
-// Layout geometry constants (860px wide CAD canvas)
-const SVG_W = 860;
-const PICO_X = 88;
-const PICO_Y = 24;
+const PICO_Y = 26;
 const PICO_W = 92;
 const PICO_H = 244;
-const LEFT_PAD_X = PICO_X + 6; // 94
-const RIGHT_PAD_X = PICO_X + PICO_W - 6; // 174
-const WIRE_STAGE_START_X = 298;
-const WIRE_STAGE_END_X = 478;
-const CARD_X = 482;
-const CARD_W = 366;
-const PAD_CX = 496;
-const TEXT_X = 510;
 
-interface WireInlineBadge {
-  label: string;
-  topology: 'series' | 'shunt_gnd' | 'pull_up';
-  partType: string;
-  rail?: string;
-}
-
-interface ResolvedRow {
-  row: ModulePinGuide;
-  catKey: string;
-  style: { stroke: string; fill: string; text: string };
-  srcPhys: number | null;
-  srcPt: { x: number; y: number; side: 'L' | 'R' } | null;
-  tgtText: string;
-  wireParts: WireInlineBadge[];
-  externalInlineLabel: string | null;
-  isExternal: boolean;
-  y: number;
-  rowH: number;
-}
-
-function findPhysPinCoords(phys: number): { x: number; y: number; side: 'L' | 'R' } | null {
+function findPhysPinCoords(
+  phys: number,
+  picoX: number,
+): { x: number; y: number; side: 'L' | 'R' } | null {
   const idxL = PICO_LEFT_PINS.findIndex((p) => p.phys === phys);
-  if (idxL >= 0) return { x: LEFT_PAD_X, y: 40 + idxL * 11.5, side: 'L' };
+  if (idxL >= 0) return { x: picoX + 6, y: PICO_Y + 16 + idxL * 11.5, side: 'L' };
   const idxR = PICO_RIGHT_PINS.findIndex((p) => p.phys === phys);
-  if (idxR >= 0) return { x: RIGHT_PAD_X, y: 40 + idxR * 11.5, side: 'R' };
+  if (idxR >= 0) return { x: picoX + PICO_W - 6, y: PICO_Y + 16 + idxR * 11.5, side: 'R' };
   return null;
 }
 
-function gpioToPhys(gpio: number): number | null {
-  const l = PICO_LEFT_PINS.find((p) => p.gpio === gpio);
-  if (l) return l.phys;
-  const r = PICO_RIGHT_PINS.find((p) => p.gpio === gpio);
-  if (r) return r.phys;
-  return null;
-}
-
-function normVal(s: string): string {
-  return s.toLowerCase().replace(/\s+/g, '').replace('ohm', 'ω');
-}
-
-function shortPartValue(inl: InlineComponent): string {
-  const raw = (inl.value || inl.name).trim();
-  return raw.length > 12 ? raw.slice(0, 12) : raw;
-}
-
-function targetMentionsValue(text: string, inl: InlineComponent): boolean {
-  const v = (inl.value || '').trim();
-  if (!v) return false;
-  const hay = normVal(text);
-  const needle = normVal(v);
-  if (hay.includes(needle)) return true;
-  // Also match e.g. "100 µF" against "100 µF 25V"
-  const baseToken = needle.replace(/\d+v$/, '');
-  return baseToken.length >= 3 && hay.includes(baseToken);
+function railColor(phys: number): string {
+  if (phys === 40) return '#f43f5e';
+  if (phys === 36) return '#f59e0b';
+  if (phys === 38 || phys === 33) return '#94a3b8';
+  return '#38bdf8';
 }
 
 /**
- * Draw a crisp schematic component symbol + label directly inline on a horizontal wire.
+ * Draw a crisp horizontal inline series part (resistor zigzag / capacitor plates / diode) directly ON a horizontal wire.
  */
-function renderInlineBadge(
-  badge: WireInlineBadge,
-  cx: number,
-  wireY: number,
-  wireColor: string,
-  key: string,
-) {
-  const isRes = badge.partType === 'resistor';
-  const isCap = badge.partType === 'capacitor';
-  const isTrans = badge.partType === 'transistor';
-  const isOpto = badge.partType === 'optocoupler';
+function renderSeriesPart(part: SeriesPart, cx: number, y: number, key: string) {
+  const isCap = part.partType === 'capacitor';
+  const isTrans = part.partType === 'transistor';
+  const stroke = isCap ? '#2dd4bf' : isTrans ? '#a78bfa' : '#f59e0b';
+  const fill = isCap ? '#0c2b2c' : isTrans ? '#1f1636' : '#271e0b';
+  const textFill = isCap ? '#99f6e4' : isTrans ? '#ddd6fe' : '#fde68a';
 
-  const stroke = isOpto
-    ? '#38bdf8'
-    : isTrans
-      ? '#a78bfa'
-      : isCap
-        ? '#2dd4bf'
-        : '#f59e0b';
-  const fill = isOpto
-    ? '#0c2438'
-    : isTrans
-      ? '#1f1636'
-      : isCap
-        ? '#0c2b2c'
-        : '#271e0b';
-  const textFill = isOpto
-    ? '#7dd3fc'
-    : isTrans
-      ? '#ddd6fe'
-      : isCap
-        ? '#99f6e4'
-        : '#fde68a';
-
-  if (badge.topology === 'shunt_gnd') {
-    const railLabel = badge.rail || 'GND';
-    const labelText = `${badge.label} → ${railLabel}`;
-    const pillW = Math.max(58, Math.min(92, labelText.length * 4.9 + 14));
-    return (
-      <g key={key}>
-        {/* Junction dot on main signal wire */}
-        <circle cx={cx} cy={wireY} r="2.7" fill={wireColor} stroke="#0b1220" strokeWidth="1" />
-        {/* Vertical shunt drop */}
-        <line x1={cx} y1={wireY + 2.5} x2={cx} y2={wireY + 9} stroke={stroke} strokeWidth="1.4" />
-        {/* Shunt component pill */}
-        <rect
-          x={cx - pillW / 2}
-          y={wireY + 9}
-          width={pillW}
-          height={14}
-          rx={3.5}
-          fill={fill}
-          stroke={stroke}
-          strokeWidth="1"
-        />
-        {isCap && (
-          <g stroke={stroke} strokeWidth="1.2">
-            <line x1={cx - pillW / 2 + 5} y1={wireY + 13} x2={cx - pillW / 2 + 5} y2={wireY + 19} />
-            <line x1={cx - pillW / 2 + 8} y1={wireY + 13} x2={cx - pillW / 2 + 8} y2={wireY + 19} />
-          </g>
-        )}
-        <text
-          x={isCap ? cx + 4 : cx}
-          y={wireY + 18.6}
-          textAnchor="middle"
-          fill={textFill}
-          fontSize="7.4"
-          fontWeight="700"
-          fontFamily="monospace"
-        >
-          {labelText}
-        </text>
-      </g>
-    );
-  }
-
-  if (badge.topology === 'pull_up') {
-    const railLabel = badge.rail || '3V3';
-    const labelText = `${railLabel} → ${badge.label}`;
-    const pillW = Math.max(58, Math.min(90, labelText.length * 4.9 + 12));
-    return (
-      <g key={key}>
-        <circle cx={cx} cy={wireY} r="2.7" fill={wireColor} stroke="#0b1220" strokeWidth="1" />
-        <line x1={cx} y1={wireY - 2.5} x2={cx} y2={wireY - 8} stroke={stroke} strokeWidth="1.4" />
-        <rect
-          x={cx - pillW / 2}
-          y={wireY - 21}
-          width={pillW}
-          height={13.5}
-          rx={3.5}
-          fill={fill}
-          stroke={stroke}
-          strokeWidth="1"
-        />
-        <text
-          x={cx}
-          y={wireY - 11.7}
-          textAnchor="middle"
-          fill={textFill}
-          fontSize="7.4"
-          fontWeight="700"
-          fontFamily="monospace"
-        >
-          {labelText}
-        </text>
-      </g>
-    );
-  }
-
-  // Inline series component centered directly on wireY (masks underlying wire cleanly)
-  const pillW = Math.max(46, Math.min(76, badge.label.length * 5.6 + 18));
+  const pillW = Math.max(46, Math.min(72, part.label.length * 5.4 + 18));
   const pillH = 16;
   const x0 = cx - pillW / 2;
-  const y0 = wireY - pillH / 2;
+  const y0 = y - pillH / 2;
 
   return (
     <g key={key}>
@@ -270,42 +110,151 @@ function renderInlineBadge(
         y={y0}
         width={pillW}
         height={pillH}
-        rx={isTrans ? 8 : 3.5}
+        rx="3.5"
         fill={fill}
         stroke={stroke}
         strokeWidth="1.2"
       />
-      {/* Mini schematic glyph on left edge of pill */}
-      {isRes && (
+      {!isCap && !isTrans && (
         <path
-          d={`M ${x0 + 4} ${wireY} l 2 -3 l 2.5 6 l 2.5 -6 l 2 3`}
+          d={`M ${x0 + 4} ${y} l 2 -3 l 2.3 6 l 2.3 -6 l 2 3`}
           fill="none"
           stroke={stroke}
-          strokeWidth="1.1"
+          strokeWidth="1.15"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
       )}
       {isCap && (
-        <g stroke={stroke} strokeWidth="1.2">
-          <line x1={x0 + 6} y1={wireY - 4} x2={x0 + 6} y2={wireY + 4} />
-          <line x1={x0 + 9.5} y1={wireY - 4} x2={x0 + 9.5} y2={wireY + 4} />
+        <g stroke={stroke} strokeWidth="1.3">
+          <line x1={x0 + 6} y1={y - 4.5} x2={x0 + 6} y2={y + 4.5} />
+          <line x1={x0 + 9.5} y1={y - 4.5} x2={x0 + 9.5} y2={y + 4.5} />
         </g>
       )}
-      {isOpto && <circle cx={x0 + 7} cy={y0 + 5} r="1.8" fill="#38bdf8" />}
       <text
-        x={isRes || isCap ? cx + 5 : cx}
-        y={wireY + 2.8}
+        x={cx + 5}
+        y={y + 2.8}
         textAnchor="middle"
         fill={textFill}
-        fontSize="7.8"
+        fontSize="7.7"
         fontWeight="700"
         fontFamily="monospace"
       >
-        {badge.label}
+        {part.label}
       </text>
     </g>
   );
+}
+
+/**
+ * Draw a TRUE two-terminal vertical bridge component (capacitor or resistor) physically wired
+ * between horizontal wire y1 and horizontal rail wire y2 with real solder dots on BOTH wires!
+ */
+function renderVerticalBridge(
+  x: number,
+  y1: number,
+  y2: number,
+  label: string,
+  partType: 'resistor' | 'capacitor',
+  topWireColor: string,
+  botWireColor: string,
+  key: string,
+) {
+  const yTop = Math.min(y1, y2);
+  const yBot = Math.max(y1, y2);
+  const midY = (yTop + yBot) / 2;
+  const isCap = partType === 'capacitor';
+  const symStroke = isCap ? '#2dd4bf' : '#f59e0b';
+  const tagFill = isCap ? '#0c2b2c' : '#271e0b';
+  const tagText = isCap ? '#99f6e4' : '#fde68a';
+  const tagW = Math.max(36, label.length * 5.2 + 8);
+
+  return (
+    <g key={key}>
+      {/* Upper vertical lead */}
+      <line
+        x1={x}
+        y1={yTop}
+        x2={x}
+        y2={isCap ? midY - 3 : midY - 10}
+        stroke={symStroke}
+        strokeWidth="1.45"
+      />
+      {/* Lower vertical lead */}
+      <line
+        x1={x}
+        y1={isCap ? midY + 3 : midY + 10}
+        x2={x}
+        y2={yBot}
+        stroke={symStroke}
+        strokeWidth="1.45"
+      />
+
+      {/* Genuine electrical symbol */}
+      {isCap ? (
+        <g stroke={symStroke} strokeWidth="2" strokeLinecap="round">
+          <line x1={x - 8} y1={midY - 3} x2={x + 8} y2={midY - 3} />
+          <line x1={x - 8} y1={midY + 3} x2={x + 8} y2={midY + 3} />
+        </g>
+      ) : (
+        <path
+          d={`M ${x} ${midY - 10} l -4 2.5 l 8 3.3 l -8 3.4 l 8 3.4 l -8 3.4 l 4 2`}
+          fill="none"
+          stroke={symStroke}
+          strokeWidth="1.45"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
+
+      {/* Compact value label right next to symbol */}
+      <rect
+        x={x + 9}
+        y={midY - 6.5}
+        width={tagW}
+        height={13}
+        rx="3"
+        fill={tagFill}
+        stroke={symStroke}
+        strokeWidth="0.9"
+      />
+      <text
+        x={x + 9 + tagW / 2}
+        y={midY + 2.5}
+        textAnchor="middle"
+        fill={tagText}
+        fontSize="7.3"
+        fontWeight="700"
+        fontFamily="monospace"
+      >
+        {label}
+      </text>
+
+      {/* REAL solder junction dots on BOTH wires! */}
+      <circle cx={x} cy={y1} r="2.8" fill={topWireColor} stroke="#0b1220" strokeWidth="1" />
+      <circle cx={x} cy={y2} r="2.8" fill={botWireColor} stroke="#0b1220" strokeWidth="1" />
+    </g>
+  );
+}
+
+interface PlacedBox {
+  box: IntermediateBox;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  pinPos: Map<string, { x: number; y: number; side: 'left' | 'right' }>;
+  extraBelow: number;
+}
+
+interface WireGeo {
+  id: string;
+  y: number;
+  xStart: number;
+  xEnd: number;
+  color: string;
+  picoPhys: number;
+  seriesCenterX?: number;
 }
 
 export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
@@ -322,519 +271,319 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
   const gridId = `pcbGrid_${uid}`;
   const glowId = `glowPin_${uid}`;
 
-  // Pull out safety banners (⚡ ...) so contact rows represent real electrical pads only
-  const safetyRows = pinGuide.filter((r) => r.pin.startsWith('⚡'));
-  const rawContactRows = pinGuide
-    .filter(
-      (r) =>
-        !r.pin.startsWith('📖') &&
-        !r.pin.startsWith('🔍') &&
-        !r.pin.startsWith('⚡'),
-    )
-    .slice(0, 12);
+  const graph = buildSchematicGraph(
+    title,
+    pinGuide,
+    activePins,
+    inlineComponents,
+    retrofitPlan,
+  );
 
-  // Determine highlighted Pico physical pins
-  const highlightedPhys = new Map<
-    number,
-    { color: string; tag: string; isMonitor?: boolean }
-  >();
+  // ==================== 1. CHOOSE RESPONSIVE COLUMN GEOMETRY ====================
+  const hasBoxes = graph.boxes.length > 0;
+  const twoStage = graph.hasTwoStages;
 
-  for (const p of activePins) {
-    const phys = gpioToPhys(p.gpio);
-    if (phys == null) continue;
-    const isMon =
-      p.role.startsWith('monitor') ||
-      p.mode === 'adc' ||
-      p.mode === 'adc_ac_rms' ||
-      p.role === 'led_sense' ||
-      p.role === 'float_sw' ||
-      p.role === 'door_reed';
-    highlightedPhys.set(phys, {
-      color: isMon ? '#10b981' : '#38bdf8',
-      tag: `GP${p.gpio}`,
-      isMonitor: isMon,
+  const SVG_W = twoStage ? 1080 : hasBoxes ? 1020 : 860;
+  const PICO_X = 76;
+  const LEFT_PAD_X = PICO_X + 6;
+  const RIGHT_PAD_X = PICO_X + PICO_W - 6;
+  const RIGHT_PILL_X = PICO_X + PICO_W + 6; // 174
+  const RIGHT_PILL_W = 58;
+  const RIGHT_PILL_END = RIGHT_PILL_X + RIGHT_PILL_W; // 232
+
+  const BUS_START_X = RIGHT_PILL_END + 10; // 242
+
+  const COL0_X = twoStage ? 358 : 466;
+  const COL0_W = twoStage ? 112 : 198;
+  const COL1_X = 542;
+  const COL1_W = 196;
+
+  const TARGET_X = twoStage ? 832 : hasBoxes ? 764 : 494;
+  const TARGET_W = SVG_W - TARGET_X - 12;
+
+  // ==================== 2. PLACE INTERMEDIATE MULTI-PIN BOXES ====================
+  const placedBoxes = new Map<string, PlacedBox>();
+
+  const layoutBoxAt = (box: IntermediateBox, x: number, y: number, w: number): PlacedBox => {
+    const maxRows = Math.max(box.leftPins.length, box.rightPins.length, 1);
+    const rowYs: number[] = [];
+    let curY = y + 44;
+    for (let r = 0; r < maxRows; r++) {
+      rowYs.push(curY);
+      if (r < maxRows - 1) {
+        curY += box.rowGaps?.[r] ?? 28;
+      }
+    }
+    const extraBelow = box.rowGaps?.[maxRows - 1] ?? 0;
+    const h = rowYs[maxRows - 1] - y + (box.isolated ? 28 : 20);
+    const pinPos = new Map<string, { x: number; y: number; side: 'left' | 'right' }>();
+    box.leftPins.forEach((p, idx) => {
+      pinPos.set(p.id, { x, y: rowYs[idx], side: 'left' });
     });
-  }
-
-  const guideBlob = rawContactRows.map((r) => `${r.pin} ${r.target}`).join(' ').toLowerCase();
-  if (guideBlob.includes('vbus') || guideBlob.includes('pin 40')) {
-    highlightedPhys.set(40, { color: '#f43f5e', tag: '5V' });
-  }
-  if (guideBlob.includes('3v3') || guideBlob.includes('pin 36')) {
-    highlightedPhys.set(36, { color: '#f59e0b', tag: '3V3' });
-  }
-  if (guideBlob.includes('agnd') || guideBlob.includes('pin 33')) {
-    highlightedPhys.set(33, { color: '#cbd5e1', tag: 'AGND' });
-  }
-  if (guideBlob.includes('pin 38') || guideBlob.includes('pico gnd')) {
-    highlightedPhys.set(38, { color: '#cbd5e1', tag: 'GND' });
-  }
-
-  const hasIsolationBarrier =
-    retrofitPlan?.control === 'opto' ||
-    retrofitPlan?.monitor === 'pcb_led_opto' ||
-    retrofitPlan?.control === 'ac_relay' ||
-    retrofitPlan?.control === 'dry_relay' ||
-    retrofitPlan?.monitor === 'acs712' ||
-    retrofitPlan?.monitor === 'sct013' ||
-    safetyRows.some((r) => r.target.toLowerCase().includes('isolated') || r.target.toLowerCase().includes('never share'));
-
-  const targetMentionsPc817 = rawContactRows.some((r) => r.pin.toUpperCase().includes('PC817'));
-
-  // Track consumed inline components so each inline part is mapped cleanly to its exact wire
-  const consumedIds = new Set<string>();
-  const externalRowsRaw = rawContactRows.filter((r) => r.category === 'external');
-  const picoRowsRaw = rawContactRows.filter((r) => r.category !== 'external');
-
-  // Pre-claim any inline part that explicitly belongs to an appliance-side external row (e.g., 470 Ω on Appliance LED +)
-  const externalInlineMap = new Map<ModulePinGuide, string | null>();
-  for (const row of externalRowsRaw) {
-    let claimedLabel: string | null = null;
-    for (const inl of inlineComponents) {
-      if (consumedIds.has(inl.id)) continue;
-      if (inl.part_type === 'optocoupler' && targetMentionsPc817) continue;
-      if (targetMentionsValue(row.target, inl)) {
-        consumedIds.add(inl.id);
-        claimedLabel = shortPartValue(inl);
-        break;
-      }
-    }
-    if (!claimedLabel) {
-      const m = row.target.match(/\bvia\s+([^,()]+)/i);
-      if (m) claimedLabel = m[1].trim().slice(0, 14);
-    }
-    externalInlineMap.set(row, claimedLabel);
-  }
-
-  // Mark optocouplers already depicted as target contacts so they aren't duplicated as loose pills
-  for (const inl of inlineComponents) {
-    if (
-      (inl.part_type === 'optocoupler' || inl.value.toUpperCase().includes('PC817')) &&
-      targetMentionsPc817
-    ) {
-      consumedIds.add(inl.id);
-    }
-  }
-
-  const buildResolvedRow = (row: ModulePinGuide): Omit<ResolvedRow, 'y' | 'rowH'> => {
-    const isMonRow = row.pin.startsWith('[Monitor]');
-    const lowerTarget = row.target.toLowerCase();
-    const is5v = lowerTarget.includes('5v') || lowerTarget.includes('vbus');
-    const isAgnd = lowerTarget.includes('agnd');
-    const catKey =
-      row.category === 'gpio' && isMonRow
-        ? 'monitor'
-        : row.category === 'power' && is5v
-          ? 'power5v'
-          : row.category;
-    const style = CAT_COLORS[catKey] ?? CAT_COLORS.optional;
-
-    let srcPhys: number | null = null;
-    let boundGpio: number | null = null;
-    if (row.pin_role) {
-      const bound = activePins.find((p) => p.role === row.pin_role);
-      if (bound) {
-        boundGpio = bound.gpio;
-        srcPhys = gpioToPhys(bound.gpio);
-      }
-    } else if (row.category === 'power') {
-      srcPhys = is5v ? 40 : 36;
-    } else if (row.category === 'ground') {
-      srcPhys = isAgnd ? 33 : 38;
-    }
-    const srcPt = srcPhys != null ? findPhysPinCoords(srcPhys) : null;
-
-    // Resolve live target text with active GPIO
-    let tgtText = row.target;
-    if (row.pin_role) {
-      const bound = activePins.find((p) => p.role === row.pin_role);
-      if (bound) {
-        const pnum = gpioToPhys(bound.gpio);
-        const viaIdx = row.target.indexOf('via ');
-        const parenIdx = row.target.indexOf('(+ ');
-        const suffix =
-          viaIdx >= 0
-            ? ` ${row.target.slice(viaIdx)}`
-            : parenIdx >= 0
-              ? ` ${row.target.slice(parenIdx)}`
-              : '';
-        tgtText = `Pico GP${bound.gpio}${pnum ? ` (Pin ${pnum})` : ''}${suffix}`;
-      }
-    }
-
-    const wireParts: WireInlineBadge[] = [];
-    const isExternal = row.category === 'external';
-
-    if (!isExternal && srcPt) {
-      // 1. Collect matching unconsumed inline components for this wire
-      const matched: InlineComponent[] = [];
-      for (const inl of inlineComponents) {
-        if (consumedIds.has(inl.id)) continue;
-
-        const roleMatch =
-          !!row.pin_role &&
-          (inl.pin_role === row.pin_role ||
-            (boundGpio !== null && inl.gpio === boundGpio));
-
-        const isControlInl = inl.id.startsWith('ctrl_') || /\b(servo|relay|button)\b/i.test(inl.notes);
-        const isMonitorInl = inl.id.startsWith('mon_') || /\bmonitoring\b/i.test(inl.notes);
-        const sideConflict =
-          (row.pin.startsWith('[Control]') && isMonitorInl && !isControlInl) ||
-          (row.pin.startsWith('[Monitor]') && isControlInl && !isMonitorInl);
-
-        const powerDecouplingMatch =
-          !sideConflict &&
-          row.category === 'power' &&
-          inl.pin_role === 'power' &&
-          inl.placement === 'decoupling' &&
-          !lowerTarget.includes('via ');
-
-        const explicitMention = !sideConflict && targetMentionsValue(`${row.pin} ${tgtText}`, inl);
-
-        if (roleMatch || powerDecouplingMatch || explicitMention) {
-          matched.push(inl);
-          // For multi-quantity bias parts like 2x 10kΩ on SCT-013 (used on both 3V3 Bias & AGND Bias),
-          // only consume permanently if quantity <= 1 or this is the second use
-          if (inl.quantity <= 1 || row.category === 'ground') {
-            consumedIds.add(inl.id);
-          }
-        }
-      }
-
-      // 2. Convert matched inline parts into electrically accurate wire topologies
-      const dividers = matched.filter((m) => m.placement === 'voltage_divider');
-      const nonDividers = matched.filter((m) => m.placement !== 'voltage_divider');
-
-      if (dividers.length >= 2) {
-        // True 2-resistor voltage divider (e.g. 2.2 kΩ series to 5V module + 3.3 kΩ shunt to GND on Pico side)
-        const top = dividers[0];
-        const bot = dividers[1];
-        const rail = guideBlob.includes('agnd') ? 'AGND' : 'GND';
-        wireParts.push({
-          label: shortPartValue(bot),
-          topology: 'shunt_gnd',
-          partType: bot.part_type,
-          rail,
-        });
-        wireParts.push({
-          label: shortPartValue(top),
-          topology: 'series',
-          partType: top.part_type,
-        });
-      } else if (dividers.length === 1) {
-        const d = dividers[0];
-        if (lowerTarget.includes('via ')) {
-          wireParts.push({
-            label: shortPartValue(d),
-            topology: 'series',
-            partType: d.part_type,
-          });
-        } else {
-          // Single lower divider resistor (e.g. GL5528 LDR 10 kΩ to AGND)
-          const rail = guideBlob.includes('agnd') ? 'AGND' : 'GND';
-          wireParts.push({
-            label: shortPartValue(d),
-            topology: 'shunt_gnd',
-            partType: d.part_type,
-            rail,
-          });
-        }
-      }
-
-      // Order series parts cleanly (resistor before transistor, e.g. Pico → 1 kΩ → 2N2222A → Relay IN)
-      const ordered = [...nonDividers].sort((a, b) => {
-        const rank = (x: InlineComponent) =>
-          x.part_type === 'resistor' ? 0 : x.part_type === 'transistor' ? 1 : x.part_type === 'capacitor' ? 2 : 3;
-        return rank(a) - rank(b);
-      });
-
-      for (const inl of ordered) {
-        if (inl.placement === 'pull_up') {
-          wireParts.push({
-            label: shortPartValue(inl),
-            topology: 'pull_up',
-            partType: inl.part_type,
-            rail: '3V3',
-          });
-        } else if (inl.placement === 'pull_down') {
-          wireParts.push({
-            label: shortPartValue(inl),
-            topology: 'shunt_gnd',
-            partType: inl.part_type,
-            rail: 'GND',
-          });
-        } else if (inl.placement === 'decoupling' && !lowerTarget.includes('via ')) {
-          const rail =
-            row.category === 'power'
-              ? 'GND'
-              : guideBlob.includes('agnd') && row.pin.toLowerCase().includes('ldr')
-                ? 'AGND'
-                : 'GND';
-          wireParts.push({
-            label: shortPartValue(inl),
-            topology: 'shunt_gnd',
-            partType: inl.part_type,
-            rail,
-          });
-        } else {
-          wireParts.push({
-            label: shortPartValue(inl),
-            topology: 'series',
-            partType: inl.part_type,
-          });
-        }
-      }
-
-      // 3. Fallback: if text says "via <val>" (e.g. text-only catalog pin_guide) and no inline part was matched
-      if (wireParts.length === 0) {
-        const viaMatch = tgtText.match(/\bvia\s+([^,()]+)/i);
-        if (viaMatch) {
-          wireParts.push({
-            label: viaMatch[1].trim().slice(0, 14),
-            topology: 'series',
-            partType: 'resistor',
-          });
-        }
-      }
-    }
-
-    return {
-      row,
-      catKey,
-      style,
-      srcPhys,
-      srcPt,
-      tgtText,
-      wireParts: wireParts.slice(0, 2),
-      externalInlineLabel: isExternal ? (externalInlineMap.get(row) ?? null) : null,
-      isExternal,
-    };
+    box.rightPins.forEach((p, idx) => {
+      pinPos.set(p.id, { x: x + w, y: rowYs[idx], side: 'right' });
+    });
+    return { box, x, y, w, h, pinPos, extraBelow };
   };
 
-  // Group Pico-wired rows cleanly above the isolation barrier, external/appliance rows cleanly below
-  const picoEntries = picoRowsRaw.map(buildResolvedRow);
-  const extEntries = externalRowsRaw.map(buildResolvedRow);
-
-  // Assign vertical Y coordinates with generous headroom for shunt/pull-up badges so ZERO overlap occurs
-  let cursorY = 64;
-  const resolvedPico: ResolvedRow[] = picoEntries.map((entry) => {
-    const hasPullUp = entry.wireParts.some((p) => p.topology === 'pull_up');
-    const hasShunt = entry.wireParts.some((p) => p.topology === 'shunt_gnd');
-    if (hasPullUp) cursorY += 10;
-    const y = cursorY;
-    const rowH = hasShunt ? 40 : 30;
-    cursorY += rowH;
-    return { ...entry, y, rowH };
-  });
-
-  const barrierY = extEntries.length > 0 && resolvedPico.length > 0 ? cursorY + 4 : null;
-  if (barrierY !== null) {
-    cursorY = barrierY + 26;
+  // Layout primary column first (col 1 if twoStage, else col 0)
+  const primaryCol: 0 | 1 = twoStage ? 1 : 0;
+  let colCursorY = 30;
+  for (const box of graph.boxes.filter((b) => b.column === primaryCol)) {
+    const x = primaryCol === 1 ? COL1_X : COL0_X;
+    const w = primaryCol === 1 ? COL1_W : COL0_W;
+    const placed = layoutBoxAt(box, x, colCursorY, w);
+    placedBoxes.set(box.id, placed);
+    colCursorY = placed.y + placed.h + 22 + placed.extraBelow;
   }
 
-  const resolvedExternal: ResolvedRow[] = extEntries.map((entry) => {
-    const y = cursorY;
-    const rowH = 30;
-    cursorY += rowH;
-    return { ...entry, y, rowH };
-  });
-
-  const allResolvedRows = [...resolvedPico, ...resolvedExternal];
-  const cardBottomY = Math.max(PICO_Y + PICO_H, cursorY + 6);
-
-  // Collect left-side wired rows so each gets a clean non-overlapping gutter + under-Pico return lane
-  const leftWiredPhysOrder: number[] = [];
-  for (const r of resolvedPico) {
-    if (r.srcPt?.side === 'L' && r.srcPhys !== null && !leftWiredPhysOrder.includes(r.srcPhys)) {
-      leftWiredPhysOrder.push(r.srcPhys);
-    }
-  }
-  const underPicoBottomY =
-    leftWiredPhysOrder.length > 0
-      ? PICO_Y + PICO_H + 10 + leftWiredPhysOrder.length * 8
-      : PICO_Y + PICO_H;
-
-  // Determine bottom reference pictograms (always placed BELOW both Pico and Target Card — zero wire crossings!)
-  const showPc817Pinout =
-    retrofitPlan?.control === 'opto' ||
-    retrofitPlan?.monitor === 'pcb_led_opto' ||
-    targetMentionsPc817;
-  const showServoPicto = retrofitPlan?.control === 'servo';
-  const showSplitCordPicto = retrofitPlan?.monitor === 'sct013';
-  const showAcsBoxPicto = retrofitPlan?.monitor === 'acs712';
-  const show2n2222Picto =
-    retrofitPlan?.control === 'dry_relay' ||
-    inlineComponents.some((i) => i.value.toUpperCase().includes('2N2222'));
-
-  const extraInlineParts = inlineComponents.filter((i) => !consumedIds.has(i.id));
-  const hasFooterStrip =
-    showPc817Pinout ||
-    showServoPicto ||
-    showSplitCordPicto ||
-    showAcsBoxPicto ||
-    show2n2222Picto ||
-    extraInlineParts.length > 0;
-
-  const footerTopY = Math.max(cardBottomY, underPicoBottomY) + 12;
-  const svgH = hasFooterStrip ? footerTopY + 72 : Math.max(cardBottomY, underPicoBottomY) + 14;
-
-  // Count how many wires share each Pico physical pin so we can render clean branch junction dots
-  const pinWireCounts = new Map<number, number>();
-  for (const r of resolvedPico) {
-    if (r.srcPhys !== null) {
-      pinWireCounts.set(r.srcPhys, (pinWireCounts.get(r.srcPhys) ?? 0) + 1);
+  // Layout secondary driver column (col 0 in twoStage, aligned cleanly with its col 1 destination pin!)
+  if (twoStage) {
+    let col0CursorY = 30;
+    for (const box of graph.boxes.filter((b) => b.column === 0)) {
+      let desiredY = col0CursorY;
+      const outWire = graph.boxToBox.find((w) => w.fromBoxId === box.id);
+      if (outWire) {
+        const destBox = placedBoxes.get(outWire.toBoxId);
+        const destPin = destBox?.pinPos.get(outWire.toPinId);
+        if (destPin) {
+          desiredY = Math.max(col0CursorY, destPin.y - 44);
+        }
+      }
+      const placed = layoutBoxAt(box, COL0_X, desiredY, COL0_W);
+      placedBoxes.set(box.id, placed);
+      col0CursorY = placed.y + placed.h + 22 + placed.extraBelow;
     }
   }
 
-  // Build ordered footer cards for neat horizontal layout
-  const footerCards: { id: string; width: number; render: (x: number, y: number) => React.ReactNode }[] = [];
+  // ==================== 3. PLACE TARGET MACHINE / MODULE TERMINALS ====================
+  const targetPos = new Map<string, { x: number; y: number }>();
+  let targetCursorY = 68;
+  for (const t of graph.targets) {
+    let y = targetCursorY;
+    if (t.alignBoxId && t.alignPinId) {
+      const pb = placedBoxes.get(t.alignBoxId);
+      const pin = pb?.pinPos.get(t.alignPinId);
+      if (pin) {
+        y = Math.max(targetCursorY, pin.y);
+      }
+    }
+    targetPos.set(t.id, { x: TARGET_X, y });
+    // If direct Pico-to-Target has a rail bridge attached to this terminal's wire, leave generous gap below
+    const hasBridgeOnTarget =
+      !hasBoxes &&
+      graph.railBridges.some((br) => {
+        const w = graph.picoToTarget.find((pt) => pt.id === br.fromWireId);
+        return w?.toTargetId === t.id;
+      });
+    targetCursorY = y + (hasBridgeOnTarget ? 54 : 32);
+  }
 
-  if (showPc817Pinout) {
-    footerCards.push({
-      id: 'pc817',
-      width: 190,
-      render: (x, y) => (
-        <g key="pc817" transform={`translate(${x}, ${y})`}>
-          <rect x="0" y="0" width="190" height="60" rx="6" fill="#111827" stroke="#38bdf8" strokeWidth="1" />
-          <text x="10" y="13" fill="#7dd3fc" fontSize="8" fontWeight="700" fontFamily="monospace">
-            PC817 4-Pin DIP (5 kV Isolated)
-          </text>
-          {/* IC body */}
-          <rect x="74" y="20" width="38" height="24" rx="2" fill="#0f172a" stroke="#94a3b8" strokeWidth="1" />
-          <circle cx="80" cy="25" r="2" fill="#38bdf8" />
-          {/* Internal isolation line */}
-          <line x1="93" y1="21" x2="93" y2="43" stroke="#f43f5e" strokeWidth="0.9" strokeDasharray="2 2" />
-          <text x="70" y="27" textAnchor="end" fill="#38bdf8" fontSize="7.4" fontFamily="monospace">1 Anode (+)</text>
-          <text x="70" y="41" textAnchor="end" fill="#cbd5e1" fontSize="7.4" fontFamily="monospace">2 Cathode (-)</text>
-          <text x="116" y="27" textAnchor="start" fill="#f43f5e" fontSize="7.4" fontFamily="monospace">4 Collector</text>
-          <text x="116" y="41" textAnchor="start" fill="#fda4af" fontSize="7.4" fontFamily="monospace">3 Emitter</text>
-          <text x="95" y="54" textAnchor="middle" fill="#94a3b8" fontSize="6.8">
-            Dot = Pin 1 · Button: 1/2=Pico · LED Tap: 4/3=Pico
-          </text>
-        </g>
-      ),
+  // ==================== 4. COLLECT ALL ACTIVE PICO PINS & SHARED TRUNKS ====================
+  const highlightedPhys = new Map<number, { color: string; tag: string }>();
+
+  const registerPicoPin = (phys: number, tag: string, color: string) => {
+    if (!highlightedPhys.has(phys)) {
+      highlightedPhys.set(phys, { color, tag });
+    }
+  };
+
+  for (const w of graph.picoToBox) registerPicoPin(w.picoPhys, w.picoTag, w.color);
+  for (const w of graph.picoToTarget) registerPicoPin(w.picoPhys, w.picoTag, w.color);
+  for (const br of graph.railBridges) {
+    registerPicoPin(br.toRailPhys, br.toRailTag, railColor(br.toRailPhys));
+  }
+
+  // Assign ONE clean shared vertical bus trunk per unique active Pico physical pin!
+  const activePhysOrdered = Array.from(highlightedPhys.keys()).sort((a, b) => {
+    const pa = findPhysPinCoords(a, PICO_X);
+    const pb = findPhysPinCoords(b, PICO_X);
+    if (!pa || !pb) return a - b;
+    // Left-side pins first on outermost trunks, then right-side pins top-to-bottom
+    if (pa.side !== pb.side) return pa.side === 'L' ? -1 : 1;
+    return pa.y - pb.y;
+  });
+
+  const pinTrunkX = new Map<number, number>();
+  const leftLaneOrder: number[] = [];
+  activePhysOrdered.forEach((phys, idx) => {
+    pinTrunkX.set(phys, BUS_START_X + idx * 7);
+    const pt = findPhysPinCoords(phys, PICO_X);
+    if (pt?.side === 'L') leftLaneOrder.push(phys);
+  });
+
+  const busMaxX = BUS_START_X + Math.max(1, activePhysOrdered.length) * 7 + 8;
+
+  // ==================== 5. COMPUTE WIRE GEOMETRY FOR BRIDGES & SERIES PARTS ====================
+  const wireGeoMap = new Map<string, WireGeo>();
+  const trunkBranchYs = new Map<number, number[]>();
+
+  const recordBranchY = (phys: number, y: number) => {
+    const list = trunkBranchYs.get(phys) ?? [];
+    list.push(y);
+    trunkBranchYs.set(phys, list);
+  };
+
+  for (const w of graph.picoToBox) {
+    const pb = placedBoxes.get(w.toBoxId);
+    const pin = pb?.pinPos.get(w.toPinId);
+    if (!pb || !pin) continue;
+    const xStart = pinTrunkX.get(w.picoPhys) ?? busMaxX;
+    const xEnd = pin.x;
+    recordBranchY(w.picoPhys, pin.y);
+    const stageLeft = pb.box.column === 1 && twoStage ? COL0_X + COL0_W + 8 : Math.max(busMaxX + 4, xStart + 10);
+    const hasBoxSideBridges = graph.railBridges.some((b) => b.fromWireId === w.id && b.sideOfSeries === 'box');
+    const hasPicoSideBridges = graph.railBridges.some((b) => b.fromWireId === w.id && b.sideOfSeries === 'pico');
+    const seriesCenterX =
+      w.seriesParts && w.seriesParts.length > 0
+        ? hasBoxSideBridges
+          ? stageLeft + 34
+          : hasPicoSideBridges
+            ? xEnd - 44
+            : (stageLeft + xEnd) / 2
+        : undefined;
+    wireGeoMap.set(w.id, {
+      id: w.id,
+      y: pin.y,
+      xStart,
+      xEnd,
+      color: w.color,
+      picoPhys: w.picoPhys,
+      seriesCenterX,
     });
   }
 
-  if (show2n2222Picto) {
-    footerCards.push({
-      id: '2n2222a',
-      width: 175,
-      render: (x, y) => (
-        <g key="2n2222a" transform={`translate(${x}, ${y})`}>
-          <rect x="0" y="0" width="175" height="60" rx="6" fill="#111827" stroke="#a78bfa" strokeWidth="1" />
-          <text x="10" y="13" fill="#ddd6fe" fontSize="8" fontWeight="700" fontFamily="monospace">
-            2N2222A (Flat Face Front)
-          </text>
-          <path d="M 66 32 A 22 14 0 0 1 110 32 Z" fill="#1e293b" stroke="#94a3b8" strokeWidth="1" />
-          <line x1="74" y1="32" x2="74" y2="43" stroke="#cbd5e1" strokeWidth="1.5" />
-          <line x1="88" y1="32" x2="88" y2="43" stroke="#f59e0b" strokeWidth="1.5" />
-          <line x1="102" y1="32" x2="102" y2="43" stroke="#38bdf8" strokeWidth="1.5" />
-          <text x="74" y="53" textAnchor="middle" fill="#cbd5e1" fontSize="7" fontFamily="monospace">E→GND</text>
-          <text x="88" y="53" textAnchor="middle" fill="#fde68a" fontSize="7" fontFamily="monospace">B←1kΩ</text>
-          <text x="108" y="53" textAnchor="start" fill="#7dd3fc" fontSize="7" fontFamily="monospace">C→IN</text>
-        </g>
-      ),
+  for (const w of graph.picoToTarget) {
+    const tp = targetPos.get(w.toTargetId);
+    if (!tp) continue;
+    const xStart = pinTrunkX.get(w.picoPhys) ?? busMaxX;
+    const xEnd = tp.x;
+    recordBranchY(w.picoPhys, tp.y);
+    const stageLeft = Math.max(busMaxX + 4, xStart + 10);
+    const seriesCenterX =
+      w.seriesParts && w.seriesParts.length > 0
+        ? (stageLeft + xEnd) / 2 + (graph.railBridges.some((b) => b.fromWireId === w.id && b.sideOfSeries === 'pico') ? 24 : 0)
+        : undefined;
+    wireGeoMap.set(w.id, {
+      id: w.id,
+      y: tp.y,
+      xStart,
+      xEnd,
+      color: w.color,
+      picoPhys: w.picoPhys,
+      seriesCenterX,
     });
   }
 
-  if (showServoPicto) {
-    footerCards.push({
-      id: 'servo',
-      width: 180,
-      render: (x, y) => (
-        <g key="servo" transform={`translate(${x}, ${y})`}>
-          <rect x="0" y="0" width="180" height="60" rx="6" fill="#111827" stroke="#38bdf8" strokeWidth="1" />
-          <text x="10" y="13" fill="#7dd3fc" fontSize="8" fontWeight="700" fontFamily="monospace">
-            SG90 Zero-Opening Pusher
-          </text>
-          <rect x="18" y="21" width="38" height="22" rx="3" fill="#2563eb" stroke="#93c5fd" />
-          <circle cx="48" cy="32" r="4.2" fill="#e2e8f0" />
-          <line x1="48" y1="32" x2="78" y2="23" stroke="#f8fafc" strokeWidth="3.5" strokeLinecap="round" />
-          <circle cx="83" cy="22" r="5" fill="rgba(244,63,94,0.35)" stroke="#f43f5e" strokeWidth="1.2" />
-          <text x="98" y="29" fill="#cbd5e1" fontSize="7.2" fontFamily="monospace">50 Hz PWM</text>
-          <text x="98" y="40" fill="#94a3b8" fontSize="7" fontFamily="monospace">600 ms Press</text>
-          <text x="90" y="54" textAnchor="middle" fill="#94a3b8" fontSize="6.8">
-            Auto-returns to 0° &amp; relaxes coil silently
-          </text>
-        </g>
-      ),
+  // Synthesize REAL return-rail wires for any RailBridgePart whose return rail (e.g. AGND Pin 33)
+  // does not already have a horizontal wire at a box/target pin nearby!
+  const syntheticRails: {
+    id: string;
+    phys: number;
+    y: number;
+    xEnd: number;
+    color: string;
+  }[] = [];
+  const bridgeCoords: {
+    id: string;
+    x: number;
+    y1: number;
+    y2: number;
+    label: string;
+    partType: 'resistor' | 'capacitor';
+    topColor: string;
+    botColor: string;
+  }[] = [];
+
+  // Group bridges without an existing toWireId by (fromWireId, toRailPhys) so they share one neat return rail
+  const synthRailLookup = new Map<string, { y: number; xEnd: number; color: string; phys: number }>();
+
+  for (const br of graph.railBridges) {
+    const fromGeo = wireGeoMap.get(br.fromWireId);
+    if (!fromGeo) continue;
+
+    // Determine horizontal X for the vertical bridge component
+    const stageLeft =
+      twoStage && fromGeo.xEnd >= COL1_X
+        ? COL0_X + COL0_W + 14
+        : Math.max(busMaxX + 14, fromGeo.xStart + 18);
+    const stageRight = fromGeo.xEnd - 44;
+
+    let bx: number;
+    if (fromGeo.seriesCenterX !== undefined) {
+      if (br.sideOfSeries === 'pico') {
+        bx = Math.max(stageLeft, fromGeo.seriesCenterX - 66);
+      } else {
+        bx = Math.min(fromGeo.xEnd - 46, fromGeo.seriesCenterX + 46 + (br.slot ?? 0) * 58);
+      }
+    } else {
+      const slot = br.slot ?? 0;
+      const totalOnWire = graph.railBridges.filter((b) => b.fromWireId === br.fromWireId).length;
+      if (totalOnWire > 1) {
+        bx = stageLeft + 12 + slot * 64;
+      } else {
+        bx = (stageLeft + Math.max(stageLeft + 24, stageRight)) / 2;
+      }
+    }
+
+    let y2: number;
+    let botColor = railColor(br.toRailPhys);
+
+    const existingTo = br.toWireId ? wireGeoMap.get(br.toWireId) : undefined;
+    if (existingTo) {
+      y2 = existingTo.y;
+      botColor = existingTo.color;
+    } else {
+      const synthKey = `${br.fromWireId}::${br.toRailPhys}`;
+      let sr = synthRailLookup.get(synthKey);
+      if (!sr) {
+        const goUp = br.toRailPhys === 36 || br.toRailPhys === 40;
+        const yRail = goUp ? Math.max(36, fromGeo.y - 46) : fromGeo.y + 46;
+        sr = { y: yRail, xEnd: bx + 6, color: botColor, phys: br.toRailPhys };
+        synthRailLookup.set(synthKey, sr);
+        syntheticRails.push({
+          id: `sr_${synthKey}`,
+          phys: br.toRailPhys,
+          y: yRail,
+          xEnd: bx + 6,
+          color: botColor,
+        });
+        recordBranchY(br.toRailPhys, yRail);
+      } else {
+        sr.xEnd = Math.max(sr.xEnd, bx + 6);
+        const found = syntheticRails.find((s) => s.id === `sr_${synthKey}`);
+        if (found) found.xEnd = sr.xEnd;
+      }
+      y2 = sr.y;
+    }
+
+    bridgeCoords.push({
+      id: br.id,
+      x: bx,
+      y1: fromGeo.y,
+      y2,
+      label: br.label,
+      partType: br.partType,
+      topColor: fromGeo.color,
+      botColor,
     });
   }
 
-  if (showSplitCordPicto) {
-    footerCards.push({
-      id: 'sct013',
-      width: 190,
-      render: (x, y) => (
-        <g key="sct013" transform={`translate(${x}, ${y})`}>
-          <rect x="0" y="0" width="190" height="60" rx="6" fill="#111827" stroke="#10b981" strokeWidth="1" />
-          <text x="10" y="13" fill="#34d399" fontSize="8" fontWeight="700" fontFamily="monospace">
-            SCT-013 Split AC Cord Guide
-          </text>
-          <rect x="34" y="20" width="32" height="22" rx="4" fill="none" stroke="#38bdf8" strokeWidth="2.4" />
-          <line x1="14" y1="31" x2="86" y2="31" stroke="#f43f5e" strokeWidth="2.4" />
-          <line x1="14" y1="46" x2="86" y2="46" stroke="#94a3b8" strokeWidth="1.8" strokeDasharray="3 2" />
-          <text x="94" y="33" fill="#fda4af" fontSize="7.3" fontWeight="700" fontFamily="monospace">Clamp 1 Wire!</text>
-          <text x="94" y="45" fill="#94a3b8" fontSize="6.9" fontFamily="monospace">Use AC Splitter</text>
-          <text x="95" y="56" textAnchor="middle" fill="#94a3b8" fontSize="6.6">
-            Both wires together cancel magnetic field to 0 A
-          </text>
-        </g>
-      ),
-    });
-  }
+  // ==================== 6. COMPUTE FINAL CANVAS HEIGHT ====================
+  const underPicoBottom =
+    leftLaneOrder.length > 0 ? PICO_Y + PICO_H + 12 + leftLaneOrder.length * 8 : PICO_Y + PICO_H;
 
-  if (showAcsBoxPicto) {
-    footerCards.push({
-      id: 'acs712',
-      width: 195,
-      render: (x, y) => (
-        <g key="acs712" transform={`translate(${x}, ${y})`}>
-          <rect x="0" y="0" width="195" height="60" rx="6" fill="#111827" stroke="#f43f5e" strokeWidth="1" />
-          <text x="10" y="13" fill="#fda4af" fontSize="8" fontWeight="700" fontFamily="monospace">
-            ACS712 Inline Mains Box
-          </text>
-          <rect x="14" y="20" width="54" height="24" rx="4" fill="#1e293b" stroke="#f43f5e" strokeDasharray="3 2" />
-          <line x1="4" y1="32" x2="28" y2="32" stroke="#f43f5e" strokeWidth="2" />
-          <line x1="54" y1="32" x2="78" y2="32" stroke="#f43f5e" strokeWidth="2" />
-          <rect x="28" y="25" width="26" height="14" rx="2" fill="#064e3b" stroke="#10b981" />
-          <text x="41" y="34.5" textAnchor="middle" fill="#6ee7b7" fontSize="6.5" fontFamily="monospace">IP±</text>
-          <text x="84" y="29" fill="#fde68a" fontSize="7.2" fontFamily="monospace">2.2k / 3.3k Div</text>
-          <text x="84" y="40" fill="#94a3b8" fontSize="7" fontFamily="monospace">5V OUT → 3.0V</text>
-          <text x="97" y="54" textAnchor="middle" fill="#fda4af" fontSize="6.6">
-            Enclose IP+/IP- mains terminals in insulated UL box
-          </text>
-        </g>
-      ),
-    });
+  let maxBoxBottom = PICO_Y + PICO_H;
+  for (const pb of placedBoxes.values()) {
+    maxBoxBottom = Math.max(maxBoxBottom, pb.y + pb.h + pb.extraBelow);
   }
-
-  if (extraInlineParts.length > 0) {
-    const labelStr = extraInlineParts
-      .slice(0, 4)
-      .map((p) => (p.quantity > 1 ? `${p.quantity}× ` : '') + shortPartValue(p))
-      .join(' · ');
-    footerCards.push({
-      id: 'extra',
-      width: Math.min(260, Math.max(165, labelStr.length * 5.2 + 24)),
-      render: (x, y) => (
-        <g key="extra" transform={`translate(${x}, ${y})`}>
-          <rect x="0" y="0" width={Math.min(260, Math.max(165, labelStr.length * 5.2 + 24))} height="60" rx="6" fill="#111827" stroke="#f59e0b" strokeWidth="1" />
-          <text x="10" y="14" fill="#fde68a" fontSize="8" fontWeight="700" fontFamily="monospace">
-            Additional Inline BOM Parts
-          </text>
-          <text x="10" y="32" fill="#f8fafc" fontSize="8.2" fontWeight="700" fontFamily="monospace">
-            {labelStr.slice(0, 42)}
-          </text>
-          <text x="10" y="48" fill="#94a3b8" fontSize="7">
-            See Pin Wiring Guide below for exact placement
-          </text>
-        </g>
-      ),
-    });
+  for (const sr of syntheticRails) {
+    maxBoxBottom = Math.max(maxBoxBottom, sr.y + 18);
   }
+  const targetCardBottom = Math.max(PICO_Y + PICO_H, targetCursorY + 8, maxBoxBottom);
+  const svgH = Math.max(underPicoBottom, targetCardBottom) + 18;
 
+  // ==================== 7. RENDER ====================
   return (
     <div
       style={{
@@ -859,18 +608,19 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <strong style={{ fontSize: compact ? 11.2 : 12, color: 'var(--text-primary)' }}>
-            Visual Pin &amp; Inline Wiring Schematic
+            Interactive Pin &amp; Inline Circuit Schematic
           </strong>
           <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-            Inline parts shown directly on each wire
+            Pico → Intermediate Modules &amp; Passives → Target
           </span>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 10 }}>
-          <span style={{ color: '#38bdf8' }}>● Control GPIO</span>
-          <span style={{ color: '#10b981' }}>● Monitor / Strap</span>
+          <span style={{ color: '#38bdf8' }}>● Control</span>
+          <span style={{ color: '#10b981' }}>● Monitor</span>
           <span style={{ color: '#f59e0b' }}>● 3.3V / Resistor</span>
           <span style={{ color: '#2dd4bf' }}>● Capacitor</span>
-          <span style={{ color: '#f43f5e' }}>● 5V / Isolated External</span>
+          <span style={{ color: '#94a3b8' }}>┄ GND / AGND</span>
+          <span style={{ color: '#f43f5e' }}>● 5V / Isolated Target</span>
           {datasheetUrl && (
             <a
               href={datasheetUrl}
@@ -885,8 +635,8 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
         </div>
       </div>
 
-      {/* Compact Safety Callout Strip (extracted from ⚡ rows so contact pads stay 100% electrical) */}
-      {safetyRows.length > 0 && (
+      {/* Compact Safety Callout Banner */}
+      {graph.safetyBanners.length > 0 && (
         <div
           style={{
             display: 'flex',
@@ -902,11 +652,10 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
           }}
         >
           <AlertTriangle size={13} style={{ color: '#f43f5e', flexShrink: 0 }} />
-          {safetyRows.map((sr, i) => (
+          {graph.safetyBanners.map((sb, i) => (
             <span key={i}>
-              <strong style={{ color: '#fecdd3' }}>{sr.pin.replace(/^⚡\s*/, '')}:</strong>{' '}
-              {sr.target}
-              {i < safetyRows.length - 1 ? '  •  ' : ''}
+              <strong style={{ color: '#fecdd3' }}>{sb.title}:</strong> {sb.text}
+              {i < graph.safetyBanners.length - 1 ? '  •  ' : ''}
             </span>
           ))}
         </div>
@@ -925,18 +674,18 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
           style={{
             width: '100%',
             height: 'auto',
-            maxHeight: compact ? 310 : 440,
+            maxHeight: compact ? 320 : 480,
             borderRadius: 8,
             background: '#0b1220',
             border: '1px solid rgba(148,163,184,0.2)',
             display: 'block',
           }}
           role="img"
-          aria-label={`Visual wiring schematic for ${title}`}
+          aria-label={`Interactive circuit schematic for ${title}`}
         >
           <defs>
             <pattern id={gridId} width="16" height="16" patternUnits="userSpaceOnUse">
-              <circle cx="2" cy="2" r="0.6" fill="rgba(148,163,184,0.15)" />
+              <circle cx="2" cy="2" r="0.6" fill="rgba(148,163,184,0.14)" />
             </pattern>
             <filter id={glowId} x="-50%" y="-50%" width="200%" height="200%">
               <feGaussianBlur stdDeviation="2.2" result="blur" />
@@ -948,41 +697,45 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
           </defs>
           <rect width={SVG_W} height={svgH} fill={`url(#${gridId})`} />
 
-          {/* ==================== WIRE STAGE HEADER ==================== */}
+          {/* Column Stage Headers */}
           <text
-            x={(WIRE_STAGE_START_X + WIRE_STAGE_END_X) / 2}
+            x={PICO_X + PICO_W / 2}
             y="16"
             textAnchor="middle"
-            fill="#64748b"
-            fontSize="8.8"
+            fill="#cbd5e1"
+            fontSize="9.8"
             fontWeight="700"
             fontFamily="monospace"
           >
-            INLINE CIRCUIT STAGE (ON WIRE)
+            Raspberry Pi Pico W
           </text>
-          <line
-            x1={WIRE_STAGE_START_X}
-            y1="21"
-            x2={WIRE_STAGE_END_X}
-            y2="21"
-            stroke="rgba(148,163,184,0.16)"
-            strokeDasharray="3 3"
-          />
-
-          {/* ==================== LEFT: RASPBERRY PI PICO W PCB ==================== */}
-          <g>
+          {hasBoxes && (
             <text
-              x={PICO_X + PICO_W / 2}
+              x={twoStage ? (COL0_X + COL1_X + COL1_W) / 2 : COL0_X + COL0_W / 2}
               y="16"
               textAnchor="middle"
-              fill="#cbd5e1"
-              fontSize="10"
+              fill="#94a3b8"
+              fontSize="9"
               fontWeight="700"
               fontFamily="monospace"
             >
-              Raspberry Pi Pico W
+              INTERMEDIATE MODULES &amp; ISOLATION
             </text>
-            {/* PCB Body */}
+          )}
+          <text
+            x={TARGET_X + TARGET_W / 2}
+            y="16"
+            textAnchor="middle"
+            fill={graph.hasIsolation ? '#fda4af' : '#cbd5e1'}
+            fontSize="9.2"
+            fontWeight="700"
+            fontFamily="monospace"
+          >
+            {graph.hasIsolation ? 'TARGET APPLIANCE (ISOLATED SIDE)' : 'TARGET HARDWARE'}
+          </text>
+
+          {/* ==================== STAGE 1: RASPBERRY PI PICO W PCB ==================== */}
+          <g>
             <rect
               x={PICO_X}
               y={PICO_Y}
@@ -993,31 +746,21 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
               stroke="#10b981"
               strokeWidth="1.4"
             />
-            {/* Micro-USB connector */}
             <rect x={PICO_X + 30} y={PICO_Y - 4} width="32" height="14" rx="2" fill="#94a3b8" stroke="#cbd5e1" strokeWidth="1" />
             <text x={PICO_X + 46} y={PICO_Y + 6} textAnchor="middle" fill="#0f172a" fontSize="7" fontWeight="700">USB</text>
-            {/* RP2040 Chip */}
             <rect x={PICO_X + 30} y={PICO_Y + 72} width="32" height="32" rx="3" fill="#1e293b" stroke="#475569" strokeWidth="1" />
             <text x={PICO_X + 46} y={PICO_Y + 91} textAnchor="middle" fill="#94a3b8" fontSize="6.5" fontFamily="monospace">RP2040</text>
-            {/* CYW43439 Wi-Fi Shield */}
             <rect x={PICO_X + 24} y={PICO_Y + 184} width="44" height="44" rx="3" fill="#64748b" stroke="#cbd5e1" strokeWidth="1" />
             <text x={PICO_X + 46} y={PICO_Y + 209} textAnchor="middle" fill="#0f172a" fontSize="7" fontWeight="700">Wi-Fi</text>
 
             {/* Left Header Pins (1..20) */}
             {PICO_LEFT_PINS.map((p, idx) => {
-              const y = 40 + idx * 11.5;
+              const y = PICO_Y + 16 + idx * 11.5;
               const hi = highlightedPhys.get(p.phys);
               return (
                 <g key={`L${p.phys}`}>
                   {hi && (
-                    <circle
-                      cx={LEFT_PAD_X}
-                      cy={y}
-                      r="5.5"
-                      fill={hi.color}
-                      opacity="0.35"
-                      filter={`url(#${glowId})`}
-                    />
+                    <circle cx={LEFT_PAD_X} cy={y} r="5.5" fill={hi.color} opacity="0.35" filter={`url(#${glowId})`} />
                   )}
                   <circle
                     cx={LEFT_PAD_X}
@@ -1029,26 +772,9 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
                   />
                   {hi && (
                     <g>
-                      <rect
-                        x="6"
-                        y={y - 5.5}
-                        width="58"
-                        height="11"
-                        rx="3"
-                        fill="#0f172a"
-                        stroke={hi.color}
-                        strokeWidth="0.9"
-                      />
-                      <text
-                        x="35"
-                        y={y + 2.5}
-                        textAnchor="middle"
-                        fill={hi.color}
-                        fontSize="7.3"
-                        fontWeight="700"
-                        fontFamily="monospace"
-                      >
-                        {hi.tag} · P{p.phys}
+                      <rect x="4" y={y - 5.5} width="56" height="11" rx="3" fill="#0f172a" stroke={hi.color} strokeWidth="0.9" />
+                      <text x="32" y={y + 2.5} textAnchor="middle" fill={hi.color} fontSize="7.2" fontWeight="700" fontFamily="monospace">
+                        {hi.tag}·P{p.phys}
                       </text>
                     </g>
                   )}
@@ -1058,19 +784,12 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
 
             {/* Right Header Pins (40..21) */}
             {PICO_RIGHT_PINS.map((p, idx) => {
-              const y = 40 + idx * 11.5;
+              const y = PICO_Y + 16 + idx * 11.5;
               const hi = highlightedPhys.get(p.phys);
               return (
                 <g key={`R${p.phys}`}>
                   {hi && (
-                    <circle
-                      cx={RIGHT_PAD_X}
-                      cy={y}
-                      r="5.5"
-                      fill={hi.color}
-                      opacity="0.35"
-                      filter={`url(#${glowId})`}
-                    />
+                    <circle cx={RIGHT_PAD_X} cy={y} r="5.5" fill={hi.color} opacity="0.35" filter={`url(#${glowId})`} />
                   )}
                   <circle
                     cx={RIGHT_PAD_X}
@@ -1082,27 +801,10 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
                   />
                   {hi && (
                     <g>
-                      <line x1={RIGHT_PAD_X + 3.5} y1={y} x2="184" y2={y} stroke={hi.color} strokeWidth="1.4" />
-                      <rect
-                        x="184"
-                        y={y - 5.5}
-                        width="60"
-                        height="11"
-                        rx="3"
-                        fill="#0f172a"
-                        stroke={hi.color}
-                        strokeWidth="0.9"
-                      />
-                      <text
-                        x="214"
-                        y={y + 2.5}
-                        textAnchor="middle"
-                        fill={hi.color}
-                        fontSize="7.3"
-                        fontWeight="700"
-                        fontFamily="monospace"
-                      >
-                        P{p.phys} · {hi.tag}
+                      <line x1={RIGHT_PAD_X + 3.5} y1={y} x2={RIGHT_PILL_X} y2={y} stroke={hi.color} strokeWidth="1.4" />
+                      <rect x={RIGHT_PILL_X} y={y - 5.5} width={RIGHT_PILL_W} height="11" rx="3" fill="#0f172a" stroke={hi.color} strokeWidth="0.9" />
+                      <text x={RIGHT_PILL_X + RIGHT_PILL_W / 2} y={y + 2.5} textAnchor="middle" fill={hi.color} fontSize="7.2" fontWeight="700" fontFamily="monospace">
+                        P{p.phys}·{hi.tag}
                       </text>
                     </g>
                   )}
@@ -1111,242 +813,486 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
             })}
           </g>
 
-          {/* ==================== RIGHT: TARGET CONTACTS CARD ==================== */}
-          <g>
-            <rect
-              x={CARD_X}
-              y={PICO_Y}
-              width={CARD_W}
-              height={cardBottomY - PICO_Y}
-              rx="8"
-              fill="#111827"
-              stroke="rgba(148,163,184,0.38)"
-              strokeWidth="1.2"
-            />
-            <text x={CARD_X + 12} y="41" fill="#f8fafc" fontSize="10" fontWeight="700">
-              Target Contacts: {title.slice(0, 44)}
-            </text>
-            <line
-              x1={CARD_X + 10}
-              y1="48"
-              x2={CARD_X + CARD_W - 10}
-              y2="48"
-              stroke="rgba(148,163,184,0.22)"
-            />
+          {/* ==================== STAGE 2: SHARED PICO TRUNKS (ONE CLEAN TRUNK PER PIN) ==================== */}
+          {activePhysOrdered.map((phys) => {
+            const pt = findPhysPinCoords(phys, PICO_X);
+            const hi = highlightedPhys.get(phys);
+            const ys = trunkBranchYs.get(phys);
+            const trunkX = pinTrunkX.get(phys);
+            if (!pt || !hi || !ys || !ys.length || trunkX === undefined) return null;
 
-            {/* Isolation / External Barrier separating Pico-side wiring from Isolated Appliance contacts */}
-            {barrierY !== null && (
-              <g>
-                <line
-                  x1={CARD_X + 8}
-                  y1={barrierY}
-                  x2={CARD_X + CARD_W - 8}
-                  y2={barrierY}
-                  stroke={hasIsolationBarrier ? '#f43f5e' : '#64748b'}
-                  strokeWidth="1.4"
-                  strokeDasharray="5 4"
-                />
-                <rect
-                  x={CARD_X + 58}
-                  y={barrierY - 8.5}
-                  width={250}
-                  height={16}
-                  rx="4"
-                  fill={hasIsolationBarrier ? '#2b0d17' : '#1e293b'}
-                  stroke={hasIsolationBarrier ? '#f43f5e' : '#64748b'}
-                  strokeWidth="0.9"
-                />
-                <text
-                  x={CARD_X + CARD_W / 2}
-                  y={barrierY + 2.4}
-                  textAnchor="middle"
-                  fill={hasIsolationBarrier ? '#fda4af' : '#cbd5e1'}
-                  fontSize="7.7"
-                  fontWeight="700"
-                  fontFamily="monospace"
-                >
-                  {hasIsolationBarrier
-                    ? '⚡ ISOLATION BARRIER — NEVER SHARE PICO GND'
-                    : 'EXTERNAL / APPLIANCE SIDE (NO PICO WIRE)'}
-                </text>
-              </g>
-            )}
-          </g>
+            const isDashed = phys === 38 || phys === 33;
+            const minY = Math.min(pt.y, ...ys);
+            const maxY = Math.max(pt.y, ...ys);
 
-          {/* ==================== CLEAN ORTHOGONAL WIRES + INLINE PARTS + CONTACT PADS ==================== */}
-          {allResolvedRows.map((entry, idx) => {
-            const { row, style, srcPhys, srcPt, tgtText, wireParts, externalInlineLabel, isExternal, y } = entry;
-            const isGround = row.category === 'ground';
-
-            // Compute clean orthogonal wire path (never crosses Pico PCB or any text!)
-            let wirePath: string | null = null;
-            let branchDot: { x: number; y: number } | null = null;
-
-            if (!isExternal && srcPt && srcPhys !== null) {
-              const busX = 252 + (idx % 7) * 6;
-              if (srcPt.side === 'R') {
-                const startX = 244;
-                wirePath = `M ${startX} ${srcPt.y} H ${busX} V ${y} H ${PAD_CX - 6}`;
-                if ((pinWireCounts.get(srcPhys) ?? 0) > 1) {
-                  branchDot = { x: busX, y: srcPt.y };
-                }
-              } else {
-                // Left-side Pico pin: exit left into dedicated gutter -> drop below Pico PCB -> run under -> rise to wire lane
-                const leftLane = Math.max(0, leftWiredPhysOrder.indexOf(srcPhys));
-                const gutterX = 82 - leftLane * 5;
-                const underY = PICO_Y + PICO_H + 10 + leftLane * 8;
-                wirePath = `M ${LEFT_PAD_X - 3.5} ${srcPt.y} H ${gutterX} V ${underY} H ${busX} V ${y} H ${PAD_CX - 6}`;
-              }
+            if (pt.side === 'R') {
+              return (
+                <g key={`trunk_${phys}`}>
+                  {/* Horizontal feed from right pin pill to vertical trunk */}
+                  <line
+                    x1={RIGHT_PILL_END}
+                    y1={pt.y}
+                    x2={trunkX}
+                    y2={pt.y}
+                    stroke={hi.color}
+                    strokeWidth="1.6"
+                    strokeOpacity="0.9"
+                    strokeDasharray={isDashed ? '4 2.5' : undefined}
+                  />
+                  {/* Shared vertical trunk spanning all branches on this pin */}
+                  <line
+                    x1={trunkX}
+                    y1={minY}
+                    x2={trunkX}
+                    y2={maxY}
+                    stroke={hi.color}
+                    strokeWidth="1.6"
+                    strokeOpacity="0.9"
+                    strokeDasharray={isDashed ? '4 2.5' : undefined}
+                  />
+                  {/* Solder junction dots where intermediate branches tap off the trunk */}
+                  {ys.length > 1 &&
+                    ys.map((by, bi) =>
+                      by > minY && by < maxY ? (
+                        <circle key={bi} cx={trunkX} cy={by} r="2.6" fill={hi.color} />
+                      ) : null,
+                    )}
+                </g>
+              );
             }
 
-            // Compute X coordinates for inline component badges centered directly on the horizontal wire segment
-            const badgePositions: number[] =
-              wireParts.length === 1
-                ? [(WIRE_STAGE_START_X + WIRE_STAGE_END_X) / 2]
-                : wireParts.length === 2
-                  ? [WIRE_STAGE_START_X + 44, WIRE_STAGE_END_X - 44]
-                  : [];
-
+            // Left-side pin: exit left into dedicated outer gutter -> drop under Pico -> rise up shared trunk!
+            const leftLane = Math.max(0, leftLaneOrder.indexOf(phys));
+            const gutterX = PICO_X - 6 - leftLane * 5.5;
+            const underY = PICO_Y + PICO_H + 10 + leftLane * 8;
+            const topBranchY = Math.min(...ys);
+            const d = `M ${LEFT_PAD_X - 3.5} ${pt.y} H ${gutterX} V ${underY} H ${trunkX} V ${topBranchY}`;
             return (
-              <g key={`${row.pin}-${idx}`}>
-                {/* Wire trace */}
-                {wirePath && (
-                  <path
-                    d={wirePath}
-                    fill="none"
-                    stroke={style.stroke}
-                    strokeWidth="1.6"
-                    strokeOpacity="0.88"
-                    strokeLinejoin="round"
-                    strokeDasharray={isGround ? '4 2.5' : undefined}
-                  />
-                )}
-
-                {/* Branch junction dot when multiple wires tap the same pin (e.g. GND Pin 38) */}
-                {branchDot && (
-                  <circle cx={branchDot.x} cy={branchDot.y} r="2.6" fill={style.stroke} />
-                )}
-
-                {/* Inline components drawn DIRECTLY ON THIS WIRE */}
-                {wireParts.map((badge, bIdx) =>
-                  renderInlineBadge(badge, badgePositions[bIdx], y, style.stroke, `inl-${idx}-${bIdx}`),
-                )}
-
-                {/* Highlighted Target Contact Pad */}
-                <circle
-                  cx={PAD_CX}
-                  cy={y}
-                  r="5.2"
-                  fill={style.fill}
-                  stroke={style.stroke}
-                  strokeWidth="1.5"
+              <g key={`trunk_${phys}`}>
+                <path
+                  d={d}
+                  fill="none"
+                  stroke={hi.color}
+                  strokeWidth="1.6"
+                  strokeOpacity="0.9"
+                  strokeLinejoin="round"
+                  strokeDasharray={isDashed ? '4 2.5' : undefined}
                 />
-                <circle cx={PAD_CX} cy={y} r="2" fill={style.stroke} />
+                {ys.length > 1 &&
+                  ys.map((by, bi) =>
+                    by > topBranchY ? (
+                      <circle key={bi} cx={trunkX} cy={by} r="2.6" fill={hi.color} />
+                    ) : null,
+                  )}
+              </g>
+            );
+          })}
 
-                {/* Full, untruncated Contact Name */}
-                <text
-                  x={TEXT_X}
-                  y={y - 1.2}
-                  fill="#f8fafc"
-                  fontSize="8.8"
-                  fontWeight="700"
-                  fontFamily="monospace"
-                >
-                  {row.pin.slice(0, isExternal && hasIsolationBarrier ? 42 : 48)}
-                </text>
-
-                {/* Isolated micro-tag on external rows */}
-                {isExternal && hasIsolationBarrier && (
-                  <g>
-                    <rect
-                      x={CARD_X + CARD_W - 60}
-                      y={y - 9.5}
-                      width="52"
-                      height="11.5"
-                      rx="3"
-                      fill="rgba(244,63,94,0.18)"
-                      stroke="rgba(244,63,94,0.55)"
-                      strokeWidth="0.7"
-                    />
-                    <text
-                      x={CARD_X + CARD_W - 34}
-                      y={y - 1.5}
-                      textAnchor="middle"
-                      fill="#fda4af"
-                      fontSize="6.6"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      ISOLATED
-                    </text>
-                  </g>
-                )}
-
-                {/* Connection Subtitle (with inline amber pill for appliance-side resistors like 470 Ω!) */}
-                {isExternal && externalInlineLabel ? (
-                  <g>
-                    <text x={TEXT_X} y={y + 9.5} fill={style.text} fontSize="8" fontFamily="monospace">
-                      →
-                    </text>
-                    <rect
-                      x={TEXT_X + 11}
-                      y={y + 1.5}
-                      width={Math.max(38, externalInlineLabel.length * 5.2 + 10)}
-                      height="11.5"
-                      rx="3"
-                      fill="#271e0b"
-                      stroke="#f59e0b"
-                      strokeWidth="0.9"
-                    />
-                    <text
-                      x={TEXT_X + 11 + Math.max(38, externalInlineLabel.length * 5.2 + 10) / 2}
-                      y={y + 9.5}
-                      textAnchor="middle"
-                      fill="#fde68a"
-                      fontSize="7.4"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      {externalInlineLabel}
-                    </text>
-                    <text
-                      x={TEXT_X + 16 + Math.max(38, externalInlineLabel.length * 5.2 + 10)}
-                      y={y + 9.5}
-                      fill={style.text}
-                      fontSize="8"
-                      fontFamily="monospace"
-                    >
-                      → {tgtText.replace(/\s*via\s+[^,()]+/i, '').slice(0, 40)}
-                    </text>
-                  </g>
-                ) : (
-                  <text
-                    x={TEXT_X}
-                    y={y + 9.5}
-                    fill={style.text}
-                    fontSize="8"
-                    fontFamily="monospace"
-                  >
-                    → {tgtText.slice(0, 56)}
-                  </text>
+          {/* ==================== STAGE 3: HORIZONTAL BRANCHES (PICO → BOX / PICO → TARGET / SYNTHETIC RAILS) ==================== */}
+          {graph.picoToBox.map((w) => {
+            const geo = wireGeoMap.get(w.id);
+            if (!geo) return null;
+            return (
+              <g key={w.id}>
+                <line
+                  x1={geo.xStart}
+                  y1={geo.y}
+                  x2={geo.xEnd}
+                  y2={geo.y}
+                  stroke={w.color}
+                  strokeWidth="1.6"
+                  strokeOpacity="0.92"
+                  strokeDasharray={w.dashed ? '4 2.5' : undefined}
+                />
+                {w.seriesParts?.map((sp, si) =>
+                  renderSeriesPart(
+                    sp,
+                    (geo.seriesCenterX ?? (geo.xStart + geo.xEnd) / 2) + si * 58,
+                    geo.y,
+                    `${w.id}_sp_${si}`,
+                  ),
                 )}
               </g>
             );
           })}
 
-          {/* ==================== DEDICATED BOTTOM REFERENCE STRIP (CLEAR OF ALL WIRES) ==================== */}
-          {hasFooterStrip && (() => {
-            let fx = 14;
+          {graph.picoToTarget.map((w) => {
+            const geo = wireGeoMap.get(w.id);
+            if (!geo) return null;
             return (
-              <g>
-                {footerCards.map((card) => {
-                  const node = card.render(fx, footerTopY);
-                  fx += card.width + 10;
-                  return node;
+              <g key={w.id}>
+                <line
+                  x1={geo.xStart}
+                  y1={geo.y}
+                  x2={geo.xEnd}
+                  y2={geo.y}
+                  stroke={w.color}
+                  strokeWidth="1.6"
+                  strokeOpacity="0.92"
+                  strokeDasharray={w.dashed ? '4 2.5' : undefined}
+                />
+                {w.seriesParts?.map((sp, si) =>
+                  renderSeriesPart(
+                    sp,
+                    (geo.seriesCenterX ?? (geo.xStart + geo.xEnd) / 2) + si * 58,
+                    geo.y,
+                    `${w.id}_sp_${si}`,
+                  ),
+                )}
+              </g>
+            );
+          })}
+
+          {/* Real horizontal return-rail wires for bridges like LDR 10kΩ/100nF → AGND (Pin 33) */}
+          {syntheticRails.map((sr) => {
+            const startX = pinTrunkX.get(sr.phys) ?? BUS_START_X;
+            const isDashed = sr.phys === 38 || sr.phys === 33;
+            return (
+              <line
+                key={sr.id}
+                x1={startX}
+                y1={sr.y}
+                x2={sr.xEnd}
+                y2={sr.y}
+                stroke={sr.color}
+                strokeWidth="1.6"
+                strokeOpacity="0.9"
+                strokeDasharray={isDashed ? '4 2.5' : undefined}
+              />
+            );
+          })}
+
+          {/* ==================== STAGE 4: TRUE TWO-TERMINAL RAIL BRIDGES (REAL WIRES TO GND/3V3!) ==================== */}
+          {bridgeCoords.map((b) =>
+            renderVerticalBridge(b.x, b.y1, b.y2, b.label, b.partType, b.topColor, b.botColor, b.id),
+          )}
+
+          {/* ==================== STAGE 5: BOX-TO-BOX & BOX-TO-TARGET WIRES ==================== */}
+          {graph.boxToBox.map((w) => {
+            const fromPin = placedBoxes.get(w.fromBoxId)?.pinPos.get(w.fromPinId);
+            const toPin = placedBoxes.get(w.toBoxId)?.pinPos.get(w.toPinId);
+            if (!fromPin || !toPin) return null;
+            const midX = (fromPin.x + toPin.x) / 2;
+            const d =
+              Math.abs(fromPin.y - toPin.y) < 1
+                ? `M ${fromPin.x} ${fromPin.y} H ${toPin.x}`
+                : `M ${fromPin.x} ${fromPin.y} H ${midX} V ${toPin.y} H ${toPin.x}`;
+            return (
+              <g key={w.id}>
+                <path
+                  d={d}
+                  fill="none"
+                  stroke={w.color}
+                  strokeWidth="1.7"
+                  strokeDasharray={w.dashed ? '4 2.5' : undefined}
+                />
+                {w.seriesParts?.map((sp, si) =>
+                  renderSeriesPart(sp, midX + si * 54, toPin.y, `${w.id}_sp_${si}`),
+                )}
+              </g>
+            );
+          })}
+
+          {graph.boxToTarget.map((w) => {
+            const fromPin = placedBoxes.get(w.fromBoxId)?.pinPos.get(w.fromPinId);
+            const tp = targetPos.get(w.toTargetId);
+            if (!fromPin || !tp) return null;
+            const midX = (fromPin.x + tp.x) / 2;
+            const d =
+              Math.abs(fromPin.y - tp.y) < 1
+                ? `M ${fromPin.x} ${fromPin.y} H ${tp.x}`
+                : `M ${fromPin.x} ${fromPin.y} H ${midX} V ${tp.y} H ${tp.x}`;
+
+            return (
+              <g key={w.id}>
+                <path
+                  d={d}
+                  fill="none"
+                  stroke={w.color}
+                  strokeWidth="1.8"
+                  strokeOpacity="0.95"
+                  strokeDasharray={w.dashed ? '4 3' : undefined}
+                />
+                {/* Crisp arrowhead for non-electrical links (Optical Light / Servo Press / Clamp / Sonar) */}
+                {w.dashed && (
+                  <polygon
+                    points={`${tp.x - 10},${tp.y - 3.5} ${tp.x - 3},${tp.y} ${tp.x - 10},${tp.y + 3.5}`}
+                    fill={w.color}
+                  />
+                )}
+                {w.seriesParts?.map((sp, si) =>
+                  renderSeriesPart(sp, midX + si * 54, tp.y, `${w.id}_sp_${si}`),
+                )}
+                {w.wireTag && (!w.seriesParts || w.seriesParts.length === 0) && (
+                  <g>
+                    <rect
+                      x={midX - 26}
+                      y={tp.y - 17}
+                      width="52"
+                      height="12"
+                      rx="3"
+                      fill="#0f172a"
+                      stroke={w.color}
+                      strokeWidth="0.8"
+                    />
+                    <text
+                      x={midX}
+                      y={tp.y - 8.5}
+                      textAnchor="middle"
+                      fill={w.color}
+                      fontSize="7.2"
+                      fontWeight="700"
+                      fontFamily="monospace"
+                    >
+                      {w.wireTag}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
+          {/* ==================== STAGE 6: GENERALIZABLE MULTI-PIN INTERMEDIATE BOXES ==================== */}
+          {Array.from(placedBoxes.values()).map((pb) => {
+            const { box, x, y, w, h, pinPos } = pb;
+            const centerX = x + w / 2;
+            return (
+              <g key={box.id}>
+                {/* IC / Module Body */}
+                <rect
+                  x={x}
+                  y={y}
+                  width={w}
+                  height={h}
+                  rx="7"
+                  fill="#111827"
+                  stroke={box.accentColor}
+                  strokeWidth="1.4"
+                />
+                {/* Header bar */}
+                <path
+                  d={`M ${x} ${y + 7} Q ${x} ${y} ${x + 7} ${y} H ${x + w - 7} Q ${x + w} ${y} ${x + w} ${y + 7} V ${y + 29} H ${x} Z`}
+                  fill="rgba(30, 41, 59, 0.9)"
+                />
+                <line x1={x} y1={y + 29} x2={x + w} y2={y + 29} stroke="rgba(148,163,184,0.28)" strokeWidth="1" />
+                <text
+                  x={centerX}
+                  y={y + 13}
+                  textAnchor="middle"
+                  fill="#f8fafc"
+                  fontSize="8.8"
+                  fontWeight="700"
+                  fontFamily="monospace"
+                >
+                  {box.title.slice(0, 26)}
+                </text>
+                {box.subtitle && (
+                  <text
+                    x={centerX}
+                    y={y + 24}
+                    textAnchor="middle"
+                    fill="#94a3b8"
+                    fontSize="7.2"
+                    fontFamily="monospace"
+                  >
+                    {box.subtitle.slice(0, 30)}
+                  </text>
+                )}
+
+                {/* Internal Galvanic Isolation Barrier (directly inside PC817 / Relay / ACS712 / SCT-013!) */}
+                {box.isolated && (
+                  <g>
+                    <line
+                      x1={centerX}
+                      y1={y + 31}
+                      x2={centerX}
+                      y2={y + h - 3}
+                      stroke="#f43f5e"
+                      strokeWidth="1.2"
+                      strokeDasharray="3.5 3"
+                    />
+                    <rect
+                      x={centerX - 18}
+                      y={y + h - 14}
+                      width="36"
+                      height="11"
+                      rx="3"
+                      fill="#2b0d17"
+                      stroke="#f43f5e"
+                      strokeWidth="0.7"
+                    />
+                    <text
+                      x={centerX}
+                      y={y + h - 6.2}
+                      textAnchor="middle"
+                      fill="#fda4af"
+                      fontSize="6.4"
+                      fontWeight="700"
+                      fontFamily="monospace"
+                    >
+                      ⚡ {box.isolationLabel || 'ISOL'}
+                    </text>
+                  </g>
+                )}
+
+                {/* Left Pins */}
+                {box.leftPins.map((p) => {
+                  const pos = pinPos.get(p.id);
+                  if (!pos) return null;
+                  const pColor = p.color ?? box.accentColor;
+                  return (
+                    <g key={p.id}>
+                      <circle cx={pos.x} cy={pos.y} r="4.2" fill="#0f172a" stroke={pColor} strokeWidth="1.5" />
+                      <circle cx={pos.x} cy={pos.y} r="1.6" fill={pColor} />
+                      {p.dot && <circle cx={pos.x + 8} cy={pos.y - 5} r="2" fill="#38bdf8" />}
+                      <text
+                        x={pos.x + 9}
+                        y={pos.y + 2.8}
+                        textAnchor="start"
+                        fill="#e2e8f0"
+                        fontSize="7.8"
+                        fontWeight="700"
+                        fontFamily="monospace"
+                      >
+                        {p.label.slice(0, 17)}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {/* Right Pins */}
+                {box.rightPins.map((p) => {
+                  const pos = pinPos.get(p.id);
+                  if (!pos) return null;
+                  const pColor = p.color ?? '#f43f5e';
+                  return (
+                    <g key={p.id}>
+                      <circle cx={pos.x} cy={pos.y} r="4.2" fill="#0f172a" stroke={pColor} strokeWidth="1.5" />
+                      <circle cx={pos.x} cy={pos.y} r="1.6" fill={pColor} />
+                      {p.dot && <circle cx={pos.x - 8} cy={pos.y - 5} r="2" fill="#38bdf8" />}
+                      <text
+                        x={pos.x - 9}
+                        y={pos.y + 2.8}
+                        textAnchor="end"
+                        fill="#fecdd3"
+                        fontSize="7.8"
+                        fontWeight="700"
+                        fontFamily="monospace"
+                      >
+                        {p.label.slice(0, 17)}
+                      </text>
+                    </g>
+                  );
                 })}
               </g>
             );
-          })()}
+          })}
+
+          {/* ==================== STAGE 7: RIGHT TARGET APPLIANCE / HARDWARE CARD ==================== */}
+          <g>
+            <rect
+              x={TARGET_X}
+              y={PICO_Y}
+              width={TARGET_W}
+              height={targetCardBottom - PICO_Y}
+              rx="8"
+              fill="#111827"
+              stroke={graph.hasIsolation ? 'rgba(244,63,94,0.48)' : 'rgba(148,163,184,0.38)'}
+              strokeWidth="1.3"
+            />
+            <text x={TARGET_X + 12} y={PICO_Y + 16} fill="#f8fafc" fontSize="9.6" fontWeight="700">
+              {graph.targetTitle.slice(0, hasBoxes ? 30 : 42)}
+            </text>
+            {graph.targetSubtitle && (
+              <text
+                x={TARGET_X + 12}
+                y={PICO_Y + 27}
+                fill={graph.hasIsolation ? '#fda4af' : '#94a3b8'}
+                fontSize="7.6"
+                fontFamily="monospace"
+              >
+                {graph.targetSubtitle}
+              </text>
+            )}
+            <line
+              x1={TARGET_X + 10}
+              y1={PICO_Y + 33}
+              x2={TARGET_X + TARGET_W - 10}
+              y2={PICO_Y + 33}
+              stroke="rgba(148,163,184,0.22)"
+            />
+
+            {graph.targets.map((t) => {
+              const pos = targetPos.get(t.id);
+              if (!pos) return null;
+              return (
+                <g key={t.id}>
+                  {/* Terminal contact pad on left edge of Target Card */}
+                  <circle
+                    cx={pos.x}
+                    cy={pos.y}
+                    r="5"
+                    fill="#0f172a"
+                    stroke={t.color}
+                    strokeWidth="1.6"
+                  />
+                  <circle cx={pos.x} cy={pos.y} r="2" fill={t.color} />
+
+                  {/* Terminal label */}
+                  <text
+                    x={pos.x + 11}
+                    y={t.sublabel ? pos.y - 0.5 : pos.y + 3}
+                    fill="#f8fafc"
+                    fontSize="8.4"
+                    fontWeight="700"
+                    fontFamily="monospace"
+                  >
+                    {t.label.slice(0, hasBoxes ? 28 : 42)}
+                  </text>
+
+                  {/* Optional sublabel */}
+                  {t.sublabel && (
+                    <text
+                      x={pos.x + 11}
+                      y={pos.y + 9.5}
+                      fill={t.isolated ? '#fda4af' : '#94a3b8'}
+                      fontSize="7.4"
+                      fontFamily="monospace"
+                    >
+                      {t.sublabel.slice(0, hasBoxes ? 34 : 50)}
+                    </text>
+                  )}
+
+                  {/* Optional status badge on right edge */}
+                  {t.badge && (
+                    <g>
+                      <rect
+                        x={TARGET_X + TARGET_W - 56}
+                        y={pos.y - 8}
+                        width="48"
+                        height="11"
+                        rx="3"
+                        fill={t.isolated ? 'rgba(244,63,94,0.18)' : 'rgba(148,163,184,0.14)'}
+                        stroke={t.isolated ? 'rgba(244,63,94,0.55)' : 'rgba(148,163,184,0.35)'}
+                        strokeWidth="0.7"
+                      />
+                      <text
+                        x={TARGET_X + TARGET_W - 32}
+                        y={pos.y - 0.3}
+                        textAnchor="middle"
+                        fill={t.isolated ? '#fda4af' : '#cbd5e1'}
+                        fontSize="6.3"
+                        fontWeight="700"
+                        fontFamily="monospace"
+                      >
+                        {t.badge}
+                      </text>
+                    </g>
+                  )}
+                </g>
+              );
+            })}
+          </g>
         </svg>
 
         {imageUrl && !compact && (
