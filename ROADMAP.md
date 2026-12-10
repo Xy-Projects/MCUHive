@@ -1,6 +1,6 @@
 # MCUHive Roadmap
 
-> **MCUHive** ([mcuhive.net](https://mcuhive.net)) is a self-hosted central web application for provisioning, mapping, monitoring, and automating fleets of Raspberry Pi and microcontroller devices — starting with Wi-Fi-enabled **Raspberry Pi Pico W** and **Pico 2 W** microcontrollers, and expanding to full Linux Raspberry Pis and tethered Picos over time.
+> **MCUHive** ([mcuhive.net](https://mcuhive.net)) is a self-hosted central web application for provisioning, mapping, monitoring, and automating fleets of Raspberry Pi and microcontroller devices — starting with Wi-Fi-enabled **Raspberry Pi Pico W** and **Pico 2 W** microcontrollers, and expanding to **ESP32 / Arduino** boards, full Linux Raspberry Pis, and an interactive **Unknown Device Reverse-Engineering Pipeline** over time.
 
 ---
 
@@ -147,7 +147,7 @@
   - [x] Add multi-pin **`RJ45 8P8C Breakout`**, **`RJ11/RJ12 6P6C Breakout`** (with Davis wire colors), **`SP3485 / MAX485 RS-485 Transceiver`** (with bridged `120 Ω` termination), **`RFM69HCW / CC1101 SPI Radio`**, **`PCA9615 Diff-I2C`**, and **`MCP2515 CAN`** schematic boxes plus Weather Station multi-select options in `schematicModel.ts` & `applianceRetrofit.ts`
   - [x] Add native Pico MicroPython `0.7.8-mpy` drivers for **`pulse_counter`** (debounced reed/Hall wind speed Hz → MPH & cumulative rain tipping-bucket counting + dual-pin wind vane 0–360° ADC) and **`modbus_rtu`** (UART + `SP3485` `DE/RE` CRC-16 Modbus RTU register reader), with simulator parity (`0.7.8-sim`)
 
-### Phase 8 — Scientific Detectors, Industrial Process Controls, Proprietary Buses & Deep Brand Cross-Enrichment
+### Phase 8 — Scientific Detectors, Industrial Process Controls, Proprietary Buses & Deep Brand Cross-Enrichment *(Completed)*
 - [x] **Open-Source Industrial & Scientific Harvesters (`scripts/harvest_enrichment_industrial.py` & `scripts/harvest_scientific_curated.py`)**
   - [x] **Industrial Automation (`IODDfinder` Public API — 1,619 Unique IO-Link / M12 Industrial Devices)**: Harvested unique product lines from `ioddfinder.io-link.com/api/drivers` covering **OMRON**, **Rockwell / Allen-Bradley**, **ASCO**, **WIKA**, **SMC**, **Festo**, **Siemens**, **ifm**, **SICK**, **Pepperl+Fuchs**, **Balluff**, **Baumer**, **Banner**, **JUMO**, **KROHNE**, **Endress+Hauser**, **VEGA**, **Parker**, and **ABB** — each mapped to the standardized **M12 4-Pin A-Coded** (`24VDC` / `SIO PC817` / `IO-Link`) interface
   - [x] **MikroElektronika Click Ecosystem (`MikroElektronika/mikrosdk_click_v2` — 2,031 Click Boards)**: Harvested standardized **16-pin mikroBUS** boards including **132+ industrial/process Clicks** (`4–20 mA R/T`, `Thermo`, `RTD`, `pH`, `RS-485`, `RS-232`, `CAN`, `Isolated ADC/DAC`, `Photodiode`, `Gas`, `Pressure`, `Relay`) and 1,900+ maker/sensor breakouts
@@ -170,13 +170,33 @@
 - [x] **Universal Industrial & Lab Signal-Conditioning Recipes, Proprietary Connector Boxes & Native Pico Drivers (`0.8.0-mpy`)**
   - [x] Added **8 new industrial & scientific interfacing recipes** (**31 total**), 12 new inline conditioning/connector parts (`150 Ω 0.1%`, `MAX3232`, `LM358`, `AM26LS32`, `MAX31856`, `MAX31865`, `DB9`, `DB15`, `M12 4-Pin`, `DIN 43650`, `BNC`, `GP8403`), **3 new grouped option domains** (`industrial_mfc`, `scientific_detector`, `laser_cavity`), and **10 proprietary multi-pin schematic boxes** (`DB15`, `DB9`, `M12`, `DIN 43650`, `BNC`, `SHV HV Barrier`, `150 Ω 4–20 mA`, `MAX3232`, `AM26LS32`, `MAX31856/55/65`, `MCP4725+LM358`) verified across 61/61 netlist graphs
   - [x] Added native Pico MicroPython `0.8.0-mpy` & Simulator `0.8.0-sim` drivers: **`MAX31855` / `MAX31856`** (14/19-bit thermocouples + cold-junction + fault bits), **`MAX31865`** (2/3/4-wire PT100/PT1000 Callendar–Van Dusen RTD), **`adc_4_20ma`** (16× oversampled `150 Ω` loop w/ NAMUR NE43 `<3.2 mA` open-wire & `>21 mA` short diagnostics), **`quadrature_a`/`quadrature_b`** (fast dual-edge Gray-code signed ±step & velocity counter), and **`uart_scpi_ascii`** (RS-232/SCPI/ProPar/Alicat ASCII numeric poller) — bumping native driver coverage to **2,521 catalog parts**
+  - [x] Upgraded `VisualWiringDiagram.tsx` & `schematicModel.ts` (`v0.8.1–v0.8.2`) with explicit single- and multi-supply **External Power Supply** blocks, dedicated target power-entry pins, split dual `±15VDC` rails, dashed ground-tie wires vs. crimson `⚡ ISOLATED` barriers, and a general `64 px` rail-bridge anti-overlap solver (verified **0 violations** across all 20,076 catalog items)
 
-### Phase 9 — Multi-Platform Fleet, Transport Security & Deployment
+### Phase 9 — Multi-Microcontroller Ecosystem (ESP32, Arduino, Linux Pi), Adaptive Schematic Scaling & Transport Security
+- [ ] **Popular Microcontroller Board Support (ESP32, Arduino & Beyond)**
+  - [ ] **ESP32 / ESP32-S3 / ESP32-C3 / ESP8266 Base Firmware & Flasher**: MicroPython and native ESP-IDF/Arduino WebSocket agents speaking the identical `/ws/device` protocol, with browser `esptool-js` WebSerial flashing and Wi-Fi OTA support
+  - [ ] **Arduino Family Support (Uno R4 WiFi, Nano ESP32, Uno R3 / Nano / Mega 2560)**: Native Wi-Fi agent for networked Arduino boards plus a lightweight USB-Serial bridge agent for classic 5V AVR boards tethered to a host or Raspberry Pi hub
+  - [ ] **Board-Aware Electrical & Schematic Scaling Engine (Reuse Existing Wiring Logic)**: Parameterize `schematicModel.ts`, `pin_intelligence.py`, and `VisualWiringDiagram.tsx` with per-MCU `McuBoardProfile` specs (logic rail voltage `3.3V` vs `5.0V`, max GPIO source/sink mA, ADC reference voltage & resolution, 5V tolerance, native DAC/CAN/TWAI/PCNT/PIO peripherals) so inline resistor values, LED/optocoupler current-limiting resistors (`220 Ω` @ `3.3V` vs `330–470 Ω` @ `5.0V`), voltage dividers, `4–20 mA` shunt resistors (`150 Ω` @ `3.3V` vs `250 Ω` @ `5.0V`), level-shifter requirements (omitted on native 5V inputs; added when driving 3.3V sensors from 5V boards), and visual MCU pinout SVGs automatically adapt to each board
 - [ ] **Full Linux Raspberry Pi Agent** (Pi Zero 2 W, Pi 3 / 4 / 5) supporting GPIO (`gpiod`), I2C/SPI, CPU temp/load/disk metrics, and systemd service control
-- [ ] **Non-Wi-Fi Pico / Pico 2 Bridge** (USB-serial tether to host/Pi hub or W5500 Ethernet HAT support)
+- [ ] **Non-Wi-Fi Pico / Pico 2 / Arduino Bridge** (USB-serial tether to host/Pi hub or W5500 Ethernet HAT support)
 - [ ] Personal API keys, TLS (`wss://` / `https://`), and per-device client certificate / mTLS support for remote sites over WAN/VPN
 - [ ] Production packaging: multi-arch Docker image (`linux/amd64`, `linux/arm64`), `docker-compose.yml`, and Raspberry Pi `systemd` installer
-- [ ] Responsive mobile-first PWA view for walking around each site while wiring Picos
+- [ ] Responsive mobile-first PWA view for walking around each site while wiring boards
+
+### Phase 10 — Unknown Device Reverse-Engineering Pipeline & MCUHive Bench Probe Kit
+- [ ] **Recommended MCUHive Bench Probe Build (Open-Source Hardware Debug Rig)**
+  - [ ] Curated, low-cost **Bench Probe** reference build based on a Raspberry Pi Pico W (or ESP32) with protected multi-function probe front-ends and pluggable grabber leads:
+    - **Protected Voltage Probe (`0–30V` / `±30V`)**: High-impedance resistor dividers (`100 kΩ / 10 kΩ`) + Schottky/TVS clamp protection + `ADS1115` 16-bit differential ADC to safely inspect unknown DC rails, idle voltages, and differential lines without endangering the MCU
+    - **Current & Power Monitor**: Bidirectional `INA226` / `INA219` shunt sensor for DC coil/supply current profiling plus non-invasive `SCT-013` clamp for AC mains devices
+    - **Continuity, Pull-Up & Resistance Probe**: Current-limited probing channel to automatically locate `GND`, chassis earth, power rails, internal pull-ups/open-drain lines, and tactile switch pads
+    - **Multi-Protocol Logic & Serial Bus Sniffer**: RP2040 PIO logic-activity & PWM/frequency capture, auto-baud `UART` (3.3V/5V), `MAX3232` RS-232 (`±12V`) tap, `SP3485` RS-485/RS-422 differential tap, plus live `I2C` / `SPI` / `1-Wire` bus scanning
+  - [ ] Dedicated **Bench Probe Mode** firmware profile & live web oscilloscope/bus-capture console inside MCUHive
+- [ ] **Guided "Decode Unknown Device / Mystery Cable" Pipeline**
+  - [ ] **Step 1 — Safety & Isolation Triage**: Interactive pre-probe checklist (mains disconnect check, non-contact AC screening, hot-chassis detection, HV/laser interlock screening)
+  - [ ] **Step 2 — Pinout & Power-Rail Identification**: Guided pin-by-pin workflow (works with the MCUHive Bench Probe rig or a standard multimeter) classifying every pin on an unknown connector (`DB9`, `DB15`, `RJ45`, `M12`, ribbon, or mystery serial cable) into `GND / Shield`, `Power (+V / -V)`, `Idle High / Pull-Up`, `Differential Pair`, `Analog`, or `NC`
+  - [ ] **Step 3 — Live Signal & Serial Protocol Fingerprinting**: Record live pin activity while toggling buttons or changing setpoints on the target device — automatically detecting digital toggles, PWM frequency/duty, analog `0–5V`/`0–10V`/`4–20 mA` scaling, `I2C`/`1-Wire` addresses, or serial framing (`baud rate`, `8N1`, polarity, and live **ASCII / SCPI / Modbus RTU / binary diffing**)
+  - [ ] **Step 4 — Auto-Synthesized Safe Interfacing Circuit & Schematic**: Automatically generates the required isolation/conditioning BOM (`PC817`, `MAX3232`, `SP3485`, voltage dividers, flyback diodes, tied vs. isolated external PSU) and live **Visual Wiring Schematic** scaled for the user's target MCU
+  - [ ] **Step 5 — One-Click Community Catalog Export & Publishing**: Packages the decoded pinout, protocol notes, schematic recipe, and optional teardown photos into a validated `CatalogHardware` JSON pack (`POST /api/catalog/validate`) ready to use immediately and share back with the MCUHive community (*"Crowd source your automation."*)
 
 ---
 
