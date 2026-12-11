@@ -103,10 +103,13 @@ export interface InlineComponent {
   vendor?: string | null;
 }
 
+export type PinPullMode = 'pull_up' | 'pull_down' | 'none' | 'open_drain';
+
 export interface PinBinding {
   role: string;
   gpio: number;
   mode: string;
+  pull?: PinPullMode | null;
 }
 
 export type CalibrationCurve =
@@ -134,31 +137,121 @@ export interface BusChannelMapping {
   source_group?: string;
 }
 
-export type HandshakeTrigger = 'on_init' | 'before_poll' | 'on_pin_trigger';
+export type HandshakeTrigger =
+  | 'on_init'
+  | 'before_poll'
+  | 'after_poll'
+  | 'before_command'
+  | 'after_command'
+  | 'periodic'
+  | 'on_pin_trigger'
+  | 'on_uart_rx'
+  | 'manual';
 
-export type HandshakeEdge = 'rising' | 'falling' | 'any';
+export type HandshakeEdge = 'rising' | 'falling' | 'any' | 'high' | 'low';
+
+export type HandshakeCondition =
+  | 'always'
+  | 'if_prev_ok'
+  | 'if_prev_failed'
+  | 'if_pin_high'
+  | 'if_pin_low'
+  | 'if_adc_above'
+  | 'if_adc_below';
+
+export type HandshakeOnFail = 'continue' | 'abort' | 'skip_poll' | 'retry_group';
+
+export type HandshakeCrcMode = 'none' | 'modbus_crc16' | 'ccitt_crc16' | 'xor8' | 'sum8';
 
 export type HandshakeAction =
   | 'pin_high'
   | 'pin_low'
+  | 'pin_toggle'
+  | 'pin_high_z'
+  | 'pin_open_drain_low'
   | 'pin_pulse_high'
   | 'pin_pulse_low'
+  | 'pin_clock_pulses'
   | 'wait_pin_high'
   | 'wait_pin_low'
+  | 'wait_adc_above'
+  | 'wait_adc_below'
   | 'delay_ms'
+  | 'delay_us'
+  | 'uart_flush'
   | 'uart_send'
-  | 'uart_expect';
+  | 'uart_expect'
+  | 'uart_break'
+  | 'i2c_write'
+  | 'i2c_read_expect'
+  | 'spi_transfer';
+
+export interface HandshakeSerialConfig {
+  baud_rate?: number | null;
+  data_bits?: 7 | 8 | null;
+  parity?: 'none' | 'even' | 'odd' | null;
+  stop_bits?: 1 | 2 | null;
+  de_re_pin_role?: string | null;
+  de_re_turnaround_us?: number | null;
+  cts_pin_role?: string | null;
+  cts_active_low?: boolean;
+  rts_pin_role?: string | null;
+  rts_active_low?: boolean;
+  invert_tx?: boolean;
+  invert_rx?: boolean;
+}
 
 export interface HandshakeStep {
   id: string;
+  enabled?: boolean;
+  group?: string | null;
   trigger: HandshakeTrigger;
   trigger_pin_role?: string | null;
   trigger_edge?: HandshakeEdge | null;
+  trigger_payload?: string | null;
+  debounce_ms?: number | null;
+  interval_ms?: number | null;
+  condition?: HandshakeCondition | null;
+  condition_pin_role?: string | null;
+  condition_threshold?: number | null;
   action: HandshakeAction;
   pin_role?: string | null;
+  pin_pull?: 'none' | 'pull_up' | 'pull_down' | null;
   payload?: string | null;
+  expect_payload?: string | null;
+  append_crc?: HandshakeCrcMode | null;
   duration_ms?: number | null;
+  duration_us?: number | null;
+  repeat_count?: number | null;
+  bus_addr?: string | null;
+  bus_reg?: string | null;
+  bus_mask?: string | null;
+  read_len?: number | null;
+  retry_count?: number | null;
+  retry_delay_ms?: number | null;
+  on_fail?: HandshakeOnFail | null;
   notes?: string;
+}
+
+export interface HandshakeStepResult {
+  step_id: string;
+  index: number;
+  action: string;
+  status: 'ok' | 'failed' | 'timeout' | 'skipped' | 'error' | string;
+  duration_ms: number;
+  attempts: number;
+  detail?: string | null;
+  rx_hex?: string | null;
+  rx_ascii?: string | null;
+}
+
+export interface HandshakeTestResult {
+  ok: boolean;
+  aborted: boolean;
+  skip_poll: boolean;
+  total_ms: number;
+  steps: HandshakeStepResult[];
+  error?: string | null;
 }
 
 export interface ComponentConfig {
@@ -175,6 +268,7 @@ export interface ComponentConfig {
   bus_protocol?: string | null;
   bus_channels?: BusChannelMapping[];
   handshake_steps?: HandshakeStep[];
+  handshake_serial?: HandshakeSerialConfig | null;
 }
 
 export interface ChannelReading {

@@ -175,6 +175,9 @@ pub struct PinBinding {
     pub role: String,
     pub gpio: u8,
     pub mode: String,
+    /// Optional electrical pull / drive configuration: "pull_up" | "pull_down" | "none" | "open_drain"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,28 +221,185 @@ fn default_handshake_trigger() -> String {
     "on_init".to_string()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct HandshakeSerialConfig {
+    /// Optional explicit UART baud rate override (e.g. 9600, 19200, 38400, 115200)
+    #[serde(default)]
+    pub baud_rate: Option<u32>,
+    /// Data bits: 7 or 8 (default 8)
+    #[serde(default)]
+    pub data_bits: Option<u8>,
+    /// Parity: "none" | "even" | "odd" (default "none")
+    #[serde(default)]
+    pub parity: Option<String>,
+    /// Stop bits: 1 or 2 (default 1)
+    #[serde(default)]
+    pub stop_bits: Option<u8>,
+    /// Optional RS-485 DE/RE direction control pin role (auto-toggled around TX)
+    #[serde(default)]
+    pub de_re_pin_role: Option<String>,
+    /// Guard delay in microseconds around RS-485 DE/RE switching (default 120 us)
+    #[serde(default)]
+    pub de_re_turnaround_us: Option<u32>,
+    /// Optional CTS input pin role checked before UART TX
+    #[serde(default)]
+    pub cts_pin_role: Option<String>,
+    /// Whether CTS is active-low (standard UART CTS = true)
+    #[serde(default = "default_true")]
+    pub cts_active_low: bool,
+    /// Optional RTS output pin role asserted during UART TX
+    #[serde(default)]
+    pub rts_pin_role: Option<String>,
+    /// Whether RTS is active-low (standard UART RTS = true)
+    #[serde(default = "default_true")]
+    pub rts_active_low: bool,
+    /// Invert UART TX logic level (if supported by board)
+    #[serde(default)]
+    pub invert_tx: bool,
+    /// Invert UART RX logic level (if supported by board)
+    #[serde(default)]
+    pub invert_rx: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HandshakeStep {
     pub id: String,
-    /// "on_init" | "before_poll" | "on_pin_trigger"
+    /// Allow temporarily disabling a step while debugging long chains
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Optional sequence/chain group label (e.g. "Wake & Ready", "Boot Init", "Sleep")
+    #[serde(default)]
+    pub group: Option<String>,
+    /// "on_init" | "before_poll" | "after_poll" | "before_command" | "after_command" | "periodic" | "on_pin_trigger" | "on_uart_rx" | "manual"
     #[serde(default = "default_handshake_trigger")]
     pub trigger: String,
     /// Optional input pin role that fires an "on_pin_trigger" step (defaults to any bound digital_in pin)
     #[serde(default)]
     pub trigger_pin_role: Option<String>,
-    /// Optional edge filter for "on_pin_trigger": "rising" | "falling" | "any"
+    /// Edge/level filter for "on_pin_trigger": "rising" | "falling" | "any" | "high" | "low"
     #[serde(default)]
     pub trigger_edge: Option<String>,
-    /// "pin_high" | "pin_low" | "pin_pulse_high" | "pin_pulse_low" | "wait_pin_high" | "wait_pin_low" | "delay_ms" | "uart_send" | "uart_expect"
+    /// Optional match pattern for "on_uart_rx" trigger (ASCII escapes or hex:...)
+    #[serde(default)]
+    pub trigger_payload: Option<String>,
+    /// Optional debounce/cooldown (ms) for "on_pin_trigger" / "on_uart_rx"
+    #[serde(default)]
+    pub debounce_ms: Option<u32>,
+    /// Optional repeat interval (ms) for "periodic" trigger
+    #[serde(default)]
+    pub interval_ms: Option<u32>,
+    /// Optional execution guard: "always" | "if_prev_ok" | "if_prev_failed" | "if_pin_high" | "if_pin_low" | "if_adc_above" | "if_adc_below"
+    #[serde(default)]
+    pub condition: Option<String>,
+    /// Optional pin role inspected by condition ("if_pin_*" / "if_adc_*")
+    #[serde(default)]
+    pub condition_pin_role: Option<String>,
+    /// Optional voltage threshold (V) for "if_adc_*" or "wait_adc_*"
+    #[serde(default)]
+    pub condition_threshold: Option<f64>,
+    /// Action: "pin_high" | "pin_low" | "pin_toggle" | "pin_high_z" | "pin_open_drain_low" | "pin_pulse_high" | "pin_pulse_low" | "pin_clock_pulses" |
+    /// "wait_pin_high" | "wait_pin_low" | "wait_adc_above" | "wait_adc_below" | "delay_ms" | "delay_us" |
+    /// "uart_flush" | "uart_send" | "uart_expect" | "uart_break" | "i2c_write" | "i2c_read_expect" | "spi_transfer"
     pub action: String,
     #[serde(default)]
     pub pin_role: Option<String>,
+    /// Optional pull resistor applied by "pin_high_z": "none" | "pull_up" | "pull_down"
+    #[serde(default)]
+    pub pin_pull: Option<String>,
     #[serde(default)]
     pub payload: Option<String>,
+    /// Optional expected RX payload for "spi_transfer" (ASCII escapes or hex:...)
+    #[serde(default)]
+    pub expect_payload: Option<String>,
+    /// Optional checksum appended by "uart_send": "none" | "modbus_crc16" | "ccitt_crc16" | "xor8" | "sum8"
+    #[serde(default)]
+    pub append_crc: Option<String>,
     #[serde(default)]
     pub duration_ms: Option<u32>,
+    /// Optional microsecond timing (1..=50000 us) for "delay_us", sub-ms pulses, or clock half-period
+    #[serde(default)]
+    pub duration_us: Option<u32>,
+    /// Optional pulse count (1..=256) for "pin_clock_pulses"
+    #[serde(default)]
+    pub repeat_count: Option<u16>,
+    /// Optional I2C hex address (e.g. "0x4C") or SPI mode ("0".."3")
+    #[serde(default)]
+    pub bus_addr: Option<String>,
+    /// Optional I2C register address (e.g. "0x02")
+    #[serde(default)]
+    pub bus_reg: Option<String>,
+    /// Optional hex bitmask (e.g. "0x80") applied when comparing read bytes
+    #[serde(default)]
+    pub bus_mask: Option<String>,
+    /// Number of bytes to read for "i2c_read_expect" / "spi_transfer"
+    #[serde(default)]
+    pub read_len: Option<u16>,
+    /// Retry attempts (0..=10) on step failure/timeout (or group restarts when on_fail="retry_group")
+    #[serde(default)]
+    pub retry_count: Option<u8>,
+    /// Delay in ms between retries (default 50 ms)
+    #[serde(default)]
+    pub retry_delay_ms: Option<u32>,
+    /// Failure/timeout policy: "continue" | "abort" | "skip_poll" | "retry_group"
+    #[serde(default)]
+    pub on_fail: Option<String>,
     #[serde(default)]
     pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HandshakeStepResult {
+    pub step_id: String,
+    pub index: usize,
+    pub action: String,
+    /// "ok" | "failed" | "timeout" | "skipped" | "error"
+    pub status: String,
+    #[serde(default)]
+    pub duration_ms: u32,
+    #[serde(default)]
+    pub attempts: u8,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub rx_hex: Option<String>,
+    #[serde(default)]
+    pub rx_ascii: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HandshakeTestRequest {
+    #[serde(default)]
+    pub component_id: Option<String>,
+    /// Trigger filter to test ("all" | "on_init" | "before_poll" | "after_poll" | "before_command" | "after_command" | "periodic" | "on_pin_trigger" | "on_uart_rx" | "manual")
+    #[serde(default)]
+    pub trigger: Option<String>,
+    /// Optional sequence group filter
+    #[serde(default)]
+    pub group: Option<String>,
+    /// Optional draft pin bindings (for testing unsaved edits inside the wizard)
+    #[serde(default)]
+    pub pins: Vec<PinBinding>,
+    /// Optional draft handshake steps (falls back to saved component when empty)
+    #[serde(default)]
+    pub steps: Vec<HandshakeStep>,
+    /// Optional draft serial config
+    #[serde(default)]
+    pub serial: Option<HandshakeSerialConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HandshakeTestResult {
+    pub ok: bool,
+    #[serde(default)]
+    pub aborted: bool,
+    #[serde(default)]
+    pub skip_poll: bool,
+    #[serde(default)]
+    pub total_ms: u32,
+    #[serde(default)]
+    pub steps: Vec<HandshakeStepResult>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -272,6 +432,9 @@ pub struct ComponentConfig {
     /// Optional user-defined GPIO/serial hardware initialization & handshake steps
     #[serde(default)]
     pub handshake_steps: Vec<HandshakeStep>,
+    /// Optional UART framing, RS-485 DE/RE, and hardware CTS/RTS flow-control settings
+    #[serde(default)]
+    pub handshake_serial: Option<HandshakeSerialConfig>,
 }
 
 fn default_scale() -> f64 {
@@ -298,6 +461,7 @@ impl Default for ComponentConfig {
             bus_protocol: None,
             bus_channels: Vec::new(),
             handshake_steps: Vec::new(),
+            handshake_serial: None,
         }
     }
 }
@@ -1231,4 +1395,65 @@ pub struct PersonalApiKey {
 #[derive(Debug, Deserialize)]
 pub struct CreateApiKeyRequest {
     pub name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handshake_schema_is_backwards_compatible_and_roundtrips() {
+        let legacy_json = r#"{
+            "unit": "°F",
+            "handshake_steps": [
+                {
+                    "id": "hs-1",
+                    "trigger": "on_init",
+                    "action": "pin_pulse_low",
+                    "pin_role": "reset",
+                    "duration_ms": 50
+                }
+            ]
+        }"#;
+        let cfg: ComponentConfig = serde_json::from_str(legacy_json).expect("legacy config");
+        assert_eq!(cfg.handshake_steps.len(), 1);
+        assert!(cfg.handshake_steps[0].enabled);
+        assert!(cfg.handshake_serial.is_none());
+
+        let legacy_pin: PinBinding =
+            serde_json::from_str(r#"{"role":"ready","gpio":4,"mode":"digital_in"}"#)
+                .expect("legacy pin");
+        assert!(legacy_pin.pull.is_none());
+
+        let modern_json = r#"{
+            "unit": "V",
+            "handshake_serial": {
+                "baud_rate": 19200,
+                "data_bits": 8,
+                "parity": "even",
+                "stop_bits": 1,
+                "de_re_pin_role": "de_re"
+            },
+            "handshake_steps": [
+                {
+                    "id": "hs-2",
+                    "enabled": true,
+                    "group": "Wake",
+                    "trigger": "before_poll",
+                    "condition": "if_pin_low",
+                    "condition_pin_role": "busy",
+                    "action": "uart_send",
+                    "payload": "hex:01 03 00 00 00 02",
+                    "append_crc": "modbus_crc16",
+                    "retry_count": 3,
+                    "retry_delay_ms": 100,
+                    "on_fail": "retry_group"
+                }
+            ]
+        }"#;
+        let modern: ComponentConfig = serde_json::from_str(modern_json).expect("modern config");
+        assert_eq!(modern.handshake_serial.as_ref().unwrap().baud_rate, Some(19200));
+        assert_eq!(modern.handshake_steps[0].on_fail.as_deref(), Some("retry_group"));
+        assert_eq!(modern.handshake_steps[0].append_crc.as_deref(), Some("modbus_crc16"));
+    }
 }

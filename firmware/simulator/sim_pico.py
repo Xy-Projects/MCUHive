@@ -155,6 +155,220 @@ class VirtualPico:
         self.telemetry_ms: int = 2000
         self.stop_event = threading.Event()
         self.tick = 0
+        self.sim_pins: dict[str, int] = {}
+        self.sim_adc_v: dict[str, float] = {}
+        self.sim_hs_per: dict[str, float] = {}
+
+    @staticmethod
+    def _parse_hs_bytes(s) -> bytes:
+        if not s:
+            return b""
+        st = str(s).strip()
+        if st.lower().startswith("hex:"):
+            return bytes(int(t, 16) & 0xFF for t in st[4:].replace(",", " ").split() if t)
+        toks = st.replace(",", " ").split()
+        if toks and all(t.lower().startswith("0x") for t in toks):
+            return bytes(int(t, 16) & 0xFF for t in toks)
+        out = bytearray()
+        i, n = 0, len(s)
+        esc = {"n": 10, "r": 13, "t": 9, "0": 0, "\\": 92}
+        while i < n:
+            c = s[i]
+            if c == "\\" and i + 1 < n:
+                nx = s[i + 1]
+                if nx in esc:
+                    out.append(esc[nx]); i += 2
+                elif nx == "x" and i + 3 < n:
+                    try:
+                        out.append(int(s[i + 2 : i + 4], 16) & 0xFF); i += 4
+                    except Exception:
+                        out.append(ord(c)); i += 1
+                else:
+                    out.extend(nx.encode("utf-8")); i += 2
+            else:
+                out.extend(c.encode("utf-8")); i += 1
+        return bytes(out)
+
+    @staticmethod
+    def _hs_hex(b: bytes) -> str:
+        return " ".join(f"{x:02X}" for x in b[:64]) if b else ""
+
+    @staticmethod
+    def _hs_asc(b: bytes) -> str:
+        m = {13: "\\r", 10: "\\n", 9: "\\t"}
+        return "".join(m[x] if x in m else (chr(x) if 32 <= x <= 126 else f"\\x{x:02X}") for x in b[:64])
+
+    def _run_sim_handshake(self, steps: list[dict], pins: list[dict], trigger: str = "all", group: str | None = None, serial: dict | None = None, trace: bool = False) -> dict:
+        t0 = time.monotonic()
+        pin_map = {p.get("role", ""): p for p in (pins or [])}
+        for p in pins or []:
+            r = p.get("role", "")
+            if r not in self.sim_pins:
+                self.sim_pins[r] = 1 if (p.get("pull") in (None, "", "pull_up") and p.get("mode") == "digital_in") else 0
+            if r not in self.sim_adc_v:
+                self.sim_adc_v[r] = 1.65
+
+        sel = []
+        now = time.monotonic()
+        for idx, st in enumerate(steps or []):
+            if st.get("enabled") is False:
+                continue
+            if group and (st.get("group") or "") != group:
+                continue
+            tr = st.get("trigger") or "on_init"
+            if trigger != "all" and tr != trigger:
+                continue
+            if trigger == "periodic" and not trace:
+                sid = st.get("id") or str(idx)
+                iv = max(0.2, float(st.get("interval_ms") or 5000) / 1000.0)
+                if sid in self.sim_hs_per and (now - self.sim_hs_per[sid]) < iv:
+                    continue
+                self.sim_hs_per[sid] = now
+            sel.append((idx, st))
+
+        has_uart = any(p.get("mode") in ("uart_tx", "uart_rx") for p in (pins or []))
+        has_i2c = any(p.get("mode") == "i2c_sda" for p in (pins or [])) and any(p.get("mode") == "i2c_scl" for p in (pins or []))
+        has_spi = any(p.get("mode") == "spi_sck" for p in (pins or []))
+        res, i, prev_ok, all_ok, aborted, skip_poll, g_tries, budget = [], 0, True, True, False, False, {}, 64
+        while i < len(sel) and budget > 0:
+            oi, st = sel[i]
+            sid, act = st.get("id") or str(oi), st.get("action") or ""
+            cond = (st.get("condition") or "always").lower()
+            cond_ok = True
+            if cond == "if_prev_ok":
+                cond_ok = prev_ok
+            elif cond == "if_prev_failed":
+                cond_ok = not prev_ok
+            elif cond in ("if_pin_high", "if_pin_low"):
+                cr = st.get("condition_pin_role") or st.get("pin_role") or ""
+                cond_ok = (self.sim_pins.get(cr, 0) == (1 if cond == "if_pin_high" else 0)) if cr in pin_map else False
+            elif cond in ("if_adc_above", "if_adc_below"):
+                cr = st.get("condition_pin_role") or st.get("pin_role") or ""
+                thr = float(st.get("condition_threshold") or 0.0)
+                v = self.sim_adc_v.get(cr, 1.65)
+                cond_ok = (v >= thr if cond == "if_adc_above" else v <= thr) if cr in pin_map else False
+            if not cond_ok:
+                if trace:
+                    res.append({"step_id": sid, "index": oi, "action": act, "status": "skipped", "duration_ms": 0, "attempts": 0, "detail": "condition false"})
+                i += 1
+                continue
+
+            on_fail = (st.get("on_fail") or "continue").lower()
+            retries = min(10, max(0, int(st.get("retry_count") or 0)))
+            max_att = 1 if on_fail == "retry_group" else (retries + 1)
+            role = st.get("pin_role") or ""
+            dur = min(10000, max(1, int(st.get("duration_ms") or 50)))
+            dur_us = int(st.get("duration_us") or 0)
+            st_t0 = time.monotonic()
+            ok, status, detail, rx, att = False, "error", "", b"", 0
+            while att < max_att and budget > 0:
+                att += 1
+                budget -= 1
+                if act in ("pin_high", "pin_low", "pin_toggle", "pin_high_z", "pin_open_drain_low", "pin_pulse_high", "pin_pulse_low", "pin_clock_pulses", "wait_pin_high", "wait_pin_low"):
+                    if role not in pin_map:
+                        ok, status, detail = False, "error", f"unbound pin: {role}"
+                    elif act == "pin_high":
+                        self.sim_pins[role] = 1; ok, status, detail = True, "ok", f"{role}=HIGH"
+                    elif act == "pin_low":
+                        self.sim_pins[role] = 0; ok, status, detail = True, "ok", f"{role}=LOW"
+                    elif act == "pin_toggle":
+                        self.sim_pins[role] = 0 if self.sim_pins.get(role, 0) else 1
+                        ok, status, detail = True, "ok", f"{role}={'HIGH' if self.sim_pins[role] else 'LOW'}"
+                    elif act == "pin_high_z":
+                        self.sim_pins[role] = 1 if (st.get("pin_pull") == "pull_up") else 0
+                        ok, status, detail = True, "ok", f"{role}=HiZ({st.get('pin_pull') or 'none'})"
+                    elif act == "pin_open_drain_low":
+                        self.sim_pins[role] = 0; ok, status, detail = True, "ok", f"{role}=OD_LOW"
+                    elif act in ("pin_pulse_high", "pin_pulse_low"):
+                        if trace: time.sleep(min(0.05, (dur_us / 1e6) if dur_us else (dur / 1000.0)))
+                        self.sim_pins[role] = 0 if act == "pin_pulse_high" else 1
+                        ok, status, detail = True, "ok", f"pulsed {role}"
+                    elif act == "pin_clock_pulses":
+                        cnt = min(256, max(1, int(st.get("repeat_count") or 8)))
+                        ok, status, detail = True, "ok", f"{cnt}x clk"
+                    else:
+                        tgt = 1 if act == "wait_pin_high" else 0
+                        self.sim_pins[role] = tgt
+                        ok, status, detail = True, "ok", f"{role}=={'HIGH' if tgt else 'LOW'} (sim)"
+                elif act in ("wait_adc_above", "wait_adc_below"):
+                    if role not in pin_map:
+                        ok, status, detail = False, "error", f"unbound adc: {role}"
+                    else:
+                        thr = float(st.get("condition_threshold") or 0.0)
+                        v = round(thr + 0.15 if act == "wait_adc_above" else max(0.0, thr - 0.15), 3)
+                        self.sim_adc_v[role] = v
+                        ok, status, detail = True, "ok", f"ADC={v:.3f}V (sim)"
+                elif act == "delay_ms":
+                    if trace: time.sleep(min(0.15, dur / 1000.0))
+                    ok, status, detail = True, "ok", f"{dur}ms"
+                elif act == "delay_us":
+                    us = min(50000, max(1, dur_us if dur_us > 0 else dur))
+                    ok, status, detail = True, "ok", f"{us}us"
+                elif act in ("uart_flush", "uart_send", "uart_expect", "uart_break"):
+                    if not has_uart:
+                        ok, status, detail = False, "error", "no UART bound"
+                    elif act == "uart_flush":
+                        ok, status, detail = True, "ok", "flushed 0B (sim)"
+                    elif act == "uart_send":
+                        tx = self._parse_hs_bytes(st.get("payload"))
+                        ok, status, detail = True, "ok", f"TX {len(tx)}B (sim)"
+                    elif act == "uart_expect":
+                        exp = self._parse_hs_bytes(st.get("payload")) or b"OK\r\n"
+                        rx = exp
+                        ok, status, detail = True, "ok", f"RX {len(rx)}B matched (sim)"
+                    else:
+                        ok, status, detail = True, "ok", "UART break (sim)"
+                elif act in ("i2c_write", "i2c_read_expect"):
+                    if not has_i2c:
+                        ok, status, detail = False, "error", "no I2C bound"
+                    elif act == "i2c_write":
+                        tx = self._parse_hs_bytes(st.get("payload"))
+                        ok, status, detail = True, "ok", f"I2C W {st.get('bus_addr') or '0x00'} ({len(tx)}B sim)"
+                    else:
+                        exp = self._parse_hs_bytes(st.get("payload")) or bytes([0x80])
+                        n = max(1, min(64, int(st.get("read_len") or len(exp))))
+                        rx = (exp + bytes(n))[:n]
+                        ok, status, detail = True, "ok", f"I2C R {st.get('bus_addr') or '0x00'} ({len(rx)}B sim)"
+                elif act == "spi_transfer":
+                    if not has_spi:
+                        ok, status, detail = False, "error", "no SPI pins bound"
+                    else:
+                        tx = self._parse_hs_bytes(st.get("payload"))
+                        exp = self._parse_hs_bytes(st.get("expect_payload"))
+                        n = max(len(tx), min(64, int(st.get("read_len") or len(exp) or len(tx) or 1)))
+                        rx = (exp if exp else bytes([0xA5] * n))[:n]
+                        ok, status, detail = True, "ok", f"SPI {len(rx)}B (sim)"
+                else:
+                    ok, status, detail = False, "error", f"unknown action: {act}"
+                if ok:
+                    break
+            el = int((time.monotonic() - st_t0) * 1000)
+            if trace:
+                ent = {"step_id": sid, "index": oi, "action": act, "status": status, "duration_ms": el, "attempts": att, "detail": detail}
+                if rx:
+                    ent["rx_hex"] = self._hs_hex(rx)
+                    ent["rx_ascii"] = self._hs_asc(rx)
+                res.append(ent)
+            prev_ok = ok
+            if not ok:
+                if on_fail == "retry_group":
+                    used = g_tries.get(i, 0)
+                    if used < retries and budget > 0:
+                        g_tries[i] = used + 1
+                        gn = st.get("group") or ""
+                        gs = 0
+                        for j in range(i, -1, -1):
+                            if (sel[j][1].get("group") or "") != gn:
+                                gs = j + 1; break
+                        prev_ok = True; i = gs; continue
+                    all_ok, aborted = False, True
+                    if trigger == "before_poll": skip_poll = True
+                    break
+                all_ok = False
+                if on_fail == "abort": aborted = True; break
+                if on_fail == "skip_poll": aborted = True; skip_poll = True; break
+            i += 1
+        return {"ok": all_ok and not aborted, "aborted": aborted, "skip_poll": skip_poll, "total_ms": int((time.monotonic() - t0) * 1000), "steps": res}
 
     def _sync_config(self, components: list[dict]):
         self.components = components
@@ -163,6 +377,10 @@ class VirtualPico:
             st = c.get("state") or {}
             if cid not in self.setpoints and st.get("setpoint") is not None:
                 self.setpoints[cid] = float(st["setpoint"])
+            cfg = c.get("config") or {}
+            hsteps = cfg.get("handshake_steps") or []
+            if hsteps:
+                self._run_sim_handshake(hsteps, c.get("pins") or [], "on_init", serial=cfg.get("handshake_serial"))
 
     def _compute_telemetry(self):
         self.tick += 1
@@ -195,6 +413,12 @@ class VirtualPico:
             kind = c.get("kind")
             pins = c.get("pins") or []
             cfg = c.get("config") or {}
+            hsteps = cfg.get("handshake_steps") or []
+            if hsteps:
+                pre_r = self._run_sim_handshake(hsteps, pins, "before_poll", serial=cfg.get("handshake_serial"))
+                if pre_r.get("skip_poll"):
+                    continue
+                self._run_sim_handshake(hsteps, pins, "periodic", serial=cfg.get("handshake_serial"))
             sp = self.setpoints.get(cid, (c.get("state") or {}).get("setpoint") or 0.0)
 
             entry = {"component_id": cid}
@@ -359,6 +583,8 @@ class VirtualPico:
                     pin_states[str(p["gpio"])] = {"mode": "digital_in", "value": state_val}
 
             comp_readings.append(entry)
+            if hsteps:
+                self._run_sim_handshake(hsteps, pins, "after_poll", serial=cfg.get("handshake_serial"))
 
         rssi = -54 + int(math.sin(self.tick * 0.2) * 3) + random.randint(-1, 1)
         return rssi, pin_states, comp_readings
@@ -377,7 +603,7 @@ class VirtualPico:
                     "device_id": self.device_id,
                     "token": self.token,
                     "board_type": self.board_type,
-                    "firmware_version": "0.8.4-sim",
+                    "firmware_version": "0.9.3-sim",
                     "ip_address": self.ip,
                     "rssi": -54,
                     "uptime_s": int(time.time() - boot_ts),
@@ -408,13 +634,19 @@ class VirtualPico:
                             val = float(msg.get("value", 0.0))
                             if cid:
                                 comp = next((c for c in self.components if c["id"] == cid), None)
-                                pms = int(((comp or {}).get("config") or {}).get("pulse_ms") or 0)
-                                if pms > 0 and val > float(((comp or {}).get("config") or {}).get("min_value", 0.0)):
+                                cfg_c = (comp or {}).get("config") or {}
+                                hsteps_c = cfg_c.get("handshake_steps") or []
+                                if hsteps_c:
+                                    self._run_sim_handshake(hsteps_c, (comp or {}).get("pins") or [], "before_command", serial=cfg_c.get("handshake_serial"))
+                                pms = int(cfg_c.get("pulse_ms") or 0)
+                                if pms > 0 and val > float(cfg_c.get("min_value", 0.0)):
                                     print(f"[sim] {self.device_id} -> {cid} momentary tap ({val} for {pms}ms)")
-                                    self.setpoints[cid] = float(((comp or {}).get("config") or {}).get("min_value", 0.0))
+                                    self.setpoints[cid] = float(cfg_c.get("min_value", 0.0))
                                 else:
                                     self.setpoints[cid] = val
                                     print(f"[sim] {self.device_id} -> {cid} setpoint = {val}")
+                                if hsteps_c:
+                                    self._run_sim_handshake(hsteps_c, (comp or {}).get("pins") or [], "after_command", serial=cfg_c.get("handshake_serial"))
                             ws.send_json({
                                 "type": "ack",
                                 "command_id": msg.get("command_id", ""),
@@ -463,6 +695,38 @@ class VirtualPico:
                                 "value": val,
                                 "error": None,
                             })
+                        elif mtype == "run_handshake":
+                            req_id = msg.get("request_id", "")
+                            try:
+                                res = self._run_sim_handshake(
+                                    msg.get("steps") or [],
+                                    msg.get("pins") or [],
+                                    trigger=msg.get("trigger") or "all",
+                                    group=msg.get("group") or None,
+                                    serial=msg.get("serial"),
+                                    trace=True,
+                                )
+                                ws.send_json({
+                                    "type": "handshake_result",
+                                    "request_id": req_id,
+                                    "ok": bool(res.get("ok")),
+                                    "aborted": bool(res.get("aborted")),
+                                    "skip_poll": bool(res.get("skip_poll")),
+                                    "total_ms": int(res.get("total_ms") or 0),
+                                    "steps": res.get("steps") or [],
+                                    "error": res.get("error"),
+                                })
+                            except Exception as e:
+                                ws.send_json({
+                                    "type": "handshake_result",
+                                    "request_id": req_id,
+                                    "ok": False,
+                                    "aborted": True,
+                                    "skip_poll": False,
+                                    "total_ms": 0,
+                                    "steps": [],
+                                    "error": str(e),
+                                })
                         elif mtype == "ota_chunk":
                             cmd_id = msg.get("command_id", "")
                             ws.send_json({"type": "ack", "command_id": cmd_id, "ok": True})

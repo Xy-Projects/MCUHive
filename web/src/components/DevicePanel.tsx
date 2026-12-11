@@ -15,6 +15,7 @@ import {
   Lock,
   PanelRightClose,
   Pencil,
+  Play,
   Plus,
   Power,
   Radar,
@@ -42,6 +43,7 @@ import type {
   Device,
   DeviceComponent,
   DeviceSafetyConfig,
+  HandshakeTestResult,
   TelemetryPoint,
 } from '../types';
 import { formatHandshakeStepSummary } from './HandshakeSequenceEditor';
@@ -113,6 +115,8 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   const [testPwmPct, setTestPwmPct] = useState(50);
   const [testingPin, setTestingPin] = useState(false);
   const [pinTestLog, setPinTestLog] = useState<string | null>(null);
+  const [runningHsCompId, setRunningHsCompId] = useState<string | null>(null);
+  const [hsTestResults, setHsTestResults] = useState<Record<string, HandshakeTestResult | { error: string }>>({});
   const [pushingOta, setPushingOta] = useState(false);
   const [otaMsg, setOtaMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [serverAgentVersion, setServerAgentVersion] = useState<string | null>(null);
@@ -139,6 +143,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
     setSliderDrafts({});
     setI2cResults(null);
     setPinTestLog(null);
+    setHsTestResults({});
     setToolMsg(null);
     setOtaMsg(null);
     if (device?.safety) {
@@ -1165,12 +1170,59 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                           })()}
                           {(comp.config.handshake_steps ?? []).length > 0 && (
                             <div className="companion-box" style={{ marginTop: 4 }}>
-                              <div className="companion-header">
-                                <Repeat size={11} />
-                                Hardware Handshake &amp; Init Sequence ({(comp.config.handshake_steps ?? []).length})
+                              <div
+                                className="companion-header"
+                                style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}
+                              >
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                  <Repeat size={11} />
+                                  Hardware Handshake &amp; Init Sequence ({(comp.config.handshake_steps ?? []).length})
+                                  {comp.config.handshake_serial?.baud_rate && (
+                                    <span className="tag mono" style={{ fontSize: 9.5 }}>
+                                      {comp.config.handshake_serial.baud_rate}{' '}
+                                      {comp.config.handshake_serial.data_bits ?? 8}
+                                      {(comp.config.handshake_serial.parity ?? 'none')[0].toUpperCase()}
+                                      {comp.config.handshake_serial.stop_bits ?? 1}
+                                    </span>
+                                  )}
+                                </span>
+                                {canConfigure && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    style={{ fontSize: 10, padding: '2px 7px', height: 22 }}
+                                    disabled={!device.online || runningHsCompId === comp.id}
+                                    onClick={async () => {
+                                      setRunningHsCompId(comp.id);
+                                      try {
+                                        const res = await api.testHandshake(device.id, {
+                                          component_id: comp.id,
+                                          trigger: 'all',
+                                        });
+                                        setHsTestResults((prev) => ({ ...prev, [comp.id]: res }));
+                                      } catch (err) {
+                                        setHsTestResults((prev) => ({
+                                          ...prev,
+                                          [comp.id]: {
+                                            error: err instanceof Error ? err.message : 'Handshake run failed',
+                                          },
+                                        }));
+                                      } finally {
+                                        setRunningHsCompId(null);
+                                      }
+                                    }}
+                                  >
+                                    <Play size={10} />
+                                    {runningHsCompId === comp.id ? 'Running…' : 'Run Test'}
+                                  </button>
+                                )}
                               </div>
                               {(comp.config.handshake_steps ?? []).map((hs, hsIdx) => (
-                                <div className="companion-item" key={hs.id || hsIdx}>
+                                <div
+                                  className="companion-item"
+                                  key={hs.id || hsIdx}
+                                  style={{ opacity: hs.enabled === false ? 0.5 : 1 }}
+                                >
                                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                                     <span className="tag mono" style={{ fontSize: 10, color: 'var(--accent)', borderColor: 'var(--accent)' }}>
                                       #{hsIdx + 1}
@@ -1186,6 +1238,32 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                                   )}
                                 </div>
                               ))}
+                              {hsTestResults[comp.id] && (() => {
+                                const tr = hsTestResults[comp.id];
+                                if ('error' in tr && !('steps' in tr)) {
+                                  return (
+                                    <div style={{ fontSize: 11, color: 'var(--rose)', paddingTop: 4 }}>
+                                      {tr.error}
+                                    </div>
+                                  );
+                                }
+                                const hr = tr as HandshakeTestResult;
+                                return (
+                                  <div style={{ marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                                    <div style={{ fontSize: 10.5, fontWeight: 600, color: hr.ok ? 'var(--emerald)' : 'var(--rose)' }}>
+                                      Last Test: {hr.ok ? 'PASSED' : hr.aborted ? 'ABORTED' : 'FAILED'} ({hr.total_ms} ms)
+                                      {hr.skip_poll ? ' · SKIP POLL' : ''}
+                                    </div>
+                                    {hr.steps.map((sr, i) => (
+                                      <div key={`${sr.step_id}-${i}`} className="mono" style={{ fontSize: 10, color: 'var(--text-secondary)' }}>
+                                        #{sr.index + 1} [{sr.status.toUpperCase()}] {sr.action} ({sr.duration_ms}ms)
+                                        {sr.detail ? ` — ${sr.detail}` : ''}
+                                        {sr.rx_hex ? ` · RX[${sr.rx_hex}]` : ''}
+                                      </div>
+                                    ))}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           )}
                           {inlineParts.length > 0 && (

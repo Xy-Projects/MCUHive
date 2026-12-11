@@ -5326,6 +5326,10 @@ function appendHandshakeWires(
   for (const s of handshakeSteps) {
     if (s.pin_role) referencedRoles.add(s.pin_role);
     if (s.trigger_pin_role) referencedRoles.add(s.trigger_pin_role);
+    if (s.condition_pin_role) referencedRoles.add(s.condition_pin_role);
+  }
+  for (const p of activePins) {
+    if (p.mode.startsWith('spi_')) referencedRoles.add(p.role);
   }
   if (referencedRoles.size === 0) return graph;
 
@@ -5346,15 +5350,21 @@ function appendHandshakeWires(
     const triggers = Array.from(
       new Set(
         handshakeSteps
-          .filter((s) => s.pin_role === pin.role || s.trigger_pin_role === pin.role)
-          .map((s) => (s.trigger === 'on_init' ? 'init' : s.trigger === 'before_poll' ? 'pre-poll' : 'trigger')),
+          .filter(
+            (s) =>
+              s.pin_role === pin.role ||
+              s.trigger_pin_role === pin.role ||
+              s.condition_pin_role === pin.role,
+          )
+          .map((s) => s.trigger.replace(/_/g, '-')),
       ),
     ).join(', ');
+    const pullLabel = pin.pull ? ` · ${pin.pull}` : '';
     const targetId = `t_hs_${pin.role}_${pin.gpio}`;
     extraTargets.push({
       id: targetId,
       label: `Handshake: ${pin.role.toUpperCase()}`,
-      sublabel: `${pin.mode} · ${triggers || 'handshake'}`,
+      sublabel: `${pin.mode}${pullLabel} · ${triggers || 'handshake'}`,
       color: '#a78bfa',
       badge: 'HANDSHAKE',
     });

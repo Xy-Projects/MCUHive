@@ -47,10 +47,12 @@ import type {
   ComponentKind,
   Device,
   DeviceComponent,
+  HandshakeSerialConfig,
   HandshakeStep,
   InlineComponent,
   InterfacingRecipe,
   PinBinding,
+  PinPullMode,
 } from '../types';
 
 interface ComponentWizardProps {
@@ -529,6 +531,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
         ...plan.config,
         poll_interval_ms: prev.poll_interval_ms ?? plan.config.poll_interval_ms,
         handshake_steps: prev.handshake_steps ?? plan.config.handshake_steps,
+        handshake_serial: prev.handshake_serial ?? plan.config.handshake_serial,
       }));
       setInlineComponents(
         plan.inlineComponents.map((inl) => ({
@@ -622,7 +625,11 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
         setHardwareLabel(primary.hardwareLabel);
         setKind(primary.kind);
         setPins(primary.pins);
-        setConfig(primary.config);
+        setConfig((prev) => ({
+          ...primary.config,
+          handshake_steps: prev.handshake_steps ?? primary.config.handshake_steps,
+          handshake_serial: prev.handshake_serial ?? primary.config.handshake_serial,
+        }));
         setInlineComponents(primary.inlineComponents);
       }
       if (plan.monitorChannel) {
@@ -868,19 +875,28 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
     setPins((prev) => [...prev, { role: `pin_${prev.length + 1}`, gpio: nextGpio, mode: 'digital_out' }]);
   };
 
-  const ensureHandshakePins = (reqs: Array<{ role: string; mode: string }>) => {
+  const ensureHandshakePins = (
+    reqs: Array<{ role: string; mode: string; pull?: PinBinding['pull'] }>,
+  ) => {
     setPins((prev) => {
       const next = [...prev];
       const usedHere = new Set(next.map((p) => p.gpio));
       for (const req of reqs) {
         if (next.some((p) => p.role === req.role)) continue;
+        const isAdc = req.mode === 'adc' || req.mode === 'adc_ac_rms' || req.mode === 'adc_4_20ma';
+        const pool = isAdc && boardAdcGpios.length > 0 ? boardAdcGpios : boardValidGpios;
         const freeGpio =
-          boardValidGpios.find((g) => !occupiedGpios.has(g) && !usedHere.has(g)) ??
-          boardValidGpios.find((g) => !usedHere.has(g)) ??
-          boardValidGpios[0] ??
+          pool.find((g) => !occupiedGpios.has(g) && !usedHere.has(g)) ??
+          pool.find((g) => !usedHere.has(g)) ??
+          pool[0] ??
           2;
         usedHere.add(freeGpio);
-        next.push({ role: req.role, gpio: freeGpio, mode: req.mode });
+        next.push({
+          role: req.role,
+          gpio: freeGpio,
+          mode: req.mode,
+          ...(req.pull ? { pull: req.pull } : {}),
+        });
       }
       return next;
     });
@@ -2004,8 +2020,8 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                       key={idx}
                       style={{
                         display: 'grid',
-                        gridTemplateColumns: '1fr 130px 140px 32px',
-                        gap: 8,
+                        gridTemplateColumns: 'minmax(80px, 1fr) 120px 145px 104px 30px',
+                        gap: 6,
                         alignItems: 'center',
                       }}
                     >
@@ -2039,7 +2055,9 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                           const nextMode = e.target.value;
                           const isAdcMode = nextMode === 'adc' || nextMode === 'adc_ac_rms' || nextMode === 'adc_4_20ma';
                           const nextGpio =
-                            isAdcMode && ![26, 27, 28].includes(p.gpio) ? 26 : p.gpio;
+                            isAdcMode && !boardAdcGpios.includes(p.gpio)
+                              ? (boardAdcGpios[0] ?? p.gpio)
+                              : p.gpio;
                           updatePin(idx, { mode: nextMode, gpio: nextGpio });
                         }}
                       >
@@ -2048,18 +2066,46 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                         <option value="digital_in">digital_in</option>
                         <option value="pulse_in">pulse_in (tach)</option>
                         <option value="pulse_counter">pulse_counter (wind / rain / CPS)</option>
-                        <option value="adc">adc (GP26-28)</option>
-                        <option value="adc_ac_rms">adc_ac_rms (AC CT GP26-28)</option>
-                        <option value="adc_4_20ma">adc_4_20ma (4-20 mA 150Ω GP26-28)</option>
+                        <option value="adc">adc (ADC pin)</option>
+                        <option value="adc_ac_rms">adc_ac_rms (AC CT)</option>
+                        <option value="adc_4_20ma">adc_4_20ma (4-20 mA shunt)</option>
                         <option value="quadrature_a">quadrature_a (PIO/Encoder Ch A)</option>
                         <option value="quadrature_b">quadrature_b (PIO/Encoder Ch B)</option>
                         <option value="uart_tx">uart_tx (RS-485 / RS-232 TX)</option>
                         <option value="uart_rx">uart_rx (RS-485 / RS-232 RX)</option>
                         <option value="i2c_sda">i2c_sda</option>
                         <option value="i2c_scl">i2c_scl</option>
+                        <option value="spi_sck">spi_sck (SPI Clock)</option>
+                        <option value="spi_mosi">spi_mosi (SPI MOSI)</option>
+                        <option value="spi_miso">spi_miso (SPI MISO)</option>
+                        <option value="spi_cs">spi_cs (SPI Chip Select)</option>
                         <option value="onewire">onewire</option>
                         <option value="ultrasonic_1pin">ultrasonic_1pin (3-pin SIG)</option>
                         <option value="ultrasonic_echo">ultrasonic_echo (4-pin ECHO)</option>
+                      </select>
+                      <select
+                        className="select"
+                        style={{ fontSize: 11 }}
+                        title="Electrical pull resistor or open-drain drive mode"
+                        value={p.pull ?? ''}
+                        disabled={
+                          !(
+                            p.mode === 'digital_in' ||
+                            p.mode === 'digital_out' ||
+                            p.mode === 'spi_miso'
+                          )
+                        }
+                        onChange={(e) =>
+                          updatePin(idx, {
+                            pull: (e.target.value || null) as PinPullMode | null,
+                          })
+                        }
+                      >
+                        <option value="">Default</option>
+                        <option value="pull_up">Pull-Up</option>
+                        <option value="pull_down">Pull-Down</option>
+                        <option value="none">Floating</option>
+                        <option value="open_drain">Open-Drain</option>
                       </select>
                       <button
                         type="button"
@@ -2079,14 +2125,30 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 })}
               </div>
 
-              {/* Hardware Handshake & Init Sequence (GPIO / Serial) */}
+              {/* Hardware Handshake & Init Sequence (GPIO / Serial / I2C / SPI) */}
               <HandshakeSequenceEditor
                 steps={config.handshake_steps ?? []}
                 pins={pins}
+                serial={config.handshake_serial ?? null}
                 onChangeSteps={(nextSteps: HandshakeStep[]) =>
                   setConfig((c) => ({ ...c, handshake_steps: nextSteps }))
                 }
+                onChangeSerial={(nextSerial: HandshakeSerialConfig | null) =>
+                  setConfig((c) => ({ ...c, handshake_serial: nextSerial }))
+                }
                 onEnsurePins={ensureHandshakePins}
+                canRunTest={true}
+                deviceOnline={device.online}
+                onRunTest={({ trigger, group }) =>
+                  api.testHandshake(device.id, {
+                    component_id: editingComponent?.id ?? null,
+                    trigger,
+                    group: group ?? null,
+                    pins,
+                    steps: config.handshake_steps ?? [],
+                    serial: config.handshake_serial ?? null,
+                  })
+                }
               />
 
               {/* NEW: Inline & Supporting Electronic Components (Resistors, Capacitors, Diodes, Level Shifters) */}

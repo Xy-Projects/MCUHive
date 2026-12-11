@@ -1,5 +1,7 @@
 use crate::db::Database;
-use crate::models::{Device, EffectivePermissions, PinLiveState, Site, User};
+use crate::models::{
+    Device, EffectivePermissions, HandshakeTestResult, PinLiveState, Site, User,
+};
 use crate::protocol::{ServerToDeviceMsg, ServerToUiMsg};
 use chrono::{DateTime, Utc};
 use std::collections::{HashMap, HashSet};
@@ -37,6 +39,7 @@ pub struct AppState {
     pub ui_tx: broadcast::Sender<ServerToUiMsg>,
     pub i2c_waiters: Mutex<HashMap<String, oneshot::Sender<I2cScanReply>>>,
     pub pin_test_waiters: Mutex<HashMap<String, oneshot::Sender<PinTestReply>>>,
+    pub handshake_waiters: Mutex<HashMap<String, oneshot::Sender<HandshakeTestResult>>>,
     pub ack_waiters: Mutex<HashMap<String, oneshot::Sender<AckReply>>>,
     /// Tracks when previously connected devices dropped offline for grace-period alert triggering.
     pub disconnected_since: Mutex<HashMap<String, DateTime<Utc>>>,
@@ -61,6 +64,7 @@ impl AppState {
             ui_tx,
             i2c_waiters: Mutex::new(HashMap::new()),
             pin_test_waiters: Mutex::new(HashMap::new()),
+            handshake_waiters: Mutex::new(HashMap::new()),
             ack_waiters: Mutex::new(HashMap::new()),
             disconnected_since: Mutex::new(HashMap::new()),
             offline_alerted: Mutex::new(HashSet::new()),

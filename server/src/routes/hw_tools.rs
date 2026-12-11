@@ -1,6 +1,7 @@
 use crate::auth::AuthUser;
+use crate::boards::get_board_profile;
 use crate::models::{
-    valid_pico_w_gpios, DetectedI2cDevice, PinTestRequest, ScanI2cRequest,
+    valid_pico_w_gpios, DetectedI2cDevice, HandshakeTestRequest, PinTestRequest, ScanI2cRequest,
 };
 use crate::protocol::ServerToDeviceMsg;
 use crate::state::AppState;
@@ -20,7 +21,7 @@ const PICO_MAIN_PY: &str = include_str!("../../../firmware/pico-micropython/main
 const PICO_WS_CLIENT_PY: &str = include_str!("../../../firmware/pico-micropython/ws_client.py");
 const PICO_DRIVERS_PY: &str = include_str!("../../../firmware/pico-micropython/drivers.py");
 const PICO_OTA_STAGE1_PY: &str = include_str!("../../../firmware/pico-micropython/ota_stage1.py");
-pub const AGENT_VERSION: &str = "0.9.2-mpy";
+pub const AGENT_VERSION: &str = "0.9.3-mpy";
 const OTA_CHUNK_BYTES: usize = 2048;
 
 /// Returns the server's currently bundled MicroPython agent version and file sizes.
@@ -339,6 +340,142 @@ pub async fn pin_test(
         _ => Err((
             StatusCode::GATEWAY_TIMEOUT,
             Json(json!({ "error": "Timed out waiting for pin test response from Pico" })),
+        )),
+    }
+}
+
+/// Interactive live handshake test runner: runs saved or draft handshake steps directly on the connected MCU
+/// and returns step-by-step pass/fail/timeout results plus raw UART/I2C/SPI RX hex & ASCII dumps.
+pub async fn test_handshake(
+    State(state): State<Arc<AppState>>,
+    AuthUser(user): AuthUser,
+    Path(device_id): Path<String>,
+    Json(req): Json<HandshakeTestRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (site_id, dev_name) = require_configure(&state, &user, &device_id)?;
+
+    let dev = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+        db.get_device(&device_id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
+            .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({ "error": "Device not found" }))))?
+    };
+
+    let saved_comp = req
+        .component_id
+        .as_deref()
+        .and_then(|cid| dev.components.iter().find(|c| c.id == cid));
+
+    let pins = if !req.pins.is_empty() {
+        req.pins.clone()
+    } else {
+        saved_comp.map(|c| c.pins.clone()).unwrap_or_default()
+    };
+    let steps = if !req.steps.is_empty() {
+        req.steps.clone()
+    } else {
+        saved_comp
+            .map(|c| c.config.handshake_steps.clone())
+            .unwrap_or_default()
+    };
+    let serial = req.serial.clone().or_else(|| {
+        saved_comp.and_then(|c| c.config.handshake_serial.clone())
+    });
+
+    if steps.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Add at least one handshake step before running a live test" })),
+        ));
+    }
+
+    let board = get_board_profile(&dev.board_type);
+    for p in &pins {
+        if !board.valid_gpios.contains(&p.gpio) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": format!("GPIO {} is not a valid user GPIO on {}", p.gpio, board.name)
+                })),
+            ));
+        }
+    }
+
+    let req_id = Uuid::new_v4().simple().to_string();
+    let (tx, rx) = oneshot::channel();
+    {
+        let mut waiters = state
+            .handshake_waiters
+            .lock()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+        waiters.insert(req_id.clone(), tx);
+    }
+
+    let sent = state
+        .send_to_device(
+            &device_id,
+            ServerToDeviceMsg::RunHandshake {
+                request_id: req_id.clone(),
+                component_id: req.component_id.clone(),
+                trigger: req.trigger.clone(),
+                group: req.group.clone(),
+                pins,
+                steps: steps.clone(),
+                serial,
+            },
+        )
+        .await;
+    if !sent {
+        if let Ok(mut w) = state.handshake_waiters.lock() {
+            w.remove(&req_id);
+        }
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "Device is offline — connect the board to test handshake steps" })),
+        ));
+    }
+
+    let reply = tokio::time::timeout(Duration::from_secs(18), rx).await;
+    if let Ok(mut w) = state.handshake_waiters.lock() {
+        w.remove(&req_id);
+    }
+
+    match reply {
+        Ok(Ok(res)) => {
+            state.record_audit(
+                Some(&site_id),
+                Some(&device_id),
+                Some(&user.id),
+                &user.username,
+                "handshake",
+                "test_handshake",
+                &format!(
+                    "Ran handshake test on {} ({} step(s), ok={}, {}ms)",
+                    dev_name,
+                    res.steps.len(),
+                    res.ok,
+                    res.total_ms
+                ),
+                json!({
+                    "ok": res.ok,
+                    "aborted": res.aborted,
+                    "skip_poll": res.skip_poll,
+                    "total_ms": res.total_ms,
+                    "step_count": res.steps.len(),
+                    "trigger": req.trigger,
+                    "group": req.group,
+                }),
+            );
+            Ok(Json(json!(res)))
+        }
+        _ => Err((
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(json!({
+                "error": "Timed out waiting for handshake test response (ensure the board is running 0.9.3-mpy+ / 0.9.3-esp-mpy+ / 0.9.3-sim)"
+            })),
         )),
     }
 }

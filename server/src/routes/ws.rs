@@ -367,6 +367,28 @@ async fn handle_device_socket(socket: WebSocket, state: Arc<AppState>) {
                             }
                         }
                     }
+                    DeviceToServerMsg::HandshakeResult {
+                        request_id,
+                        ok,
+                        aborted,
+                        skip_poll,
+                        total_ms,
+                        steps,
+                        error,
+                    } => {
+                        if let Ok(mut waiters) = state.handshake_waiters.lock() {
+                            if let Some(tx) = waiters.remove(&request_id) {
+                                let _ = tx.send(crate::models::HandshakeTestResult {
+                                    ok,
+                                    aborted,
+                                    skip_poll,
+                                    total_ms,
+                                    steps,
+                                    error,
+                                });
+                            }
+                        }
+                    }
                     DeviceToServerMsg::Pong => {}
                 }
             }

@@ -1,4 +1,4 @@
-# MCUHive MicroPython Agent for ESP32 / ESP32-S3 / ESP32-C3 / ESP8266 (0.9.0-esp-mpy)
+# MCUHive MicroPython Agent for ESP32 / ESP32-S3 / ESP32-C3 / ESP8266 (0.9.3-esp-mpy)
 # Speaks the identical MCUHive /ws/device protocol & reuses ws_client.py + section-selective drivers.py!
 import gc
 import json
@@ -13,7 +13,7 @@ gc.collect()
 from ws_client import WebSocketClient, WebSocketClosed
 gc.collect()
 
-FIRMWARE_VERSION = "0.9.0-esp-mpy"
+FIRMWARE_VERSION = "0.9.3-esp-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 
@@ -128,10 +128,14 @@ class EspHardwareManager:
         self.handles = {}
         self.i2c_buses = {}
         self.uart_buses = {}
+        self.spi_buses = {}
         self.driver_states = {}
         self.setpoints = {}
         self.pulse_counts = {}
         self.last_pulse_ms = {}
+        self.hs_trigger_cids = set()
+        self.hs_uart_cids = set()
+        self.hs_periodic_cids = set()
 
     def _release_all(self):
         for ch in self.handles.values():
@@ -146,12 +150,136 @@ class EspHardwareManager:
                         h.irq(handler=None)
                     except Exception:
                         pass
-        self.handles.clear()
-        self.i2c_buses.clear()
-        self.uart_buses.clear()
-        self.driver_states.clear()
-        self.pulse_counts.clear()
-        self.last_pulse_ms.clear()
+        for u in self.uart_buses.values():
+            try:
+                if hasattr(u[0], "deinit"):
+                    u[0].deinit()
+            except Exception:
+                pass
+        for d in (
+            self.handles, self.i2c_buses, self.uart_buses, self.spi_buses, self.driver_states,
+            self.pulse_counts, self.last_pulse_ms, self.hs_trigger_cids, self.hs_uart_cids, self.hs_periodic_cids,
+        ):
+            d.clear()
+
+    def _make_uart(self, utx, urx, baud, ser):
+        ser = ser or {}
+        bd = int(ser.get("baud_rate") or baud or 9600)
+        par = (ser.get("parity") or "none").lower()
+        kw = {"baudrate": bd, "bits": int(ser.get("data_bits") or 8), "stop": int(ser.get("stop_bits") or 1), "parity": 0 if par == "even" else (1 if par == "odd" else None)}
+        if utx is not None:
+            kw["tx"] = utx
+        if urx is not None:
+            kw["rx"] = urx
+        inv = (getattr(machine.UART, "INV_TX", 0) if ser.get("invert_tx") else 0) | (getattr(machine.UART, "INV_RX", 0) if ser.get("invert_rx") else 0)
+        if inv:
+            kw["invert"] = inv
+        try:
+            return machine.UART(1, **kw), bd
+        except Exception:
+            kw.pop("invert", None)
+            return machine.UART(1, **kw), bd
+
+    def _run_hs(self, steps, trigger, hs, uart=None, de_pin=None, baud=9600, i2c=None, spi=None, serial=None, state=None, fired=None, uart_rx=None, group=None, trace=False):
+        if not steps:
+            return {"ok": True, "aborted": False, "skip_poll": False, "total_ms": 0, "steps": []}
+        if _load_drv("hs_util") is None:
+            return {"ok": False, "aborted": True, "skip_poll": False, "total_ms": 0, "steps": [], "error": "hs_util load failed"}
+        fn = _drv_fn("handshake", "run_handshake_steps")
+        if fn is None:
+            return {"ok": False, "aborted": True, "skip_poll": False, "total_ms": 0, "steps": [], "error": "handshake load failed"}
+        need_u = any((s.get("action") or "").startswith("uart_") for s in steps)
+        need_b = any((s.get("action") or "").startswith("i2c_") or s.get("action") == "spi_transfer" for s in steps)
+        need_p = any(not ((s.get("action") or "").startswith("uart_") or (s.get("action") or "").startswith("i2c_") or s.get("action") == "spi_transfer") for s in steps)
+        ctx = {
+            "de_pin": de_pin, "baud": baud, "i2c": i2c, "spi": spi, "serial": serial or {},
+            "state": state, "uart_rx": uart_rx, "group": group, "trace": trace,
+            "uart_fn": _drv_fn("hs_uart", "_exec_hs_uart") if need_u else None,
+            "bus_fn": _drv_fn("hs_bus", "_exec_hs_bus") if need_b else None,
+            "pin_fn": _drv_fn("hs_pin", "_exec_hs_pin") if need_p else None,
+        }
+        return fn(steps, trigger, hs, uart, None, fired, ctx)
+
+    def _run_comp_hs(self, cid, trigger, fired=None, uart_rx=None):
+        comp = self.components.get(cid)
+        if not comp:
+            return None
+        cfg = comp.get("config") or {}
+        hsteps = cfg.get("handshake_steps") or []
+        if not hsteps or not any((s.get("enabled", True) is not False) and (s.get("trigger") or "on_init") == trigger for s in hsteps):
+            return None
+        u_t = self.uart_buses.get(cid)
+        try:
+            return self._run_hs(
+                hsteps, trigger, self.handles.get(cid, {}),
+                uart=u_t[0] if u_t else None, de_pin=u_t[1] if u_t else None, baud=u_t[2] if u_t else 9600,
+                i2c=self.i2c_buses.get(cid), spi=self.spi_buses.get(cid),
+                serial=cfg.get("handshake_serial"), state=self.driver_states.setdefault(cid, {}),
+                fired=fired, uart_rx=uart_rx,
+            )
+        except Exception as e:
+            print("ESP hs {} err:".format(trigger), e)
+            return None
+
+    def run_handshake_test(self, req):
+        cid = req.get("component_id")
+        steps = req.get("steps") or []
+        pins = req.get("pins") or []
+        ser = req.get("serial")
+        trig = req.get("trigger") or "all"
+        grp = req.get("group") or None
+        comp = self.components.get(cid) if cid else None
+        if comp is not None and not ser:
+            cp = [(int(b["gpio"]), b.get("role", ""), b.get("mode", ""), b.get("pull") or "") for b in (comp.get("pins") or [])]
+            rp = [(int(b["gpio"]), b.get("role", ""), b.get("mode", ""), b.get("pull") or "") for b in pins]
+            if not rp or rp == cp:
+                u_t = self.uart_buses.get(cid)
+                cfg = comp.get("config") or {}
+                return self._run_hs(
+                    steps, trig, self.handles.get(cid, {}),
+                    uart=u_t[0] if u_t else None, de_pin=u_t[1] if u_t else None, baud=u_t[2] if u_t else 9600,
+                    i2c=self.i2c_buses.get(cid), spi=self.spi_buses.get(cid),
+                    serial=ser or cfg.get("handshake_serial"), state={}, group=grp, trace=True,
+                )
+        hs, spi = {}, {}
+        sda = scl = utx = urx = de_pin = None
+        tmp_u = None
+        try:
+            for b in pins:
+                g, role, mode, pl = int(b["gpio"]), b["role"], b["mode"], (b.get("pull") or "")
+                pc = machine.Pin.PULL_UP if pl == "pull_up" else (getattr(machine.Pin, "PULL_DOWN", None) if pl == "pull_down" else None)
+                if mode == "digital_out":
+                    p = machine.Pin(g, getattr(machine.Pin, "OPEN_DRAIN", machine.Pin.OUT) if pl == "open_drain" else machine.Pin.OUT)
+                    hs[role] = p
+                    if role in ("de_re", "de", "rs485_de") or (ser and ser.get("de_re_pin_role") == role):
+                        de_pin = p
+                elif mode == "digital_in":
+                    hs[role] = machine.Pin(g, machine.Pin.IN, pc if pl else machine.Pin.PULL_UP)
+                elif mode in ("adc", "adc_ac_rms", "adc_4_20ma"):
+                    hs[role] = _make_adc(g)
+                elif mode == "uart_tx": utx = g
+                elif mode == "uart_rx": urx = g
+                elif mode == "i2c_sda": sda = g
+                elif mode == "i2c_scl": scl = g
+                elif mode == "spi_sck":
+                    p = machine.Pin(g, machine.Pin.OUT); hs[role] = p; spi["sck"] = p
+                elif mode == "spi_mosi":
+                    p = machine.Pin(g, machine.Pin.OUT); hs[role] = p; spi["mosi"] = p
+                elif mode == "spi_miso":
+                    p = machine.Pin(g, machine.Pin.IN); hs[role] = p; spi["miso"] = p
+                elif mode == "spi_cs":
+                    p = machine.Pin(g, machine.Pin.OUT); p.value(1); hs[role] = p; spi["cs"] = p
+                else:
+                    hs[role] = machine.Pin(g, machine.Pin.IN)
+            i2c = machine.SoftI2C(sda=machine.Pin(sda), scl=machine.Pin(scl), freq=100000) if (sda is not None and scl is not None) else None
+            bd = 9600
+            if utx is not None or urx is not None:
+                tmp_u, bd = self._make_uart(utx, urx, 9600, ser)
+            return self._run_hs(steps, trig, hs, uart=tmp_u, de_pin=de_pin, baud=bd, i2c=i2c, spi=spi or None, serial=ser, state={}, group=grp, trace=True)
+        finally:
+            if tmp_u is not None and hasattr(tmp_u, "deinit"):
+                try: tmp_u.deinit()
+                except Exception: pass
 
     def apply_config(self, comps):
         self._release_all()
@@ -162,10 +290,13 @@ class EspHardwareManager:
             cfg = comp.get("config", {})
             state = comp.get("state", {})
             hs = {}
+            spi_d = {}
             sda = scl = utx = urx = de_pin = None
+            ser_cfg = cfg.get("handshake_serial") or {}
             for b in comp.get("pins", []):
                 g = int(b["gpio"])
-                role, mode = b["role"], b["mode"]
+                role, mode, pl = b["role"], b["mode"], (b.get("pull") or "")
+                pc = machine.Pin.PULL_UP if pl == "pull_up" else (getattr(machine.Pin, "PULL_DOWN", None) if pl == "pull_down" else None)
                 try:
                     if mode == "pwm":
                         pwm = machine.PWM(machine.Pin(g))
@@ -176,15 +307,24 @@ class EspHardwareManager:
                         _set_pwm_frac(pwm, 0.0)
                         hs[role] = pwm
                     elif mode == "digital_out":
-                        p = machine.Pin(g, machine.Pin.OUT)
+                        pm = getattr(machine.Pin, "OPEN_DRAIN", machine.Pin.OUT) if pl == "open_drain" else machine.Pin.OUT
+                        p = machine.Pin(g, pm, pc) if pc is not None else machine.Pin(g, pm)
                         p.value(1 if cfg.get("invert") else 0)
                         hs[role] = p
-                        if role in ("de_re", "de", "rs485_de"):
+                        if role in ("de_re", "de", "rs485_de") or ser_cfg.get("de_re_pin_role") == role:
                             de_pin = p
                     elif mode == "digital_in":
-                        hs[role] = machine.Pin(g, machine.Pin.IN, machine.Pin.PULL_UP)
+                        hs[role] = machine.Pin(g, machine.Pin.IN, pc if pl else machine.Pin.PULL_UP)
                     elif mode in ("adc", "adc_ac_rms", "adc_4_20ma"):
                         hs[role] = _make_adc(g)
+                    elif mode == "spi_sck":
+                        p = machine.Pin(g, machine.Pin.OUT); hs[role] = p; spi_d["sck"] = p
+                    elif mode == "spi_mosi":
+                        p = machine.Pin(g, machine.Pin.OUT); hs[role] = p; spi_d["mosi"] = p
+                    elif mode == "spi_miso":
+                        p = machine.Pin(g, machine.Pin.IN, pc) if pc is not None else machine.Pin(g, machine.Pin.IN); hs[role] = p; spi_d["miso"] = p
+                    elif mode == "spi_cs":
+                        p = machine.Pin(g, machine.Pin.OUT); p.value(1); hs[role] = p; spi_d["cs"] = p
                     elif mode in ("pulse_in", "pulse_counter"):
                         p = machine.Pin(g, machine.Pin.IN, machine.Pin.PULL_UP)
                         self.pulse_counts[g] = 0
@@ -217,19 +357,71 @@ class EspHardwareManager:
                     self.i2c_buses[cid] = machine.SoftI2C(sda=machine.Pin(sda), scl=machine.Pin(scl), freq=100000)
                 except Exception as e:
                     print("ESP I2C err:", e)
-            if utx is not None and urx is not None:
+            if spi_d:
+                self.spi_buses[cid] = spi_d
+            if utx is not None or urx is not None:
                 try:
-                    self.uart_buses[cid] = (machine.UART(1, baudrate=9600, tx=utx, rx=urx), de_pin)
+                    u_obj, bd = self._make_uart(utx, urx, 9600, ser_cfg)
+                    self.uart_buses[cid] = (u_obj, de_pin, bd)
                 except Exception as e:
                     print("ESP UART err:", e)
             self.handles[cid] = hs
             sp = state.get("setpoint")
             if sp is not None:
                 self.apply_setpoint(cid, float(sp))
+            hsteps = cfg.get("handshake_steps") or []
+            if hsteps:
+                act_hs = [s for s in hsteps if s.get("enabled", True) is not False]
+                if any((s.get("trigger") or "on_init") == "on_pin_trigger" for s in act_hs):
+                    prev_in = {}
+                    for b in comp.get("pins", []):
+                        if b.get("mode") == "digital_in":
+                            hp = hs.get(b["role"])
+                            if hp is not None and hasattr(hp, "value"):
+                                prev_in[b["role"]] = hp.value()
+                    self.driver_states.setdefault(cid, {})["hs_prev"] = prev_in
+                    self.hs_trigger_cids.add(cid)
+                if any((s.get("trigger") or "on_init") == "on_uart_rx" for s in act_hs):
+                    self.hs_uart_cids.add(cid)
+                if any((s.get("trigger") or "on_init") == "periodic" for s in act_hs):
+                    self.hs_periodic_cids.add(cid)
+                self._run_comp_hs(cid, "on_init")
+
+    def tick_fast(self):
+        if self.hs_trigger_cids:
+            for cid in list(self.hs_trigger_cids):
+                comp = self.components.get(cid)
+                if not comp: continue
+                hs = self.handles.get(cid, {})
+                prev = self.driver_states.setdefault(cid, {}).setdefault("hs_prev", {})
+                changed = {}
+                for b in comp.get("pins", []):
+                    if b.get("mode") == "digital_in":
+                        r = b["role"]; hp = hs.get(r)
+                        if hp is not None and hasattr(hp, "value"):
+                            cur = hp.value(); pv = prev.get(r, cur)
+                            if cur != pv:
+                                changed[r] = (pv, cur); prev[r] = cur
+                hsteps = (comp.get("config") or {}).get("handshake_steps") or []
+                has_lvl = any((s.get("trigger") == "on_pin_trigger") and (s.get("trigger_edge") in ("high", "low")) for s in hsteps)
+                if changed or has_lvl:
+                    self._run_comp_hs(cid, "on_pin_trigger", fired=changed)
+        if self.hs_uart_cids:
+            for cid in list(self.hs_uart_cids):
+                u_t = self.uart_buses.get(cid)
+                if u_t and u_t[0].any():
+                    c = u_t[0].read()
+                    if c: self._run_comp_hs(cid, "on_uart_rx", uart_rx=bytes(c))
+        if self.hs_periodic_cids:
+            for cid in list(self.hs_periodic_cids):
+                self._run_comp_hs(cid, "periodic")
 
     def apply_setpoint(self, cid, value):
         comp = self.components.get(cid)
         if not comp:
+            return False
+        pre_r = self._run_comp_hs(cid, "before_command")
+        if pre_r and pre_r.get("aborted"):
             return False
         self.setpoints[cid] = value
         cfg = comp.get("config", {})
@@ -238,6 +430,8 @@ class EspHardwareManager:
         inv = bool(cfg.get("invert", False))
         frac = max(0.0, min(1.0, (value - min_v) / (max_v - min_v))) if max_v > min_v else 0.0
         hs = self.handles.get(cid, {})
+        hs_roles = set(s.get("pin_role") for s in (cfg.get("handshake_steps") or []) if s.get("pin_role"))
+        out_pins = [b for b in comp.get("pins", []) if b.get("mode") == "digital_out"]
         for b in comp.get("pins", []):
             h = hs.get(b["role"])
             if h is None:
@@ -245,8 +439,11 @@ class EspHardwareManager:
             if b["mode"] == "pwm":
                 _set_pwm_frac(h, (1.0 - frac) if inv else frac)
             elif b["mode"] == "digital_out":
+                if b["role"] in hs_roles and len(out_pins) > 1:
+                    continue
                 act = value > min_v
                 h.value((0 if act else 1) if inv else (1 if act else 0))
+        self._run_comp_hs(cid, "after_command")
         return True
 
     def read_telemetry(self):
@@ -254,6 +451,9 @@ class EspHardwareManager:
         comp_readings = []
         now = time.ticks_ms()
         for cid, comp in self.components.items():
+            pre_r = self._run_comp_hs(cid, "before_poll")
+            if pre_r and pre_r.get("skip_poll"):
+                continue
             hs = self.handles.get(cid, {})
             ident = "{} {} {}".format(comp.get("catalog_id") or "", comp.get("hardware_label") or "", comp.get("name") or "").lower()
             raw = val = sec = None
@@ -340,6 +540,7 @@ class EspHardwareManager:
             if chs:
                 entry["channels"] = chs
             comp_readings.append(entry)
+            self._run_comp_hs(cid, "after_poll")
         return pin_states, comp_readings
 
 
@@ -385,8 +586,12 @@ def run():
                 "rssi": wlan.status("rssi") if hasattr(wlan, "status") else -55,
                 "free_mem_bytes": gc.mem_free(),
             }))
-            last_tx = time.ticks_ms()
+            last_tx = last_fast = time.ticks_ms()
             while True:
+                now_f = time.ticks_ms()
+                if time.ticks_diff(now_f, last_fast) >= 80:
+                    last_fast = now_f
+                    hw.tick_fast()
                 msg = ws.recv_text()
                 if msg:
                     data = json.loads(msg)
@@ -414,6 +619,22 @@ def run():
                             ws.send_text(json.dumps({"type": "pin_test_result", "request_id": rid, "gpio": g, "ok": True, "value": v, "error": None}))
                         except Exception as e:
                             ws.send_text(json.dumps({"type": "pin_test_result", "request_id": rid, "gpio": g, "ok": False, "value": None, "error": str(e)}))
+                    elif mt == "run_handshake":
+                        rid = data.get("request_id", "")
+                        try:
+                            res = hw.run_handshake_test(data)
+                            ws.send_text(json.dumps({
+                                "type": "handshake_result", "request_id": rid,
+                                "ok": bool(res.get("ok")), "aborted": bool(res.get("aborted")),
+                                "skip_poll": bool(res.get("skip_poll")), "total_ms": int(res.get("total_ms") or 0),
+                                "steps": res.get("steps") or [], "error": res.get("error"),
+                            }))
+                        except Exception as e:
+                            ws.send_text(json.dumps({
+                                "type": "handshake_result", "request_id": rid,
+                                "ok": False, "aborted": True, "skip_poll": False,
+                                "total_ms": 0, "steps": [], "error": str(e),
+                            }))
                     elif mt == "ota_chunk":
                         cid = data.get("command_id", "")
                         fn = data.get("filename", "")

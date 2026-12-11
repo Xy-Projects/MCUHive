@@ -2864,6 +2864,7 @@ pub fn recommend_pins_for_board(
             role: req.role.clone(),
             gpio: chosen,
             mode: req.mode.clone(),
+            pull: None,
         });
     }
     result

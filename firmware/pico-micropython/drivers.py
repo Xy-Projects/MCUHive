@@ -1,4 +1,4 @@
-# MCUHive MicroPython Driver Suite (0.8.4-mpy)
+# MCUHive MicroPython Driver Suite (0.9.3-mpy)
 # Partitioned into <=4 KB `# ===DRV:<name>===` sections so RP2040 compiles ONLY
 # the active sensor's section (~8 KB peak RAM) instead of all 30+ KB after TLS!
 import math
@@ -1034,118 +1034,442 @@ def run_pin_test(gpio, mode, val=None, dur_ms=500):
     raise ValueError("Bad mode: " + str(mode))
 
 
-# ===DRV:handshake===
+# ===DRV:hs_util===
 def _parse_hs_bytes(s):
     if not s:
         return b""
     st = str(s).strip()
-    lo = st.lower()
-    if lo.startswith("hex:"):
-        toks = st[4:].replace(",", " ").split()
-        return bytes(int(t, 16) & 0xFF for t in toks if t)
+    if st.lower().startswith("hex:"):
+        return bytes(int(t, 16) & 0xFF for t in st[4:].replace(",", " ").split() if t)
     toks = st.replace(",", " ").split()
     if toks and all(t.lower().startswith("0x") for t in toks):
         return bytes(int(t, 16) & 0xFF for t in toks)
     out = bytearray()
     i, n = 0, len(s)
+    esc = {"n": 10, "r": 13, "t": 9, "0": 0, "\\": 92}
     while i < n:
         c = s[i]
         if c == "\\" and i + 1 < n:
             nx = s[i + 1]
-            if nx == "n":
-                out.append(10)
-                i += 2
-            elif nx == "r":
-                out.append(13)
-                i += 2
-            elif nx == "t":
-                out.append(9)
-                i += 2
-            elif nx == "\\":
-                out.append(92)
-                i += 2
+            if nx in esc:
+                out.append(esc[nx]); i += 2
             elif nx == "x" and i + 3 < n:
                 try:
-                    out.append(int(s[i + 2 : i + 4], 16) & 0xFF)
-                    i += 4
+                    out.append(int(s[i + 2 : i + 4], 16) & 0xFF); i += 4
                 except Exception:
-                    out.append(ord(c))
-                    i += 1
+                    out.append(ord(c)); i += 1
             else:
-                out.extend(nx.encode("utf-8"))
-                i += 2
+                out.extend(nx.encode("utf-8")); i += 2
         else:
-            out.extend(c.encode("utf-8"))
-            i += 1
+            out.extend(c.encode("utf-8")); i += 1
     return bytes(out)
 
 
-def _match_hs_edge(fired, trole, edge):
+def _hs_hex(b):
+    return " ".join("{:02X}".format(x) for x in b[:64]) if b else ""
+
+
+def _hs_asc(b):
+    if not b:
+        return ""
+    m = {13: "\\r", 10: "\\n", 9: "\\t"}
+    return "".join(m[x] if x in m else (chr(x) if 32 <= x <= 126 else "\\x{:02X}".format(x)) for x in b[:64])
+
+
+def _hs_sleep(ms, feed):
+    rem = max(0, int(ms))
+    while rem > 0:
+        sl = 50 if rem > 50 else rem
+        time.sleep_ms(sl)
+        rem -= sl
+        if feed:
+            feed()
+
+
+def _hs_adc_v(h):
+    if hasattr(h, "read_uv"):
+        try:
+            return h.read_uv() / 1000000.0
+        except Exception:
+            pass
+    if hasattr(h, "read_u16"):
+        return (h.read_u16() / 65535.0) * 3.3
+    return (h.read() / 1023.0) * 3.3 if hasattr(h, "read") else 0.0
+
+
+def _hs_pull(name):
+    if name == "pull_up":
+        return machine.Pin.PULL_UP
+    if name == "pull_down":
+        return getattr(machine.Pin, "PULL_DOWN", None)
+    return None
+
+
+def _hs_match(rx, exp, mask):
+    if not exp:
+        return len(rx) > 0
+    if mask:
+        if len(rx) < len(exp):
+            return False
+        ml = len(mask)
+        return all((rx[i] & mask[i % ml]) == (exp[i] & mask[i % ml]) for i in range(len(exp)))
+    return exp in rx
+
+
+def _match_hs_edge(fired, trole, edge, hs=None):
+    if edge in ("high", "low"):
+        tgt = 1 if edge == "high" else 0
+        if not hs:
+            return False
+        if trole:
+            p = hs.get(trole)
+            return p is not None and hasattr(p, "value") and p.value() == tgt
+        return any(hasattr(p, "value") and p.value() == tgt for p in hs.values())
     if fired is None:
         return True
     items = [(trole, fired[trole])] if (trole and trole in fired) else ([] if trole else list(fired.items()))
-    for _, pair in items:
-        pv, cv = pair
-        if edge == "rising" and pv == 0 and cv == 1:
-            return True
-        if edge == "falling" and pv == 1 and cv == 0:
-            return True
-        if edge == "any" and pv != cv:
+    for _, (pv, cv) in items:
+        if (edge == "rising" and pv == 0 and cv == 1) or (edge == "falling" and pv == 1 and cv == 0) or (edge == "any" and pv != cv):
             return True
     return False
 
 
-def run_handshake_steps(steps, trigger, hs, uart=None, feed=None, fired_pins=None):
-    ran = 0
-    for st in steps or []:
-        if (st.get("trigger") or "on_init") != trigger:
-            continue
-        if trigger == "on_pin_trigger" and not _match_hs_edge(fired_pins, st.get("trigger_pin_role"), (st.get("trigger_edge") or "rising").lower()):
-            continue
-        if feed:
-            feed()
-        act = st.get("action") or ""
+def _hs_cond_ok(st, prev_ok, hs):
+    c = (st.get("condition") or "always").lower()
+    if c in ("", "always"):
+        return True
+    if c == "if_prev_ok":
+        return bool(prev_ok)
+    if c == "if_prev_failed":
+        return not bool(prev_ok)
+    p = hs.get(st.get("condition_pin_role") or st.get("pin_role") or "")
+    if p is None:
+        return False
+    if c == "if_pin_high":
+        return hasattr(p, "value") and p.value() == 1
+    if c == "if_pin_low":
+        return hasattr(p, "value") and p.value() == 0
+    thr = float(st.get("condition_threshold") or 0.0)
+    return (_hs_adc_v(p) >= thr) if c == "if_adc_above" else (_hs_adc_v(p) <= thr if c == "if_adc_below" else True)
+
+
+# ===DRV:hs_uart===
+def _hs_crc(data, mode):
+    if not mode or mode == "none" or not data:
+        return data
+    if mode == "xor8":
+        v = 0
+        for x in data:
+            v ^= x
+        return data + bytes([v & 0xFF])
+    if mode == "sum8":
+        return data + bytes([sum(data) & 0xFF])
+    if mode == "modbus_crc16":
+        c = 0xFFFF
+        for x in data:
+            c ^= x
+            for _ in range(8):
+                c = ((c >> 1) ^ 0xA001) if (c & 1) else (c >> 1)
+        return data + bytes([c & 0xFF, (c >> 8) & 0xFF])
+    if mode == "ccitt_crc16":
+        c = 0xFFFF
+        for x in data:
+            c ^= x << 8
+            for _ in range(8):
+                c = (((c << 1) ^ 0x1021) & 0xFFFF) if (c & 0x8000) else ((c << 1) & 0xFFFF)
+        return data + bytes([(c >> 8) & 0xFF, c & 0xFF])
+    return data
+
+
+def _exec_hs_uart(act, st, hs, uart, feed, ctx, dur):
+    if uart is None:
+        return False, "error", "no UART bound", b""
+    ser = ctx.get("serial") or {}
+    if act == "uart_flush":
+        fl = 0
+        while uart.any():
+            c = uart.read()
+            fl += len(c) if c else 0
+        return True, "ok", "flushed {}B".format(fl), b""
+    if act == "uart_send":
+        data = _hs_crc(_parse_hs_bytes(st.get("payload")), st.get("append_crc"))
+        rts_p = hs.get(ser.get("rts_pin_role") or "")
+        rts_a = 0 if ser.get("rts_active_low", True) else 1
+        cts_p = hs.get(ser.get("cts_pin_role") or "")
+        cts_a = 0 if ser.get("cts_active_low", True) else 1
+        de_p = hs.get(ser.get("de_re_pin_role") or "") or ctx.get("de_pin")
+        tus = min(5000, max(20, int(ser.get("de_re_turnaround_us") or 120)))
+        if rts_p is not None and hasattr(rts_p, "value"):
+            rts_p.value(rts_a)
+        if cts_p is not None and hasattr(cts_p, "value"):
+            t0 = time.ticks_ms()
+            while time.ticks_diff(time.ticks_ms(), t0) < min(dur, 500):
+                if cts_p.value() == cts_a:
+                    break
+                if feed: feed()
+                time.sleep_ms(3)
+            else:
+                if rts_p is not None and hasattr(rts_p, "value"): rts_p.value(1 - rts_a)
+                return False, "timeout", "CTS not ready", b""
+        if data:
+            if de_p is not None and hasattr(de_p, "value"):
+                de_p.value(1); time.sleep_us(tus)
+            uart.write(data)
+            if de_p is not None and hasattr(de_p, "value"):
+                baud = int(ser.get("baud_rate") or ctx.get("baud") or 9600)
+                _hs_sleep(max(2, int((len(data) * 11000 / max(300, baud)) + 2)), feed)
+                time.sleep_us(tus); de_p.value(0)
+        if rts_p is not None and hasattr(rts_p, "value"):
+            rts_p.value(1 - rts_a)
+        return True, "ok", "TX {}B".format(len(data)), b""
+    if act == "uart_expect":
+        exp, mask = _parse_hs_bytes(st.get("payload")), _parse_hs_bytes(st.get("bus_mask"))
+        buf, t0 = bytearray(), time.ticks_ms()
+        while time.ticks_diff(time.ticks_ms(), t0) < dur:
+            if uart.any():
+                c = uart.read()
+                if c:
+                    buf.extend(c)
+                    if _hs_match(buf, exp, mask):
+                        return True, "ok", "RX {}B matched".format(len(buf)), bytes(buf)
+            if feed: feed()
+            time.sleep_ms(4)
+        return False, "timeout", "RX {}B (no match)".format(len(buf)), bytes(buf)
+    if act == "uart_break":
+        if not hasattr(uart, "sendbreak"):
+            return False, "error", "UART break unavailable", b""
+        uart.sendbreak()
+        if dur > 2: _hs_sleep(min(dur, 500), feed)
+        return True, "ok", "UART break", b""
+    return False, "error", "unknown uart action: " + act, b""
+
+
+# ===DRV:hs_bus===
+def _hs_spi_xfer(spi, cs_p, tx, read_n, mode):
+    sck, mosi, miso = spi.get("sck"), spi.get("mosi"), spi.get("miso")
+    if sck is None:
+        return None, "missing spi_sck"
+    cpol, cpha = (1 if (mode & 2) else 0), (1 if (mode & 1) else 0)
+    n = max(len(tx), read_n)
+    rx = bytearray(n)
+    sck.value(cpol)
+    if cs_p is not None and hasattr(cs_p, "value"):
+        cs_p.value(0); time.sleep_us(2)
+    for i in range(n):
+        tb, rb = (tx[i] if i < len(tx) else 0), 0
+        for bit in range(7, -1, -1):
+            if not cpha:
+                if mosi is not None: mosi.value((tb >> bit) & 1)
+                time.sleep_us(2); sck.value(1 - cpol)
+                if miso is not None: rb = (rb << 1) | (miso.value() & 1)
+                time.sleep_us(2); sck.value(cpol)
+            else:
+                sck.value(1 - cpol)
+                if mosi is not None: mosi.value((tb >> bit) & 1)
+                time.sleep_us(2); sck.value(cpol)
+                if miso is not None: rb = (rb << 1) | (miso.value() & 1)
+                time.sleep_us(2)
+        rx[i] = rb
+    if cs_p is not None and hasattr(cs_p, "value"):
+        time.sleep_us(2); cs_p.value(1)
+    return bytes(rx), None
+
+
+def _exec_hs_bus(act, st, ctx, p):
+    if act in ("i2c_write", "i2c_read_expect"):
+        i2c = ctx.get("i2c")
+        if i2c is None:
+            return False, "error", "no I2C bound", b""
+        try:
+            addr = int(str(st.get("bus_addr") or "0"), 0) & 0x7F
+            rs = (st.get("bus_reg") or "").strip()
+            reg = (int(rs, 0) & 0xFF) if rs else None
+            if act == "i2c_write":
+                data = _parse_hs_bytes(st.get("payload"))
+                if reg is not None:
+                    i2c.writeto_mem(addr, reg, data) if data else i2c.writeto(addr, bytes([reg]))
+                else:
+                    i2c.writeto(addr, data)
+                return True, "ok", "I2C W 0x{:02X} ({}B)".format(addr, len(data)), b""
+            exp, mask = _parse_hs_bytes(st.get("payload")), _parse_hs_bytes(st.get("bus_mask"))
+            n = max(1, min(64, int(st.get("read_len") or len(exp) or 1)))
+            rx = i2c.readfrom_mem(addr, reg, n) if reg is not None else i2c.readfrom(addr, n)
+            ok = _hs_match(rx, exp, mask)
+            return ok, ("ok" if ok else "failed"), "I2C R 0x{:02X} ({}B)".format(addr, len(rx)), bytes(rx)
+        except Exception as e:
+            return False, "error", str(e), b""
+    if act == "spi_transfer":
+        spi = ctx.get("spi")
+        if not spi:
+            return False, "error", "no SPI pins bound", b""
+        tx, exp, mask = _parse_hs_bytes(st.get("payload")), _parse_hs_bytes(st.get("expect_payload")), _parse_hs_bytes(st.get("bus_mask"))
+        n = max(len(tx), min(64, int(st.get("read_len") or len(exp) or len(tx) or 1)))
+        try: mode = int(str(st.get("bus_addr") or "0"), 0) & 3
+        except Exception: mode = 0
+        rx, err = _hs_spi_xfer(spi, p if p is not None else spi.get("cs"), tx, n, mode)
+        if err: return False, "error", err, b""
+        ok = True if not exp else _hs_match(rx, exp, mask)
+        return ok, ("ok" if ok else "failed"), "SPI {}B".format(len(rx)), rx
+    return False, "error", "unknown bus action: " + act, b""
+
+
+# ===DRV:hs_pin===
+def _exec_hs_pin(act, st, feed, dur, dur_us, p, role):
+    if act in ("pin_high", "pin_low", "pin_toggle"):
+        if p is None or not hasattr(p, "value"):
+            return False, "error", "unbound pin: " + role, b""
+        nv = (0 if p.value() else 1) if act == "pin_toggle" else (1 if act == "pin_high" else 0)
+        try: p.init(machine.Pin.OUT)
+        except Exception: pass
+        p.value(nv)
+        return True, "ok", role + ("=HIGH" if nv else "=LOW"), b""
+    if act == "pin_high_z":
+        if p is None or not hasattr(p, "init"):
+            return False, "error", "unbound pin: " + role, b""
+        p.init(machine.Pin.IN, _hs_pull(st.get("pin_pull") or "none"))
+        return True, "ok", role + "=HiZ", b""
+    if act == "pin_open_drain_low":
+        if p is None or not hasattr(p, "init"):
+            return False, "error", "unbound pin: " + role, b""
+        p.init(getattr(machine.Pin, "OPEN_DRAIN", machine.Pin.OUT))
+        p.value(0)
+        return True, "ok", role + "=OD_LOW", b""
+    if act in ("pin_pulse_high", "pin_pulse_low"):
+        if p is None or not hasattr(p, "value"):
+            return False, "error", "unbound pin: " + role, b""
+        hi = 1 if act == "pin_pulse_high" else 0
+        try: p.init(machine.Pin.OUT)
+        except Exception: pass
+        p.value(hi)
+        time.sleep_us(min(50000, dur_us)) if dur_us > 0 else _hs_sleep(dur, feed)
+        p.value(0 if hi else 1)
+        return True, "ok", "pulsed " + role, b""
+    if act == "pin_clock_pulses":
+        if p is None or not hasattr(p, "value"):
+            return False, "error", "unbound pin: " + role, b""
+        cnt = min(256, max(1, int(st.get("repeat_count") or 8)))
+        hp = min(50000, max(2, dur_us if dur_us > 0 else dur * 1000))
+        try: p.init(machine.Pin.OUT)
+        except Exception: pass
+        for k in range(cnt):
+            p.value(1); (_hs_sleep(hp // 1000, feed) if hp > 2000 else time.sleep_us(hp))
+            p.value(0); (_hs_sleep(hp // 1000, feed) if hp > 2000 else time.sleep_us(hp))
+            if feed and (k & 7) == 7: feed()
+        return True, "ok", "{}x clk".format(cnt), b""
+    if act in ("wait_pin_high", "wait_pin_low"):
+        if p is None or not hasattr(p, "value"):
+            return False, "error", "unbound pin: " + role, b""
+        tgt, t0 = (1 if act == "wait_pin_high" else 0), time.ticks_ms()
+        while time.ticks_diff(time.ticks_ms(), t0) < dur:
+            if p.value() == tgt:
+                return True, "ok", role + ("==HIGH" if tgt else "==LOW"), b""
+            if feed: feed()
+            time.sleep_ms(3)
+        return False, "timeout", "timeout " + role, b""
+    if act in ("wait_adc_above", "wait_adc_below"):
+        if p is None:
+            return False, "error", "unbound adc: " + role, b""
+        thr, t0, lv = float(st.get("condition_threshold") or 0.0), time.ticks_ms(), 0.0
+        while time.ticks_diff(time.ticks_ms(), t0) < dur:
+            lv = _hs_adc_v(p)
+            if (act == "wait_adc_above" and lv >= thr) or (act == "wait_adc_below" and lv <= thr):
+                return True, "ok", "ADC={:.3f}V".format(lv), b""
+            if feed: feed()
+            time.sleep_ms(5)
+        return False, "timeout", "ADC={:.3f}V".format(lv), b""
+    if act == "delay_ms":
+        _hs_sleep(dur, feed)
+        return True, "ok", "{}ms".format(dur), b""
+    if act == "delay_us":
+        us = min(50000, max(1, dur_us if dur_us > 0 else dur))
+        time.sleep_us(us)
+        return True, "ok", "{}us".format(us), b""
+    return False, "error", "unknown action: " + act, b""
+
+
+# ===DRV:handshake===
+def run_handshake_steps(steps, trigger, hs, uart=None, feed=None, fired_pins=None, ctx=None):
+    ctx = ctx or {}
+    trace, grp_f = bool(ctx.get("trace")), ctx.get("group")
+    st_s = ctx.get("state")
+    if st_s is None: st_s = {}
+    db_m, per_m = st_s.setdefault("hs_db", {}), st_s.setdefault("hs_per", {})
+    rx_b, now = ctx.get("uart_rx"), time.ticks_ms()
+    t_start, sel = now, []
+    for idx, st in enumerate(steps or []):
+        if st.get("enabled") is False: continue
+        if grp_f and (st.get("group") or "") != grp_f: continue
+        tr = st.get("trigger") or "on_init"
+        if trigger != "all" and tr != trigger: continue
+        sid = st.get("id") or str(idx)
+        if trigger == "on_pin_trigger" and not trace:
+            ed = (st.get("trigger_edge") or "rising").lower()
+            if not _match_hs_edge(fired_pins, st.get("trigger_pin_role"), ed, hs): continue
+            db = int(st.get("debounce_ms") or (250 if ed in ("high", "low") else 0))
+            if db > 0 and sid in db_m and time.ticks_diff(now, db_m[sid]) < db: continue
+            db_m[sid] = now
+        elif trigger == "on_uart_rx" and not trace:
+            pat = _parse_hs_bytes(st.get("trigger_payload"))
+            if rx_b is None or (pat and pat not in rx_b) or (not pat and not rx_b): continue
+            db = int(st.get("debounce_ms") or 0)
+            if db > 0 and sid in db_m and time.ticks_diff(now, db_m[sid]) < db: continue
+            db_m[sid] = now
+        elif trigger == "periodic" and not trace:
+            iv = max(200, int(st.get("interval_ms") or 5000))
+            if sid in per_m and time.ticks_diff(now, per_m[sid]) < iv: continue
+            per_m[sid] = now
+        sel.append((idx, st))
+
+    res, i, prev_ok, all_ok, aborted, skip_poll, g_tries, budget = [], 0, True, True, False, False, {}, 64
+    uart_fn, bus_fn, pin_fn = ctx.get("uart_fn"), ctx.get("bus_fn"), ctx.get("pin_fn")
+    while i < len(sel) and budget > 0:
+        oi, st = sel[i]
+        sid, act = st.get("id") or str(oi), st.get("action") or ""
+        if feed: feed()
+        if not _hs_cond_ok(st, prev_ok, hs):
+            if trace: res.append({"step_id": sid, "index": oi, "action": act, "status": "skipped", "duration_ms": 0, "attempts": 0, "detail": "condition false"})
+            i += 1; continue
+        on_fail = (st.get("on_fail") or "continue").lower()
+        retries = min(10, max(0, int(st.get("retry_count") or 0)))
+        rdelay = min(5000, max(0, int(st.get("retry_delay_ms") or 50)))
+        max_att = 1 if on_fail == "retry_group" else (retries + 1)
         role = st.get("pin_role") or ""
         p = hs.get(role) if role else None
-        dur = min(2000, max(1, int(st.get("duration_ms") or 50)))
-        if act == "pin_high" and p is not None and hasattr(p, "value"):
-            p.value(1)
-        elif act == "pin_low" and p is not None and hasattr(p, "value"):
-            p.value(0)
-        elif act in ("pin_pulse_high", "pin_pulse_low") and p is not None and hasattr(p, "value"):
-            hi = 1 if act == "pin_pulse_high" else 0
-            p.value(hi)
-            time.sleep_ms(dur)
-            p.value(0 if hi else 1)
-        elif act in ("wait_pin_high", "wait_pin_low") and p is not None and hasattr(p, "value"):
-            tgt = 1 if act == "wait_pin_high" else 0
-            t0 = time.ticks_ms()
-            while time.ticks_diff(time.ticks_ms(), t0) < dur:
-                if p.value() == tgt:
-                    break
-                if feed:
-                    feed()
-                time.sleep_ms(4)
-        elif act == "delay_ms":
-            time.sleep_ms(dur)
-        elif act == "uart_send" and uart is not None:
-            data = _parse_hs_bytes(st.get("payload"))
-            if data:
-                uart.write(data)
-        elif act == "uart_expect" and uart is not None:
-            exp = _parse_hs_bytes(st.get("payload"))
-            buf, t0 = bytearray(), time.ticks_ms()
-            while time.ticks_diff(time.ticks_ms(), t0) < dur:
-                if uart.any():
-                    c = uart.read()
-                    if c:
-                        buf.extend(c)
-                        if not exp or exp in buf:
-                            break
-                if feed:
-                    feed()
-                time.sleep_ms(5)
-        ran += 1
-        if feed:
-            feed()
-    return ran
+        dur = min(10000, max(1, int(st.get("duration_ms") or 50)))
+        dur_us = int(st.get("duration_us") or 0)
+        st_t0, ok, status, detail, rx, att = time.ticks_ms(), False, "error", "", b"", 0
+        while att < max_att and budget > 0:
+            att += 1; budget -= 1
+            if act.startswith("uart_"):
+                ok, status, detail, rx = uart_fn(act, st, hs, uart, feed, ctx, dur) if uart_fn else (False, "error", "hs_uart unavailable", b"")
+            elif act.startswith("i2c_") or act == "spi_transfer":
+                ok, status, detail, rx = bus_fn(act, st, ctx, p) if bus_fn else (False, "error", "hs_bus unavailable", b"")
+            else:
+                ok, status, detail, rx = pin_fn(act, st, feed, dur, dur_us, p, role) if pin_fn else (False, "error", "hs_pin unavailable", b"")
+            if ok or att >= max_att or budget <= 0: break
+            _hs_sleep(rdelay, feed)
+        el = max(0, time.ticks_diff(time.ticks_ms(), st_t0))
+        if trace:
+            ent = {"step_id": sid, "index": oi, "action": act, "status": status, "duration_ms": el, "attempts": att, "detail": detail}
+            if rx: ent["rx_hex"], ent["rx_ascii"] = _hs_hex(rx), _hs_asc(rx)
+            res.append(ent)
+        prev_ok = ok
+        if not ok:
+            if on_fail == "retry_group":
+                used = g_tries.get(i, 0)
+                if used < retries and budget > 0:
+                    g_tries[i] = used + 1
+                    gn = st.get("group") or ""
+                    gs = 0
+                    for j in range(i, -1, -1):
+                        if (sel[j][1].get("group") or "") != gn: gs = j + 1; break
+                    _hs_sleep(rdelay, feed); prev_ok = True; i = gs; continue
+                all_ok, aborted = False, True
+                if trigger == "before_poll": skip_poll = True
+                break
+            all_ok = False
+            if on_fail == "abort": aborted = True; break
+            if on_fail == "skip_poll": aborted = True; skip_poll = True; break
+        i += 1
+        if feed: feed()
+    return {"ok": all_ok and not aborted, "aborted": aborted, "skip_poll": skip_poll, "total_ms": max(0, time.ticks_diff(time.ticks_ms(), t_start)), "steps": res}

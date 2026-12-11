@@ -1762,9 +1762,9 @@ impl Database {
                 hardware_label: "Noctua NF-P12 redux-1700 PWM (12V 4-Pin Fan)".to_string(),
                 kind: ComponentKind::FanController,
                 pins: vec![
-                    PinBinding { role: "pwm".into(), gpio: 2, mode: "pwm".into() },
-                    PinBinding { role: "relay_enable".into(), gpio: 4, mode: "digital_out".into() },
-                    PinBinding { role: "tach".into(), gpio: 5, mode: "pulse_in".into() },
+                    PinBinding { role: "pwm".into(), gpio: 2, mode: "pwm".into(), pull: None },
+                    PinBinding { role: "relay_enable".into(), gpio: 4, mode: "digital_out".into(), pull: None },
+                    PinBinding { role: "tach".into(), gpio: 5, mode: "pulse_in".into(), pull: None },
                 ],
                 config: ComponentConfig {
                     unit: "%".into(),
@@ -1799,8 +1799,8 @@ impl Database {
                 hardware_label: "Adafruit MCP9808 High-Accuracy I2C Temperature Sensor".to_string(),
                 kind: ComponentKind::TemperatureSensor,
                 pins: vec![
-                    PinBinding { role: "sda".into(), gpio: 6, mode: "i2c_sda".into() },
-                    PinBinding { role: "scl".into(), gpio: 7, mode: "i2c_scl".into() },
+                    PinBinding { role: "sda".into(), gpio: 6, mode: "i2c_sda".into(), pull: None },
+                    PinBinding { role: "scl".into(), gpio: 7, mode: "i2c_scl".into(), pull: None },
                 ],
                 config: ComponentConfig {
                     unit: "°F".into(),
@@ -1882,8 +1882,8 @@ impl Database {
                 hardware_label: "Noctua NF-A12x25 5V PWM Fan".to_string(),
                 kind: ComponentKind::FanController,
                 pins: vec![
-                    PinBinding { role: "pwm".into(), gpio: 10, mode: "pwm".into() },
-                    PinBinding { role: "tach".into(), gpio: 11, mode: "pulse_in".into() },
+                    PinBinding { role: "pwm".into(), gpio: 10, mode: "pwm".into(), pull: None },
+                    PinBinding { role: "tach".into(), gpio: 11, mode: "pulse_in".into(), pull: None },
                 ],
                 config: ComponentConfig {
                     unit: "%".into(),
@@ -1919,8 +1919,8 @@ impl Database {
                     .to_string(),
                 kind: ComponentKind::TemperatureSensor,
                 pins: vec![
-                    PinBinding { role: "sda".into(), gpio: 0, mode: "i2c_sda".into() },
-                    PinBinding { role: "scl".into(), gpio: 1, mode: "i2c_scl".into() },
+                    PinBinding { role: "sda".into(), gpio: 0, mode: "i2c_sda".into(), pull: None },
+                    PinBinding { role: "scl".into(), gpio: 1, mode: "i2c_scl".into(), pull: None },
                 ],
                 config: ComponentConfig {
                     unit: "°F".into(),
@@ -1954,7 +1954,7 @@ impl Database {
                 name: "Bay Door Contact".to_string(),
                 hardware_label: "Magnetic Contact Switch (Door / Window Reed Sensor)".to_string(),
                 kind: ComponentKind::DigitalInput,
-                pins: vec![PinBinding { role: "in".into(), gpio: 18, mode: "digital_in".into() }],
+                pins: vec![PinBinding { role: "in".into(), gpio: 18, mode: "digital_in".into(), pull: None }],
                 config: ComponentConfig {
                     unit: "state".into(),
                     scale: 1.0,
@@ -2033,7 +2033,7 @@ impl Database {
                 name: "Canopy Temperature".to_string(),
                 hardware_label: "TMP36 Low-Voltage Analog Temperature Sensor (TO-92)".to_string(),
                 kind: ComponentKind::TemperatureSensor,
-                pins: vec![PinBinding { role: "adc".into(), gpio: 26, mode: "adc".into() }],
+                pins: vec![PinBinding { role: "adc".into(), gpio: 26, mode: "adc".into(), pull: None }],
                 config: ComponentConfig {
                     unit: "°F".into(),
                     scale: 180.0,
@@ -2067,7 +2067,7 @@ impl Database {
                 hardware_label: "Digital Loggers IoT Power Relay (Enclosed 4-Outlet AC Strip)"
                     .to_string(),
                 kind: ComponentKind::RelaySwitch,
-                pins: vec![PinBinding { role: "out".into(), gpio: 15, mode: "digital_out".into() }],
+                pins: vec![PinBinding { role: "out".into(), gpio: 15, mode: "digital_out".into(), pull: None }],
                 config: ComponentConfig {
                     unit: "state".into(),
                     scale: 1.0,
@@ -2101,8 +2101,8 @@ impl Database {
                 hardware_label: "Adafruit STEMMA Capacitive Soil Moisture Sensor (I2C)".to_string(),
                 kind: ComponentKind::AnalogSensor,
                 pins: vec![
-                    PinBinding { role: "sda".into(), gpio: 0, mode: "i2c_sda".into() },
-                    PinBinding { role: "scl".into(), gpio: 1, mode: "i2c_scl".into() },
+                    PinBinding { role: "sda".into(), gpio: 0, mode: "i2c_sda".into(), pull: None },
+                    PinBinding { role: "scl".into(), gpio: 1, mode: "i2c_scl".into(), pull: None },
                 ],
                 config: ComponentConfig {
                     unit: "%".into(),
@@ -2184,8 +2184,8 @@ impl Database {
                 hardware_label: "Adafruit EMC2101 I2C PC Fan Controller & Temp Sensor".to_string(),
                 kind: ComponentKind::FanController,
                 pins: vec![
-                    PinBinding { role: "sda".into(), gpio: 4, mode: "i2c_sda".into() },
-                    PinBinding { role: "scl".into(), gpio: 5, mode: "i2c_scl".into() },
+                    PinBinding { role: "sda".into(), gpio: 4, mode: "i2c_sda".into(), pull: None },
+                    PinBinding { role: "scl".into(), gpio: 5, mode: "i2c_scl".into(), pull: None },
                 ],
                 config: ComponentConfig {
                     unit: "%".into(),
@@ -2220,8 +2220,8 @@ impl Database {
                 hardware_label: "Adafruit Sensirion SHT40 Temp & Humidity Sensor (I2C)".to_string(),
                 kind: ComponentKind::TemperatureSensor,
                 pins: vec![
-                    PinBinding { role: "sda".into(), gpio: 6, mode: "i2c_sda".into() },
-                    PinBinding { role: "scl".into(), gpio: 7, mode: "i2c_scl".into() },
+                    PinBinding { role: "sda".into(), gpio: 6, mode: "i2c_sda".into(), pull: None },
+                    PinBinding { role: "scl".into(), gpio: 7, mode: "i2c_scl".into(), pull: None },
                 ],
                 config: ComponentConfig {
                     unit: "°F".into(),
@@ -2257,8 +2257,8 @@ impl Database {
                     .to_string(),
                 kind: ComponentKind::AnalogSensor,
                 pins: vec![
-                    PinBinding { role: "sda".into(), gpio: 0, mode: "i2c_sda".into() },
-                    PinBinding { role: "scl".into(), gpio: 1, mode: "i2c_scl".into() },
+                    PinBinding { role: "sda".into(), gpio: 0, mode: "i2c_sda".into(), pull: None },
+                    PinBinding { role: "scl".into(), gpio: 1, mode: "i2c_scl".into(), pull: None },
                 ],
                 config: ComponentConfig {
                     unit: "ppm".into(),

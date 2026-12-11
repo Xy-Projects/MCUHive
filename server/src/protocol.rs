@@ -1,6 +1,7 @@
 use crate::models::{
     AlertEvent, AuditLogEntry, ChannelReading, ComponentState, Device, DeviceComponent,
-    DeviceSafetyConfig, PinLiveState, TelemetryPoint,
+    DeviceSafetyConfig, HandshakeSerialConfig, HandshakeStep, HandshakeStepResult, PinBinding,
+    PinLiveState, TelemetryPoint,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -57,6 +58,20 @@ pub enum DeviceToServerMsg {
         value: Option<f64>,
         error: Option<String>,
     },
+    HandshakeResult {
+        request_id: String,
+        ok: bool,
+        #[serde(default)]
+        aborted: bool,
+        #[serde(default)]
+        skip_poll: bool,
+        #[serde(default)]
+        total_ms: u32,
+        #[serde(default)]
+        steps: Vec<HandshakeStepResult>,
+        #[serde(default)]
+        error: Option<String>,
+    },
     Pong,
 }
 
@@ -102,6 +117,15 @@ pub enum ServerToDeviceMsg {
         mode: String,
         value: Option<f64>,
         duration_ms: Option<u32>,
+    },
+    RunHandshake {
+        request_id: String,
+        component_id: Option<String>,
+        trigger: Option<String>,
+        group: Option<String>,
+        pins: Vec<PinBinding>,
+        steps: Vec<HandshakeStep>,
+        serial: Option<HandshakeSerialConfig>,
     },
     OtaUpdate {
         command_id: String,

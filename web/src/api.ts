@@ -19,6 +19,9 @@ import type {
   DeviceGroup,
   DevicePermissionOverride,
   DeviceSafetyConfig,
+  HandshakeSerialConfig,
+  HandshakeStep,
+  HandshakeTestResult,
   InlineComponent,
   InterfacingRecipe,
   LocalUsbDrive,
@@ -444,6 +447,21 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+  testHandshake: (
+    deviceId: string,
+    payload: {
+      component_id?: string | null;
+      trigger?: string | null;
+      group?: string | null;
+      pins?: PinBinding[];
+      steps?: HandshakeStep[];
+      serial?: HandshakeSerialConfig | null;
+    },
+  ) =>
+    request<HandshakeTestResult>(`/api/devices/${deviceId}/handshake-test`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   pushOta: (deviceId: string) =>
     request<{ ok: boolean; version: string; staged?: boolean; message: string }>(
       `/api/devices/${deviceId}/ota`,
