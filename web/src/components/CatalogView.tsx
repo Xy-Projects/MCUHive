@@ -30,7 +30,15 @@ import {
   type ControlOption,
   type MonitorOption,
 } from '../applianceRetrofit';
+import {
+  buildBundledBusPlan,
+  getBundledBusProfile,
+  getDefaultBundledBusSelection,
+  setPendingBundledBusSelection,
+  type BundledBusSelection,
+} from '../bundledBus';
 import { ApplianceOptionGroups } from './ApplianceOptionGroups';
+import { BundledBusConfigurator } from './BundledBusConfigurator';
 import { PinWiringGuide } from './PinWiringGuide';
 import { VisualWiringDiagram } from './VisualWiringDiagram';
 import type {
@@ -90,6 +98,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   const [retrofitSelections, setRetrofitSelections] = useState<
     Record<string, { control: ControlOption; monitor: MonitorOption }>
   >({});
+  const [busSelections, setBusSelections] = useState<Record<string, BundledBusSelection>>({});
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
   const toggleExpanded = (id: string) => {
@@ -590,7 +599,17 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         {items.map((item) => {
           const isExpanded = expandedIds.has(item.id);
           const i2c = item.i2c_addresses ?? [];
-          const dualPath = supportsDualPathRetrofit(item);
+          const busProfile = getBundledBusProfile(item);
+          const isBundledBus = Boolean(busProfile);
+          const dualPath = !isBundledBus && supportsDualPathRetrofit(item);
+          const busSel =
+            isExpanded && isBundledBus
+              ? (busSelections[item.id] ?? getDefaultBundledBusSelection(item))
+              : null;
+          const busPlan =
+            isExpanded && isBundledBus && busSel
+              ? buildBundledBusPlan(item, busSel)
+              : null;
           const sel =
             isExpanded && dualPath
               ? (retrofitSelections[item.id] ?? getDefaultRetrofitSelection(item))
@@ -600,11 +619,31 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
             isExpanded && dualPath && sel
               ? buildApplianceRetrofitPlan(item, sel.control, sel.monitor, 14, previewMonGpio)
               : null;
-          const inlineDefaults = plan ? plan.combinedInline : (item.default_inline_components ?? []);
-          const effectiveGuide = plan ? plan.combinedPinGuide : item.pin_guide;
-          const effectiveCompanions = plan ? plan.combinedParts : item.companion_hardware;
-          const effectiveWiring = plan ? plan.wiringSummary : item.wiring_notes;
-          const effectiveFormula = plan ? plan.formulaSummary : item.formula_description;
+          const inlineDefaults = busPlan
+            ? busPlan.inlineComponents
+            : plan
+              ? plan.combinedInline
+              : (item.default_inline_components ?? []);
+          const effectiveGuide = busPlan
+            ? busPlan.pinGuide
+            : plan
+              ? plan.combinedPinGuide
+              : item.pin_guide;
+          const effectiveCompanions = busPlan
+            ? busPlan.parts
+            : plan
+              ? plan.combinedParts
+              : item.companion_hardware;
+          const effectiveWiring = busPlan
+            ? busPlan.wiringNote
+            : plan
+              ? plan.wiringSummary
+              : item.wiring_notes;
+          const effectiveFormula = busPlan
+            ? busPlan.formulaHint
+            : plan
+              ? plan.formulaSummary
+              : item.formula_description;
           return (
             <div
               className="catalog-card"
@@ -824,9 +863,11 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                   {isExpanded
                     ? 'Hide Wiring & Options'
-                    : dualPath
-                      ? 'Expand Options, Visual Wiring & Parts'
-                      : 'Expand Visual Wiring & Pin Guide'}
+                    : isBundledBus
+                      ? 'Expand Bundled Sensors, Wiring & Bus Channels'
+                      : dualPath
+                        ? 'Expand Options, Visual Wiring & Parts'
+                        : 'Expand Visual Wiring & Pin Guide'}
                 </button>
 
                 {item.custom && onOpenCommunityHub && (
@@ -843,7 +884,10 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                   <button
                     className="btn btn-sm"
                     onClick={() => {
-                      if (dualPath) {
+                      if (isBundledBus) {
+                        const chosen = busSelections[item.id] ?? getDefaultBundledBusSelection(item);
+                        if (chosen) setPendingBundledBusSelection(item.id, chosen);
+                      } else if (dualPath) {
                         const chosen = retrofitSelections[item.id] ?? getDefaultRetrofitSelection(item);
                         setPendingRetrofitSelection(item.id, chosen);
                       }
@@ -851,9 +895,11 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     }}
                   >
                     <Cpu size={13} />
-                    {plan?.controlChannel && plan?.monitorChannel
-                      ? `Attach Both to ${selectedDevice.name}`
-                      : `Attach to ${selectedDevice.name}`}
+                    {busPlan
+                      ? `Attach (${busPlan.enabledChannels.length} Ch) to ${selectedDevice.name}`
+                      : plan?.controlChannel && plan?.monitorChannel
+                        ? `Attach Both to ${selectedDevice.name}`
+                        : `Attach to ${selectedDevice.name}`}
                   </button>
                 )}
               </div>
@@ -861,6 +907,20 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               {/* Expanded Details: Options, Visual Wiring Schematic, Pin Guide, Inline Passives & Parts */}
               {isExpanded && (
                 <>
+                  {isBundledBus && busSel && (
+                    <BundledBusConfigurator
+                      item={item}
+                      selection={busSel}
+                      compact={true}
+                      onChange={(nextSel) =>
+                        setBusSelections((prev) => ({
+                          ...prev,
+                          [item.id]: nextSel,
+                        }))
+                      }
+                    />
+                  )}
+
                   {dualPath && sel && (
                     <ApplianceOptionGroups
                       item={item}
@@ -889,16 +949,19 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                       title={item.name}
                       pinGuide={effectiveGuide}
                       activePins={
-                        plan
-                          ? plan.combinedActivePins
-                          : item.pin_requirements.map((r) => ({
-                              role: r.role,
-                              gpio: r.recommended_gpio,
-                              mode: r.mode,
-                            }))
+                        busPlan
+                          ? busPlan.pins
+                          : plan
+                            ? plan.combinedActivePins
+                            : item.pin_requirements.map((r) => ({
+                                role: r.role,
+                                gpio: r.recommended_gpio,
+                                mode: r.mode,
+                              }))
                       }
                       inlineComponents={inlineDefaults}
                       retrofitPlan={plan}
+                      bundledBusPlan={busPlan}
                       supplyVoltage={item.supply_voltage}
                       imageUrl={item.image_url}
                       datasheetUrl={item.datasheet_url}
@@ -906,7 +969,18 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     />
                   )}
 
-                  {plan ? (
+                  {busPlan ? (
+                    <div className="pin-badges">
+                      {busPlan.pins.map((p) => (
+                        <span key={`${p.role}-${p.gpio}`} className="pin-pill mono">
+                          GP{p.gpio} · {p.role} ({p.mode})
+                        </span>
+                      ))}
+                      <span className="pin-pill mono" style={{ color: 'var(--emerald)', borderColor: 'var(--emerald)' }}>
+                        {busPlan.enabledChannels.length} channels on 1 shared bus ({busPlan.protocol})
+                      </span>
+                    </div>
+                  ) : plan ? (
                     <div className="pin-badges">
                       {plan.combinedActivePins.map((p) => (
                         <span key={`${p.role}-${p.gpio}`} className="pin-pill mono">

@@ -123,6 +123,17 @@ export type CalibrationCurve =
       output_fahrenheit: boolean;
     };
 
+export interface BusChannelMapping {
+  id: string;
+  label: string;
+  address: string;
+  unit: string;
+  scale: number;
+  offset: number;
+  enabled: boolean;
+  source_group?: string;
+}
+
 export interface ComponentConfig {
   unit: string;
   scale: number;
@@ -134,6 +145,8 @@ export interface ComponentConfig {
   pulse_ms?: number | null;
   invert: boolean;
   calibration?: CalibrationCurve | null;
+  bus_protocol?: string | null;
+  bus_channels?: BusChannelMapping[];
 }
 
 export interface ChannelReading {

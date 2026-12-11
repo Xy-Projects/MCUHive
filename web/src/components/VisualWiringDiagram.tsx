@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { ApplianceRetrofitPlan } from '../applianceRetrofit';
+import type { BundledBusPlan } from '../bundledBus';
 import {
   applyDiscreteSubstitutions,
   extractSchematicParts,
@@ -49,6 +50,7 @@ interface VisualWiringDiagramProps {
   activePins: PinBinding[];
   inlineComponents?: InlineComponent[];
   retrofitPlan?: ApplianceRetrofitPlan | null;
+  bundledBusPlan?: BundledBusPlan | null;
   supplyVoltage?: string | null;
   imageUrl?: string | null;
   datasheetUrl?: string | null;
@@ -387,6 +389,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
   activePins,
   inlineComponents = [],
   retrofitPlan,
+  bundledBusPlan,
   supplyVoltage,
   imageUrl,
   datasheetUrl,
@@ -417,6 +420,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
     inlineComponents,
     retrofitPlan,
     supplyVoltage ?? undefined,
+    bundledBusPlan,
   );
   const discreteResult = applyDiscreteSubstitutions(rawGraph, boardProfile);
   const effectiveWiringStyle =

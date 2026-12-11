@@ -32,6 +32,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import { buildBundledBusPlan, getBundledBusProfile } from '../bundledBus';
 import { getBoardProfile } from '../mcuBoards';
 import type {
   CatalogHardware,
@@ -795,30 +796,89 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                       </>
                     )}
 
-                    {/* Temperature / Analog / Multi-Axis IMU Readback */}
-                    {isTemp && (
-                      <>
-                        {comp.state.channels && comp.state.channels.length > 0 ? (
+                    {/* Temperature / Analog / Multi-Axis IMU / Multi-Channel Bundled Bus Readback */}
+                    {isTemp && (() => {
+                      const configuredBus = (comp.config.bus_channels ?? []).filter((c) => c.enabled);
+                      const liveMap = new Map(
+                        (comp.state.channels ?? []).map((ch) => [ch.label.toLowerCase(), ch]),
+                      );
+                      const showMultiGrid =
+                        configuredBus.length > 0 || (comp.state.channels && comp.state.channels.length > 0);
+
+                      if (showMultiGrid) {
+                        const tiles: Array<{
+                          key: string;
+                          label: string;
+                          value: number | null;
+                          unit: string;
+                          address?: string;
+                        }> = [];
+
+                        if (configuredBus.length > 0) {
+                          for (const bc of configuredBus) {
+                            const live = liveMap.get(bc.label.toLowerCase());
+                            tiles.push({
+                              key: bc.id,
+                              label: bc.label,
+                              value: live ? live.value : null,
+                              unit: live?.unit || bc.unit,
+                              address: bc.address,
+                            });
+                          }
+                          for (const ch of comp.state.channels ?? []) {
+                            if (!configuredBus.some((b) => b.label.toLowerCase() === ch.label.toLowerCase())) {
+                              tiles.push({
+                                key: `live_${ch.label}`,
+                                label: ch.label,
+                                value: ch.value,
+                                unit: ch.unit,
+                              });
+                            }
+                          }
+                        } else {
+                          for (const ch of comp.state.channels ?? []) {
+                            tiles.push({
+                              key: ch.label,
+                              label: ch.label,
+                              value: ch.value,
+                              unit: ch.unit,
+                            });
+                          }
+                        }
+
+                        return (
                           <>
                             <div className="channel-grid">
-                              {comp.state.channels.map((ch) => (
-                                <div className="channel-cell" key={ch.label}>
-                                  <span className="channel-label">{ch.label}</span>
+                              {tiles.map((t) => (
+                                <div className="channel-cell" key={t.key} title={t.address ? `Bus Address: ${t.address}` : undefined}>
+                                  <span className="channel-label">{t.label}</span>
                                   <span className="channel-val mono">
-                                    {ch.value.toFixed(ch.unit === 'g' ? 2 : 1)}
-                                    <span className="channel-unit">{ch.unit}</span>
+                                    {t.value != null
+                                      ? t.value.toFixed(t.unit === 'g' || t.unit === 'inHg' || t.unit === 'in' ? 2 : 1)
+                                      : '—'}
+                                    <span className="channel-unit">{t.unit}</span>
                                   </span>
+                                  {t.address && (
+                                    <span
+                                      className="mono"
+                                      style={{ fontSize: 9, color: 'var(--text-muted)', opacity: 0.78 }}
+                                    >
+                                      {t.address}
+                                    </span>
+                                  )}
                                 </div>
                               ))}
                             </div>
                             <div className="formula-note mono">
                               <span>
-                                {comp.state.value != null
-                                  ? `mag: ${comp.state.value.toFixed(1)} ${comp.config.unit}`
-                                  : 'live multi-axis'}
+                                {configuredBus.length > 0
+                                  ? `${configuredBus.length} bus channels · ${comp.config.bus_protocol || 'bundled bus'}`
+                                  : comp.state.value != null
+                                    ? `mag: ${comp.state.value.toFixed(1)} ${comp.config.unit}`
+                                    : 'live multi-channel'}
                               </span>
                               {canControl &&
-                                comp.state.channels.some((ch) =>
+                                (comp.state.channels ?? []).some((ch) =>
                                   ch.label.toLowerCase().includes('angle'),
                                 ) && (
                                   <button
@@ -833,39 +893,41 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                                 )}
                             </div>
                           </>
-                        ) : (
-                          <>
-                            <div className="big-readout">
-                              <div className="mono" style={{ color: 'var(--amber-text)' }}>
-                                <span className="big-value">
-                                  {comp.state.value != null ? comp.state.value.toFixed(1) : '—'}
-                                </span>
-                                <span className="big-unit">{comp.config.unit}</span>
-                              </div>
-                              {comp.state.secondary_value != null && (
-                                <span className="secondary-pill mono">
-                                  {comp.state.secondary_value.toFixed(1)}{' '}
-                                  {comp.state.secondary_unit ?? ''}
-                                </span>
-                              )}
-                            </div>
-                            <div className="formula-note mono">
-                              <span>
-                                {comp.state.raw_value != null
-                                  ? `raw: ${comp.state.raw_value}`
-                                  : 'awaiting sample'}
+                        );
+                      }
+
+                      return (
+                        <>
+                          <div className="big-readout">
+                            <div className="mono" style={{ color: 'var(--amber-text)' }}>
+                              <span className="big-value">
+                                {comp.state.value != null ? comp.state.value.toFixed(1) : '—'}
                               </span>
-                              <span>
-                                ×{comp.config.scale}{' '}
-                                {comp.config.offset >= 0
-                                  ? `+ ${comp.config.offset}`
-                                  : `- ${Math.abs(comp.config.offset)}`}
-                              </span>
+                              <span className="big-unit">{comp.config.unit}</span>
                             </div>
-                          </>
-                        )}
-                      </>
-                    )}
+                            {comp.state.secondary_value != null && (
+                              <span className="secondary-pill mono">
+                                {comp.state.secondary_value.toFixed(1)}{' '}
+                                {comp.state.secondary_unit ?? ''}
+                              </span>
+                            )}
+                          </div>
+                          <div className="formula-note mono">
+                            <span>
+                              {comp.state.raw_value != null
+                                ? `raw: ${comp.state.raw_value}`
+                                : 'awaiting sample'}
+                            </span>
+                            <span>
+                              ×{comp.config.scale}{' '}
+                              {comp.config.offset >= 0
+                                ? `+ ${comp.config.offset}`
+                                : `- ${Math.abs(comp.config.offset)}`}
+                            </span>
+                          </div>
+                        </>
+                      );
+                    })()}
 
                     {/* Relay Switch or Momentary Pushbutton Tapper */}
                     {isRelay && (
@@ -1046,29 +1108,45 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                               );
                             })}
                           </div>
-                          {catItem?.pin_guide && catItem.pin_guide.length > 0 && (
-                            <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                              <VisualWiringDiagram
-                                title={comp.hardware_label}
-                                pinGuide={catItem.pin_guide}
-                                activePins={comp.pins}
-                                inlineComponents={inlineParts}
-                                supplyVoltage={catItem.supply_voltage}
-                                imageUrl={catItem.image_url}
-                                datasheetUrl={catItem.datasheet_url}
-                                boardType={device.board_type}
-                                compact={true}
-                                onInspectCatalogPart={onInspectCatalogPart}
-                              />
-                              <PinWiringGuide
-                                guide={catItem.pin_guide}
-                                activePins={comp.pins}
-                                defaultOpen={false}
-                                compact={true}
-                                title="Module Pinout, Straps & External Connections"
-                              />
-                            </div>
-                          )}
+                          {catItem?.pin_guide && catItem.pin_guide.length > 0 && (() => {
+                            const savedBusProfile = getBundledBusProfile(catItem);
+                            const savedBusPlan =
+                              savedBusProfile && comp.config.bus_channels && comp.config.bus_channels.length > 0
+                                ? buildBundledBusPlan(catItem, {
+                                    interfaceId:
+                                      savedBusProfile.interfaces.find(
+                                        (o) => o.protocol === comp.config.bus_protocol,
+                                      )?.id ?? savedBusProfile.defaultInterface,
+                                    channels: comp.config.bus_channels,
+                                  })
+                                : null;
+                            const guideToShow = savedBusPlan ? savedBusPlan.pinGuide : catItem.pin_guide;
+                            return (
+                              <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                <VisualWiringDiagram
+                                  title={comp.hardware_label}
+                                  pinGuide={guideToShow}
+                                  activePins={comp.pins}
+                                  inlineComponents={inlineParts}
+                                  bundledBusPlan={savedBusPlan}
+                                  supplyVoltage={catItem.supply_voltage}
+                                  imageUrl={catItem.image_url}
+                                  datasheetUrl={catItem.datasheet_url}
+                                  boardType={device.board_type}
+                                  compact={true}
+                                  onInspectCatalogPart={onInspectCatalogPart}
+                                />
+                                <PinWiringGuide
+                                  guide={guideToShow}
+                                  activePins={comp.pins}
+                                  boardType={device.board_type}
+                                  defaultOpen={false}
+                                  compact={true}
+                                  title="Module Pinout, Straps & External Connections"
+                                />
+                              </div>
+                            );
+                          })()}
                           {inlineParts.length > 0 && (
                             <div className="companion-box" style={{ marginTop: 4 }}>
                               <div className="companion-header">

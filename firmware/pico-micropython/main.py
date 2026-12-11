@@ -1,4 +1,4 @@
-# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython 0.8.4-mpy)
+# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython 0.9.0-mpy)
 # Ultra-low RAM: compiles ONLY the active sensor's <=4 KB section from drivers.py on demand!
 import gc
 import json
@@ -13,7 +13,7 @@ gc.collect()
 from ws_client import WebSocketClient, WebSocketClosed
 gc.collect()
 
-FIRMWARE_VERSION = "0.8.4-mpy"
+FIRMWARE_VERSION = "0.9.0-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -225,8 +225,20 @@ def _dispatch_chip_read(ident, comp, hs, st, pin_states):
     return raw, sec, chs
 
 
-def _dispatch_uart_read(u_obj, de_pin, st, ident):
-    if any(k in ident for k in ("modbus", "rs485", "rs-485", "eastron", "sdm", "renogy", "epever", "pylontech", "soil", "7in1", "evcc", "mbmap", "mbdb", "omron", "e5cc", "e5cn")):
+def _dispatch_uart_read(u_obj, de_pin, st, ident, cfg=None):
+    bp = str((cfg or {}).get("bus_protocol") or "").lower()
+    bch = (cfg or {}).get("bus_channels") or []
+    if bp == "davis_loop":
+        fn = _drv_fn("davis_loop", "read_davis_loop")
+        return fn(u_obj, st, bch) if fn else (None, [])
+    if bp == "davis_cabled_iss":
+        fn = _drv_fn("davis_iss", "read_davis_cabled_iss")
+        return fn(u_obj, de_pin, st, bch) if fn else (None, [])
+    if bp == "modbus_rtu" and bch:
+        _load_drv("modbus")
+        fn = _drv_fn("modbus_bus", "read_modbus_bus")
+        return fn(u_obj, de_pin, st, bch) if fn else (None, [])
+    if bp == "modbus_rtu" or any(k in ident for k in ("modbus", "rs485", "rs-485", "eastron", "sdm", "renogy", "epever", "pylontech", "soil", "7in1", "evcc", "mbmap", "mbdb", "omron", "e5cc", "e5cn")):
         fn = _drv_fn("modbus", "read_modbus_sensor")
         return fn(u_obj, de_pin, st, ident) if fn else (None, [])
     fn = _drv_fn("scpi", "read_scpi_ascii")
@@ -513,8 +525,12 @@ class HardwareManager:
             if utx is not None or urx is not None:
                 try:
                     iu = "{} {} {}".format(comp.get("catalog_id") or "", comp.get("hardware_label") or "", comp.get("name") or "").lower()
+                    bp = str(cfg.get("bus_protocol") or "").lower()
                     uid = 1 if (utx in (4, 8) or urx in (5, 9)) else 0
-                    baud = 115200 if "epever" in iu else (38400 if "bronkhorst" in iu else (19200 if ("davis" in iu or "victron" in iu or "alicat" in iu) else (4800 if "soil" in iu else 9600)))
+                    if bp in ("davis_loop", "davis_cabled_iss"):
+                        baud = 19200
+                    else:
+                        baud = 115200 if "epever" in iu else (38400 if "bronkhorst" in iu else (19200 if ("davis" in iu or "victron" in iu or "alicat" in iu) else (4800 if "soil" in iu else 9600)))
                     kw = {"baudrate": baud}
                     if utx is not None:
                         kw["tx"] = machine.Pin(utx)
@@ -725,7 +741,7 @@ class HardwareManager:
             if cid in self.uart_buses:
                 u_obj, de_pin, _b = self.uart_buses[cid]
                 try:
-                    uv, uc = _dispatch_uart_read(u_obj, de_pin, self.driver_states.setdefault(cid, {}), ident)
+                    uv, uc = _dispatch_uart_read(u_obj, de_pin, self.driver_states.setdefault(cid, {}), ident, cfg)
                     if uv is not None:
                         raw = uv
                     if uc:

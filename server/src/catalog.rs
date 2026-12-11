@@ -707,6 +707,7 @@ fn make_discrete_catalog_part(
             pulse_ms: None,
             invert: false,
             calibration: None,
+            ..Default::default()
         },
         secondary_unit: None,
         custom: false,
@@ -1035,6 +1036,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: Some("RPM".to_string()),
             datasheet_url: None,
@@ -1116,6 +1118,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: Some("RPM".to_string()),
             datasheet_url: None,
@@ -1188,6 +1191,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: Some("RPM".to_string()),
             datasheet_url: None,
@@ -1255,6 +1259,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -1320,6 +1325,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: Some("%RH".to_string()),
             datasheet_url: None,
@@ -1383,6 +1389,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -1446,6 +1453,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: Some("%RH".to_string()),
             datasheet_url: None,
@@ -1509,6 +1517,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: Some("%RH".to_string()),
             datasheet_url: None,
@@ -1572,6 +1581,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: Some("°F".to_string()),
             datasheet_url: None,
@@ -1626,6 +1636,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -1696,6 +1707,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -1751,6 +1763,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -1807,6 +1820,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -1863,6 +1877,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -1926,6 +1941,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -1987,6 +2003,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -2049,6 +2066,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -2115,6 +2133,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -2180,6 +2199,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -2243,6 +2263,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: Some("V".to_string()),
             datasheet_url: None,
@@ -2296,6 +2317,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -2349,6 +2371,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -2409,6 +2432,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                 pulse_ms: None,
                 invert: false,
                 calibration: None,
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,
@@ -2471,6 +2495,7 @@ fn flagship_catalog() -> Vec<CatalogHardware> {
                     v_ref: 3.3,
                     output_fahrenheit: true,
                 }),
+                ..Default::default()
             },
             secondary_unit: None,
             datasheet_url: None,

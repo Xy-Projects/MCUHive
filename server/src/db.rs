@@ -1777,6 +1777,7 @@ impl Database {
                     pulse_ms: None,
                     invert: false,
                     calibration: None,
+                    ..Default::default()
                 },
                 state: ComponentState {
                     value: Some(45.0),
@@ -1812,6 +1813,7 @@ impl Database {
                     pulse_ms: None,
                     invert: false,
                     calibration: None,
+                    ..Default::default()
                 },
                 state: ComponentState {
                     value: Some(73.4),
@@ -1894,6 +1896,7 @@ impl Database {
                     pulse_ms: None,
                     invert: false,
                     calibration: None,
+                    ..Default::default()
                 },
                 state: ComponentState {
                     value: Some(30.0),
@@ -1930,6 +1933,7 @@ impl Database {
                     pulse_ms: None,
                     invert: false,
                     calibration: None,
+                    ..Default::default()
                 },
                 state: ComponentState {
                     value: Some(64.8),
@@ -1962,6 +1966,7 @@ impl Database {
                     pulse_ms: None,
                     invert: false,
                     calibration: None,
+                    ..Default::default()
                 },
                 state: ComponentState {
                     value: Some(0.0),
@@ -2040,6 +2045,7 @@ impl Database {
                     pulse_ms: None,
                     invert: false,
                     calibration: None,
+                    ..Default::default()
                 },
                 state: ComponentState {
                     value: Some(78.6),
@@ -2073,6 +2079,7 @@ impl Database {
                     pulse_ms: None,
                     invert: false,
                     calibration: None,
+                    ..Default::default()
                 },
                 state: ComponentState {
                     value: Some(1.0),
@@ -2108,6 +2115,7 @@ impl Database {
                     pulse_ms: None,
                     invert: false,
                     calibration: None,
+                    ..Default::default()
                 },
                 state: ComponentState {
                     value: Some(56.4),
@@ -2190,6 +2198,7 @@ impl Database {
                     pulse_ms: None,
                     invert: false,
                     calibration: None,
+                    ..Default::default()
                 },
                 state: ComponentState {
                     value: Some(60.0),
@@ -2225,6 +2234,7 @@ impl Database {
                     pulse_ms: None,
                     invert: false,
                     calibration: None,
+                    ..Default::default()
                 },
                 state: ComponentState {
                     value: Some(71.2),
@@ -2261,6 +2271,7 @@ impl Database {
                     pulse_ms: None,
                     invert: false,
                     calibration: None,
+                    ..Default::default()
                 },
                 state: ComponentState {
                     value: Some(645.0),

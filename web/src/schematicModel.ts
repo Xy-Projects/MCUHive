@@ -1,4 +1,5 @@
 import type { ApplianceRetrofitPlan } from './applianceRetrofit';
+import type { BundledBusPlan } from './bundledBus';
 import type { InlineComponent, ModulePinGuide, PinBinding } from './types';
 
 export type PowerGroundRelation =
@@ -4643,6 +4644,678 @@ function buildSpecializedBusSchematic(
   return null;
 }
 
+/**
+ * Builds a single-cable bundled multi-sensor bus schematic (Davis Vantage Pro2 Console 20-Pin,
+ * Direct Cabled ISS Single RJ11 COMM + Ext 9-12VDC PSU, Wireless RFM69, RS-485 Modbus, CAN BMS, 1-Wire)
+ * where ALL checked sensors travel over ONE shared bus cable instead of fake duplicate cables!
+ */
+function buildBundledBusSchematic(
+  title: string,
+  activePins: PinBinding[],
+  plan: BundledBusPlan,
+): SchematicGraph {
+  const clean = cleanTargetTitle(title);
+  const enabled = plan.enabledChannels;
+  const outdoorChs = enabled.filter((c) => c.source_group !== 'indoor_console');
+  const indoorChs = enabled.filter((c) => c.source_group === 'indoor_console');
+  const summarizeChs = (list: typeof enabled, maxItems = 4) => {
+    const shown = list.slice(0, maxItems).map((c) => `${c.label} (${c.unit})`);
+    return list.length > maxItems ? `${shown.join(' · ')} +${list.length - maxItems} more` : shown.join(' · ');
+  };
+
+  // 1. Direct Cabled ISS RJ11 COMM Line (Skipping Indoor Console + External 9-12VDC PSU)
+  if (plan.interfaceId === 'wx_cabled_iss_rj11') {
+    const tx = resolveGpioPhys(activePins, ['tx'], 0);
+    const rx = resolveGpioPhys(activePins, ['rx'], 1);
+    const de = resolveGpioPhys(activePins, ['de_re'], 2);
+
+    const sensorTargets: TargetTerminal[] = [
+      {
+        id: 't_iss_comm',
+        label: 'ISS SIM · COMM Jack (1× RJ11)',
+        sublabel: 'Single 4-wire cable carries Power + ALL outdoor sensors',
+        color: '#f59e0b',
+        badge: `${outdoorChs.length} CH`,
+        alignBoxId: 'bus_iss_rj11',
+        alignPinId: 'out_a',
+      },
+      {
+        id: 't_iss_b',
+        label: 'ISS SIM · Differential Data B-',
+        sublabel: '2.5 s multiplexed digital packet stream',
+        color: '#38bdf8',
+        badge: 'RS-485',
+        alignBoxId: 'bus_iss_rj11',
+        alignPinId: 'out_b',
+      },
+      {
+        id: 't_iss_pwr',
+        label: 'ISS SIM · +9–12VDC & GND',
+        sublabel: 'Supplied by External PSU (Console skipped!)',
+        color: '#f43f5e',
+        badge: '9–12VDC',
+        alignBoxId: 'bus_iss_rj11',
+        alignPinId: 'out_g',
+      },
+    ];
+
+    // Add concise multiplexed sensor readout rows right inside the single outdoor ISS SIM node!
+    if (outdoorChs.length > 0) {
+      const half = Math.ceil(outdoorChs.length / 2);
+      const row1 = outdoorChs.slice(0, half);
+      const row2 = outdoorChs.slice(half);
+      sensorTargets.push({
+        id: 't_iss_grp1',
+        label: `SIM Sensors: ${row1.map((c) => c.label).join(', ')}`,
+        sublabel: row1.map((c) => `${c.address} (${c.unit})`).join(' · '),
+        color: '#10b981',
+        badge: 'MUX',
+      });
+      if (row2.length > 0) {
+        sensorTargets.push({
+          id: 't_iss_grp2',
+          label: `SIM Sensors: ${row2.map((c) => c.label).join(', ')}`,
+          sublabel: row2.map((c) => `${c.address} (${c.unit})`).join(' · '),
+          color: '#10b981',
+          badge: 'MUX',
+        });
+      }
+    }
+
+    return {
+      targetTitle: `${clean} — Outdoor ISS (SIM Board)`,
+      targetSubtitle: `Single 4-Wire RJ11 COMM · ${outdoorChs.length} Sensors Multiplexed`,
+      hasTwoStages: true,
+      hasIsolation: false,
+      safetyBanners: [
+        {
+          title: 'External 9–12VDC ISS Power Safety',
+          text: 'Keep +9–12VDC strictly on RJ11 Yellow (Pin 4) — NEVER connect to 3.3V/5V MCU pins! Verify straight-through cable (not reversed phone handset cord).',
+        },
+      ],
+      boxes: [
+        {
+          id: 'bus_iss_sp3485',
+          column: 0,
+          title: 'SP3485 (3.3V)',
+          subtitle: 'RS-485 Receiver (RX Only)',
+          accentColor: '#38bdf8',
+          leftPins: [
+            { id: 'di', label: 'DI (TX)', side: 'left', color: '#38bdf8' },
+            { id: 'ro', label: 'RO (RX)', side: 'left', color: '#10b981' },
+            { id: 'de', label: 'DE + /RE (LOW)', side: 'left', color: '#a78bfa' },
+            { id: 'vcc', label: 'VCC (3V3)', side: 'left', color: '#f59e0b' },
+            { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'a', label: 'A (D+)', side: 'right', color: '#f59e0b' },
+            { id: 'b', label: 'B (D-)', side: 'right', color: '#38bdf8' },
+            { id: 'rgnd', label: 'GND', side: 'right', color: '#94a3b8' },
+          ],
+          rowGaps: { 0: 48 },
+        },
+        {
+          id: 'bus_iss_rj11',
+          column: 1,
+          title: 'RJ11 6P4C · ISS COMM',
+          subtitle: '1× Straight-Through Cable',
+          accentColor: '#f59e0b',
+          leftPins: [
+            { id: 'p2', label: 'P2 Red · A (D+)', side: 'left', color: '#f59e0b' },
+            { id: 'p3', label: 'P3 Grn · B (D-)', side: 'left', color: '#38bdf8' },
+            { id: 'p1', label: 'P1 Blk · GND', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'out_a', label: 'Red · COMM A+', side: 'right', color: '#f59e0b' },
+            { id: 'out_b', label: 'Grn · COMM B-', side: 'right', color: '#38bdf8' },
+            { id: 'out_g', label: 'Yel+12V / Blk GND', side: 'right', color: '#f43f5e' },
+          ],
+          bottomPins: [
+            { id: 'p4_v', label: 'P4 Yel (+9–12V)', side: 'bottom', color: '#f43f5e' },
+          ],
+          rowGaps: { 0: 48 },
+        },
+      ],
+      targets: sensorTargets,
+      picoToBox: [
+        { id: 'w_iss_tx', picoPhys: tx.phys, picoTag: `GP${tx.gpio}`, toBoxId: 'bus_iss_sp3485', toPinId: 'di', color: '#38bdf8' },
+        { id: 'w_iss_rx', picoPhys: rx.phys, picoTag: `GP${rx.gpio}`, toBoxId: 'bus_iss_sp3485', toPinId: 'ro', color: '#10b981' },
+        { id: 'w_iss_de', picoPhys: de.phys, picoTag: `GP${de.gpio}`, toBoxId: 'bus_iss_sp3485', toPinId: 'de', color: '#a78bfa' },
+        { id: 'w_iss_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'bus_iss_sp3485', toPinId: 'vcc', color: '#f59e0b' },
+        { id: 'w_iss_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'bus_iss_sp3485', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+      ],
+      boxToBox: [
+        { id: 'bb_iss_a', fromBoxId: 'bus_iss_sp3485', fromPinId: 'a', toBoxId: 'bus_iss_rj11', toPinId: 'p2', color: '#f59e0b' },
+        { id: 'bb_iss_b', fromBoxId: 'bus_iss_sp3485', fromPinId: 'b', toBoxId: 'bus_iss_rj11', toPinId: 'p3', color: '#38bdf8' },
+        { id: 'bb_iss_g', fromBoxId: 'bus_iss_sp3485', fromPinId: 'rgnd', toBoxId: 'bus_iss_rj11', toPinId: 'p1', color: '#94a3b8', dashed: true },
+      ],
+      busBridges: [
+        { id: 'bbr_iss_120', label: '120 Ω', partType: 'resistor', fromWireId: 'bb_iss_a', toWireId: 'bb_iss_b' },
+      ],
+      boxToTarget: [
+        { id: 'bt_iss_a', fromBoxId: 'bus_iss_rj11', fromPinId: 'out_a', toTargetId: 't_iss_comm', color: '#f59e0b', wireTag: '1× RJ11' },
+        { id: 'bt_iss_b', fromBoxId: 'bus_iss_rj11', fromPinId: 'out_b', toTargetId: 't_iss_b', color: '#38bdf8' },
+        { id: 'bt_iss_g', fromBoxId: 'bus_iss_rj11', fromPinId: 'out_g', toTargetId: 't_iss_pwr', color: '#f43f5e' },
+      ],
+      picoToTarget: [],
+      railBridges: [],
+      powerSupplies: [
+        {
+          id: 'psu_iss_12v',
+          title: 'External 9V–12VDC ISS Power Supply',
+          voltage: '9–12VDC (≥250 mA)',
+          groundRelation: 'tied_gnd',
+          groundNote: '0V TIED TO MCU GND (Powers Outdoor ISS SIM)',
+          terminals: [
+            { id: 'gnd', label: '0V (TIED)', color: '#94a3b8', isGround: true },
+            { id: 'vp', label: '+9–12VDC', color: '#f43f5e' },
+          ],
+        },
+      ],
+      powerWires: [
+        {
+          id: 'pw_iss_12v',
+          fromSupplyId: 'psu_iss_12v',
+          fromTerminalId: 'vp',
+          toBoxId: 'bus_iss_rj11',
+          toPinId: 'p4_v',
+          color: '#f43f5e',
+          wireTag: '+9–12V',
+        },
+      ],
+    };
+  }
+
+  // 2. Vantage Pro2 Console 20-Pin WeatherLink Header (Includes Indoor Sensors + Console Powers ISS!)
+  if (plan.interfaceId === 'wx_console_uart') {
+    const tx = resolveGpioPhys(activePins, ['tx'], 0);
+    const rx = resolveGpioPhys(activePins, ['rx'], 1);
+
+    const targets: TargetTerminal[] = [
+      {
+        id: 't_con_uart',
+        label: 'Console LOOP / LOOP2 UART',
+        sublabel: `19200 8N1 3.3V TTL · ${enabled.length} total channels`,
+        color: '#38bdf8',
+        badge: `${enabled.length} CH`,
+        alignBoxId: 'bus_con_20p',
+        alignPinId: 'loop',
+      },
+    ];
+    if (indoorChs.length > 0) {
+      targets.push({
+        id: 't_con_in',
+        label: 'Built-In Indoor Console Sensors',
+        sublabel: summarizeChs(indoorChs, 4),
+        color: '#a78bfa',
+        badge: 'INDOOR',
+      });
+    }
+    if (outdoorChs.length > 0) {
+      targets.push({
+        id: 't_con_out',
+        label: 'Existing Single RJ11 → Outdoor ISS',
+        sublabel: summarizeChs(outdoorChs, 5),
+        color: '#10b981',
+        badge: `${outdoorChs.length} OUT`,
+      });
+    }
+    targets.push({
+      id: 't_con_pwr',
+      label: 'Console 5VDC Adapter + ISS Power',
+      sublabel: 'Console powers outdoor ISS over existing RJ11!',
+      color: '#f59e0b',
+      badge: 'CONSOLE PSU',
+    });
+
+    return {
+      targetTitle: `${clean} — Console + Outdoor ISS`,
+      targetSubtitle: `20-Pin WeatherLink Header · ${enabled.length} Channels (Outdoor + Indoor)`,
+      hasTwoStages: false,
+      hasIsolation: false,
+      safetyBanners: [
+        {
+          title: '3.3V CMOS Logic & Firmware v3.00+ Note',
+          text: 'Console 20-pin header is strictly 3.3V TTL (level-shift if using 5V Arduino!). Firmware v3.00+ requires official WeatherLink or open-source ATtiny85/DataFlash logger auth.',
+        },
+      ],
+      boxes: [
+        {
+          id: 'bus_con_20p',
+          column: 0,
+          title: '20-Pin WeatherLink',
+          subtitle: '2×10 · 2.0mm · 19200 8N1',
+          accentColor: '#38bdf8',
+          catalogId: 'passive_basic_terminal_2pin',
+          leftPins: [
+            { id: 'rxd', label: 'Pin 6 · Console RXD', side: 'left', color: '#38bdf8' },
+            { id: 'txd', label: 'Pin 5 · Console TXD', side: 'left', color: '#10b981' },
+            { id: 'gnd', label: 'Pin 7/8 · GND', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'loop', label: 'LOOP / LOOP2 Stream', side: 'right', color: '#38bdf8' },
+          ],
+        },
+      ],
+      targets,
+      picoToBox: [
+        { id: 'w_con_tx', picoPhys: tx.phys, picoTag: `GP${tx.gpio}`, toBoxId: 'bus_con_20p', toPinId: 'rxd', color: '#38bdf8' },
+        { id: 'w_con_rx', picoPhys: rx.phys, picoTag: `GP${rx.gpio}`, toBoxId: 'bus_con_20p', toPinId: 'txd', color: '#10b981' },
+        { id: 'w_con_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'bus_con_20p', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+      ],
+      boxToBox: [],
+      boxToTarget: [
+        { id: 'bt_con_loop', fromBoxId: 'bus_con_20p', fromPinId: 'loop', toTargetId: 't_con_uart', color: '#38bdf8', wireTag: '19200' },
+      ],
+      picoToTarget: [],
+      railBridges: [],
+      powerSupplies: [
+        {
+          id: 'psu_con_5v',
+          title: 'Davis Console 5VDC Wall Adapter',
+          voltage: '5VDC (Original Console Supply)',
+          groundRelation: 'tied_gnd',
+          groundNote: 'CONSOLE POWERS OUTDOOR ISS OVER EXISTING RJ11',
+          terminals: [
+            { id: 'gnd', label: 'GND (Shared)', color: '#94a3b8', isGround: true },
+            { id: 'vp', label: '5VDC Barrel', color: '#f59e0b' },
+          ],
+        },
+      ],
+      powerWires: [
+        {
+          id: 'pw_con_5v',
+          fromSupplyId: 'psu_con_5v',
+          fromTerminalId: 'vp',
+          toTargetId: 't_con_pwr',
+          color: '#f59e0b',
+          wireTag: 'Console PSU',
+        },
+      ],
+    };
+  }
+
+  // 3. Wireless 915/868 MHz RFM69HCW SPI Radio
+  if (plan.interfaceId === 'wx_rfm69') {
+    return {
+      targetTitle: `${clean} — Wireless Outdoor ISS`,
+      targetSubtitle: `915/868 MHz RF · ${outdoorChs.length} Channels Received Wirelessly`,
+      hasTwoStages: false,
+      hasIsolation: true,
+      safetyBanners: [],
+      boxes: [
+        {
+          id: 'bus_rf_box',
+          column: 0,
+          title: 'RFM69HCW / CC1101',
+          subtitle: '3.3V SPI · 915/868 MHz',
+          accentColor: '#38bdf8',
+          isolated: true,
+          isolationLabel: 'RF',
+          leftPins: [
+            { id: 'vcc', label: 'VCC (3.3V)', side: 'left', color: '#f59e0b' },
+            { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+            { id: 'sck', label: 'SCK', side: 'left', color: '#38bdf8' },
+            { id: 'mosi', label: 'MOSI', side: 'left', color: '#38bdf8' },
+            { id: 'miso', label: 'MISO', side: 'left', color: '#10b981' },
+            { id: 'cs', label: 'CS', side: 'left', color: '#a78bfa' },
+          ],
+          rightPins: [
+            { id: 'ant', label: 'ANT (82mm)', side: 'right', color: '#f59e0b' },
+          ],
+          rowGaps: { 0: 50 },
+        },
+      ],
+      targets: [
+        {
+          id: 't_rf_iss',
+          label: `Wireless ISS (${outdoorChs.length} Channels)`,
+          sublabel: summarizeChs(outdoorChs, 5),
+          color: '#f59e0b',
+          badge: 'WIRELESS',
+          alignBoxId: 'bus_rf_box',
+          alignPinId: 'ant',
+        },
+      ],
+      picoToBox: [
+        { id: 'w_brf_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'bus_rf_box', toPinId: 'vcc', color: '#f59e0b' },
+        { id: 'w_brf_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'bus_rf_box', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+        { id: 'w_brf_sck', picoPhys: 24, picoTag: 'GP18', toBoxId: 'bus_rf_box', toPinId: 'sck', color: '#38bdf8' },
+        { id: 'w_brf_mosi', picoPhys: 25, picoTag: 'GP19', toBoxId: 'bus_rf_box', toPinId: 'mosi', color: '#38bdf8' },
+        { id: 'w_brf_miso', picoPhys: 21, picoTag: 'GP16', toBoxId: 'bus_rf_box', toPinId: 'miso', color: '#10b981' },
+        { id: 'w_brf_cs', picoPhys: 22, picoTag: 'GP17', toBoxId: 'bus_rf_box', toPinId: 'cs', color: '#a78bfa' },
+      ],
+      boxToBox: [],
+      boxToTarget: [
+        { id: 'bt_brf', fromBoxId: 'bus_rf_box', fromPinId: 'ant', toTargetId: 't_rf_iss', color: '#f59e0b', dashed: true, wireTag: '915 MHz' },
+      ],
+      picoToTarget: [],
+      railBridges: [
+        { id: 'br_brf_c', label: '100 nF', partType: 'capacitor', fromWireId: 'w_brf_vcc', toRailPhys: 38, toRailTag: 'GND', toWireId: 'w_brf_gnd' },
+      ],
+      powerSupplies: [],
+      powerWires: [],
+    };
+  }
+
+  // 4. Standalone Bare Anemometer (Davis 6410 Direct — No ISS SIM)
+  if (plan.interfaceId === 'wx_rj11_wind') {
+    const spd = resolveGpioPhys(activePins, ['speed'], 14);
+    const vane = resolveGpioPhys(activePins, ['vane'], 26);
+    return {
+      targetTitle: 'Standalone Bare Anemometer (6410)',
+      targetSubtitle: 'Direct 4-Wire Wind Sensor (No ISS SIM Board)',
+      hasTwoStages: false,
+      hasIsolation: false,
+      safetyBanners: [],
+      boxes: [
+        {
+          id: 'bus_w6410',
+          column: 0,
+          title: 'RJ11/RJ12 · 6410 Wind',
+          subtitle: 'Bare Anemometer Lead Only',
+          accentColor: '#38bdf8',
+          leftPins: [
+            { id: 'vref', label: 'Yellow · +3V3 Ref', side: 'left', color: '#f59e0b' },
+            { id: 'spd', label: 'Black · Speed Reed', side: 'left', color: '#38bdf8' },
+            { id: 'gnd', label: 'Red · Common GND', side: 'left', color: '#94a3b8' },
+            { id: 'vane', label: 'Green · Vane Wiper', side: 'left', color: '#10b981' },
+          ],
+          rightPins: [
+            { id: 'o1', label: '20 kΩ Pot +3.3V', side: 'right', color: '#f59e0b' },
+            { id: 'o2', label: 'Reed Switch', side: 'right', color: '#38bdf8' },
+            { id: 'o3', label: 'Common Return', side: 'right', color: '#94a3b8' },
+            { id: 'o4', label: 'Vane Wiper', side: 'right', color: '#10b981' },
+          ],
+          rowGaps: { 0: 52, 1: 52, 2: 28 },
+        },
+      ],
+      targets: [
+        { id: 't_b6_v', label: 'Wind Vane +3.3V Ref', sublabel: '20 kΩ pot top leg', color: '#f59e0b', alignBoxId: 'bus_w6410', alignPinId: 'o1' },
+        { id: 't_b6_s', label: 'Wind Speed Reed (mph)', sublabel: '1 Hz = 2.25 mph', color: '#38bdf8', badge: 'PULSE', alignBoxId: 'bus_w6410', alignPinId: 'o2' },
+        { id: 't_b6_g', label: 'Common Return GND', sublabel: 'Shared reed + vane', color: '#94a3b8', alignBoxId: 'bus_w6410', alignPinId: 'o3' },
+        { id: 't_b6_d', label: 'Wind Direction (°)', sublabel: '0–3.3V = 0–360°', color: '#10b981', badge: 'ADC', alignBoxId: 'bus_w6410', alignPinId: 'o4' },
+      ],
+      picoToBox: [
+        { id: 'w_b6_v', picoPhys: 36, picoTag: '3V3', toBoxId: 'bus_w6410', toPinId: 'vref', color: '#f59e0b' },
+        { id: 'w_b6_s', picoPhys: spd.phys, picoTag: `GP${spd.gpio}`, toBoxId: 'bus_w6410', toPinId: 'spd', color: '#38bdf8' },
+        { id: 'w_b6_g', picoPhys: 33, picoTag: 'AGND', toBoxId: 'bus_w6410', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+        { id: 'w_b6_d', picoPhys: vane.phys, picoTag: `GP${vane.gpio}`, toBoxId: 'bus_w6410', toPinId: 'vane', color: '#10b981' },
+      ],
+      boxToBox: [],
+      boxToTarget: [
+        { id: 'bt_b6_v', fromBoxId: 'bus_w6410', fromPinId: 'o1', toTargetId: 't_b6_v', color: '#f59e0b' },
+        { id: 'bt_b6_s', fromBoxId: 'bus_w6410', fromPinId: 'o2', toTargetId: 't_b6_s', color: '#38bdf8' },
+        { id: 'bt_b6_g', fromBoxId: 'bus_w6410', fromPinId: 'o3', toTargetId: 't_b6_g', color: '#94a3b8', dashed: true },
+        { id: 'bt_b6_d', fromBoxId: 'bus_w6410', fromPinId: 'o4', toTargetId: 't_b6_d', color: '#10b981' },
+      ],
+      picoToTarget: [],
+      railBridges: [
+        { id: 'br_b6_pu', label: '10 kΩ', partType: 'resistor', fromWireId: 'w_b6_s', toRailPhys: 36, toRailTag: '3V3', toWireId: 'w_b6_v' },
+        { id: 'br_b6_c', label: '100 nF', partType: 'capacitor', fromWireId: 'w_b6_s', toRailPhys: 33, toRailTag: 'AGND', toWireId: 'w_b6_g' },
+      ],
+      powerSupplies: [],
+      powerWires: [],
+    };
+  }
+
+  // 5. CANopen / Solar BMS over Single RJ45 Cable
+  if (plan.interfaceId === 'can_rj45') {
+    return {
+      targetTitle: clean,
+      targetSubtitle: `Single CAN RJ45 Bus · ${enabled.length} Address-Mapped Frames`,
+      hasTwoStages: true,
+      hasIsolation: false,
+      safetyBanners: [],
+      boxes: [
+        {
+          id: 'bus_can_mcp',
+          column: 0,
+          title: 'MCP2515 CAN',
+          subtitle: '3.3V SPI + SN65HVD230',
+          accentColor: '#38bdf8',
+          leftPins: [
+            { id: 'sck', label: 'SCK', side: 'left', color: '#38bdf8' },
+            { id: 'mosi', label: 'MOSI', side: 'left', color: '#38bdf8' },
+            { id: 'miso', label: 'MISO', side: 'left', color: '#10b981' },
+            { id: 'cs', label: 'CS', side: 'left', color: '#a78bfa' },
+            { id: 'vcc', label: 'VCC (3V3)', side: 'left', color: '#f59e0b' },
+            { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'ch', label: 'CAN_H', side: 'right', color: '#f59e0b' },
+            { id: 'cl', label: 'CAN_L', side: 'right', color: '#38bdf8' },
+            { id: 'cg', label: 'CAN_GND', side: 'right', color: '#94a3b8' },
+          ],
+          rowGaps: { 0: 48 },
+        },
+        {
+          id: 'bus_can_rj45',
+          column: 1,
+          title: 'RJ45 (CiA 303-1)',
+          subtitle: '1× Cat5e · Check P4/P5',
+          accentColor: '#f59e0b',
+          leftPins: [
+            { id: 'h', label: 'CAN_H', side: 'left', color: '#f59e0b' },
+            { id: 'l', label: 'CAN_L', side: 'left', color: '#38bdf8' },
+            { id: 'g', label: 'CAN_GND', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'oh', label: 'Bus CAN_H', side: 'right', color: '#f59e0b' },
+            { id: 'ol', label: 'Bus CAN_L', side: 'right', color: '#38bdf8' },
+            { id: 'og', label: 'Bus GND', side: 'right', color: '#94a3b8' },
+          ],
+          rowGaps: { 0: 48 },
+        },
+      ],
+      targets: [
+        { id: 't_bc_h', label: 'CAN_H (Single RJ45)', sublabel: summarizeChs(enabled, 4), color: '#f59e0b', badge: `${enabled.length} CH`, alignBoxId: 'bus_can_rj45', alignPinId: 'oh' },
+        { id: 't_bc_l', label: 'CAN_L (Twisted Pair)', sublabel: '500 kbps · 120 Ω term', color: '#38bdf8', badge: 'CAN', alignBoxId: 'bus_can_rj45', alignPinId: 'ol' },
+        { id: 't_bc_g', label: 'CAN Reference GND', sublabel: 'Keep battery DC+ off MCU!', color: '#94a3b8', alignBoxId: 'bus_can_rj45', alignPinId: 'og' },
+      ],
+      picoToBox: [
+        { id: 'w_bc_sck', picoPhys: 24, picoTag: 'GP18', toBoxId: 'bus_can_mcp', toPinId: 'sck', color: '#38bdf8' },
+        { id: 'w_bc_mo', picoPhys: 25, picoTag: 'GP19', toBoxId: 'bus_can_mcp', toPinId: 'mosi', color: '#38bdf8' },
+        { id: 'w_bc_mi', picoPhys: 21, picoTag: 'GP16', toBoxId: 'bus_can_mcp', toPinId: 'miso', color: '#10b981' },
+        { id: 'w_bc_cs', picoPhys: 22, picoTag: 'GP17', toBoxId: 'bus_can_mcp', toPinId: 'cs', color: '#a78bfa' },
+        { id: 'w_bc_v', picoPhys: 36, picoTag: '3V3', toBoxId: 'bus_can_mcp', toPinId: 'vcc', color: '#f59e0b' },
+        { id: 'w_bc_g', picoPhys: 38, picoTag: 'GND', toBoxId: 'bus_can_mcp', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+      ],
+      boxToBox: [
+        { id: 'bb_bc_h', fromBoxId: 'bus_can_mcp', fromPinId: 'ch', toBoxId: 'bus_can_rj45', toPinId: 'h', color: '#f59e0b' },
+        { id: 'bb_bc_l', fromBoxId: 'bus_can_mcp', fromPinId: 'cl', toBoxId: 'bus_can_rj45', toPinId: 'l', color: '#38bdf8' },
+        { id: 'bb_bc_g', fromBoxId: 'bus_can_mcp', fromPinId: 'cg', toBoxId: 'bus_can_rj45', toPinId: 'g', color: '#94a3b8', dashed: true },
+      ],
+      busBridges: [{ id: 'bbr_bc_120', label: '120 Ω', partType: 'resistor', fromWireId: 'bb_bc_h', toWireId: 'bb_bc_l' }],
+      boxToTarget: [
+        { id: 'bt_bc_h', fromBoxId: 'bus_can_rj45', fromPinId: 'oh', toTargetId: 't_bc_h', color: '#f59e0b' },
+        { id: 'bt_bc_l', fromBoxId: 'bus_can_rj45', fromPinId: 'ol', toTargetId: 't_bc_l', color: '#38bdf8' },
+        { id: 'bt_bc_g', fromBoxId: 'bus_can_rj45', fromPinId: 'og', toTargetId: 't_bc_g', color: '#94a3b8', dashed: true },
+      ],
+      picoToTarget: [],
+      railBridges: [],
+      powerSupplies: [],
+      powerWires: [],
+    };
+  }
+
+  // 6. 1-Wire RJ45 Multi-Probe Chain
+  if (plan.interfaceId === 'onewire_rj45') {
+    const dq = resolveGpioPhys(activePins, ['data'], 15);
+    return {
+      targetTitle: clean,
+      targetSubtitle: `Single 1-Wire Bus · ${enabled.length} ROM-Addressed Probes`,
+      hasTwoStages: false,
+      hasIsolation: false,
+      safetyBanners: [],
+      boxes: [
+        {
+          id: 'bus_ow_rj45',
+          column: 0,
+          title: 'RJ45 8P8C (1-Wire)',
+          subtitle: 'Single DQ Bus + 4.7 kΩ PU',
+          accentColor: '#38bdf8',
+          leftPins: [
+            { id: 'vcc', label: '3V3 (+V)', side: 'left', color: '#f59e0b' },
+            { id: 'dq', label: 'DQ Data', side: 'left', color: '#38bdf8' },
+            { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+          ],
+          rightPins: [
+            { id: 'ov', label: 'Chain +3V3', side: 'right', color: '#f59e0b' },
+            { id: 'od', label: 'Chain DQ', side: 'right', color: '#38bdf8' },
+            { id: 'og', label: 'Chain GND', side: 'right', color: '#94a3b8' },
+          ],
+          rowGaps: { 0: 50 },
+        },
+      ],
+      targets: [
+        { id: 't_ow_v', label: 'Daisy-Chain +3.3V', sublabel: 'Powers all probes', color: '#f59e0b', alignBoxId: 'bus_ow_rj45', alignPinId: 'ov' },
+        { id: 't_ow_d', label: `${enabled.length}× 1-Wire Probes (Shared DQ)`, sublabel: summarizeChs(enabled, 4), color: '#38bdf8', badge: '1-WIRE', alignBoxId: 'bus_ow_rj45', alignPinId: 'od' },
+        { id: 't_ow_g', label: 'Daisy-Chain GND', sublabel: 'Common return', color: '#94a3b8', alignBoxId: 'bus_ow_rj45', alignPinId: 'og' },
+      ],
+      picoToBox: [
+        { id: 'w_bow_v', picoPhys: 36, picoTag: '3V3', toBoxId: 'bus_ow_rj45', toPinId: 'vcc', color: '#f59e0b' },
+        { id: 'w_bow_d', picoPhys: dq.phys, picoTag: `GP${dq.gpio}`, toBoxId: 'bus_ow_rj45', toPinId: 'dq', color: '#38bdf8' },
+        { id: 'w_bow_g', picoPhys: 38, picoTag: 'GND', toBoxId: 'bus_ow_rj45', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+      ],
+      boxToBox: [],
+      boxToTarget: [
+        { id: 'bt_bow_v', fromBoxId: 'bus_ow_rj45', fromPinId: 'ov', toTargetId: 't_ow_v', color: '#f59e0b' },
+        { id: 'bt_bow_d', fromBoxId: 'bus_ow_rj45', fromPinId: 'od', toTargetId: 't_ow_d', color: '#38bdf8' },
+        { id: 'bt_bow_g', fromBoxId: 'bus_ow_rj45', fromPinId: 'og', toTargetId: 't_ow_g', color: '#94a3b8', dashed: true },
+      ],
+      picoToTarget: [],
+      railBridges: [
+        { id: 'br_bow_pu', label: '4.7 kΩ', partType: 'resistor', fromWireId: 'w_bow_d', toRailPhys: 36, toRailTag: '3V3', toWireId: 'w_bow_v' },
+      ],
+      powerSupplies: [],
+      powerWires: [],
+    };
+  }
+
+  // 7. Default: RS-485 Modbus RTU Single RJ45 Cable (wx_rs485 / rs485_rj45)
+  const tx = resolveGpioPhys(activePins, ['tx'], 0);
+  const rx = resolveGpioPhys(activePins, ['rx'], 1);
+  const de = resolveGpioPhys(activePins, ['de_re'], 2);
+  const targets: TargetTerminal[] = [
+    {
+      id: 't_bmb_a',
+      label: 'RS-485 Data A (D+)',
+      sublabel: `Single Bus · ${enabled.length} Register Channels`,
+      color: '#f59e0b',
+      badge: `${enabled.length} CH`,
+      alignBoxId: 'bus_mb_rj45',
+      alignPinId: 'out_a',
+    },
+    {
+      id: 't_bmb_b',
+      label: 'RS-485 Data B (D-)',
+      sublabel: 'Twisted pair w/ 120 Ω term',
+      color: '#38bdf8',
+      badge: 'MODBUS',
+      alignBoxId: 'bus_mb_rj45',
+      alignPinId: 'out_b',
+    },
+    {
+      id: 't_bmb_g',
+      label: 'RS-485 Reference GND',
+      sublabel: 'External power stays off MCU!',
+      color: '#94a3b8',
+      alignBoxId: 'bus_mb_rj45',
+      alignPinId: 'out_g',
+    },
+  ];
+  if (enabled.length > 0) {
+    targets.push({
+      id: 't_bmb_chs',
+      label: `Mapped Registers (${enabled.length})`,
+      sublabel: summarizeChs(enabled, 5),
+      color: '#10b981',
+      badge: 'MUX',
+    });
+  }
+
+  return {
+    targetTitle: clean,
+    targetSubtitle: `Single RS-485 Modbus Bus · ${enabled.length} Channels`,
+    hasTwoStages: true,
+    hasIsolation: false,
+    safetyBanners: [],
+    boxes: [
+      {
+        id: 'bus_mb_sp3485',
+        column: 0,
+        title: 'SP3485 (3.3V)',
+        subtitle: 'RS-485 Transceiver',
+        accentColor: '#38bdf8',
+        leftPins: [
+          { id: 'di', label: 'DI (TX)', side: 'left', color: '#38bdf8' },
+          { id: 'ro', label: 'RO (RX)', side: 'left', color: '#10b981' },
+          { id: 'de', label: 'DE + /RE', side: 'left', color: '#a78bfa' },
+          { id: 'vcc', label: 'VCC (3V3)', side: 'left', color: '#f59e0b' },
+          { id: 'gnd', label: 'GND', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'a', label: 'A (D+)', side: 'right', color: '#f59e0b' },
+          { id: 'b', label: 'B (D-)', side: 'right', color: '#38bdf8' },
+          { id: 'rgnd', label: 'GND', side: 'right', color: '#94a3b8' },
+        ],
+        rowGaps: { 0: 48 },
+      },
+      {
+        id: 'bus_mb_rj45',
+        column: 1,
+        title: 'RJ45 8P8C Breakout',
+        subtitle: '1× Cat5e · Verify Pinout',
+        accentColor: '#f59e0b',
+        leftPins: [
+          { id: 'p4', label: 'Pin 4 · A (D+)', side: 'left', color: '#f59e0b' },
+          { id: 'p5', label: 'Pin 5 · B (D-)', side: 'left', color: '#38bdf8' },
+          { id: 'p78', label: 'Pins 7/8 · GND', side: 'left', color: '#94a3b8' },
+        ],
+        rightPins: [
+          { id: 'out_a', label: 'Bus A (D+)', side: 'right', color: '#f59e0b' },
+          { id: 'out_b', label: 'Bus B (D-)', side: 'right', color: '#38bdf8' },
+          { id: 'out_g', label: 'Bus GND', side: 'right', color: '#94a3b8' },
+        ],
+        rowGaps: { 0: 48 },
+      },
+    ],
+    targets,
+    picoToBox: [
+      { id: 'w_bmb_tx', picoPhys: tx.phys, picoTag: `GP${tx.gpio}`, toBoxId: 'bus_mb_sp3485', toPinId: 'di', color: '#38bdf8' },
+      { id: 'w_bmb_rx', picoPhys: rx.phys, picoTag: `GP${rx.gpio}`, toBoxId: 'bus_mb_sp3485', toPinId: 'ro', color: '#10b981' },
+      { id: 'w_bmb_de', picoPhys: de.phys, picoTag: `GP${de.gpio}`, toBoxId: 'bus_mb_sp3485', toPinId: 'de', color: '#a78bfa' },
+      { id: 'w_bmb_vcc', picoPhys: 36, picoTag: '3V3', toBoxId: 'bus_mb_sp3485', toPinId: 'vcc', color: '#f59e0b' },
+      { id: 'w_bmb_gnd', picoPhys: 38, picoTag: 'GND', toBoxId: 'bus_mb_sp3485', toPinId: 'gnd', color: '#94a3b8', dashed: true },
+    ],
+    boxToBox: [
+      { id: 'bb_bmb_a', fromBoxId: 'bus_mb_sp3485', fromPinId: 'a', toBoxId: 'bus_mb_rj45', toPinId: 'p4', color: '#f59e0b' },
+      { id: 'bb_bmb_b', fromBoxId: 'bus_mb_sp3485', fromPinId: 'b', toBoxId: 'bus_mb_rj45', toPinId: 'p5', color: '#38bdf8' },
+      { id: 'bb_bmb_g', fromBoxId: 'bus_mb_sp3485', fromPinId: 'rgnd', toBoxId: 'bus_mb_rj45', toPinId: 'p78', color: '#94a3b8', dashed: true },
+    ],
+    busBridges: [{ id: 'bbr_bmb_120', label: '120 Ω', partType: 'resistor', fromWireId: 'bb_bmb_a', toWireId: 'bb_bmb_b' }],
+    boxToTarget: [
+      { id: 'bt_bmb_a', fromBoxId: 'bus_mb_rj45', fromPinId: 'out_a', toTargetId: 't_bmb_a', color: '#f59e0b' },
+      { id: 'bt_bmb_b', fromBoxId: 'bus_mb_rj45', fromPinId: 'out_b', toTargetId: 't_bmb_b', color: '#38bdf8' },
+      { id: 'bt_bmb_g', fromBoxId: 'bus_mb_rj45', fromPinId: 'out_g', toTargetId: 't_bmb_g', color: '#94a3b8', dashed: true },
+    ],
+    picoToTarget: [],
+    railBridges: [],
+    powerSupplies: [
+      {
+        id: 'psu_bmb_ext',
+        title: 'External 12–24VDC Sensor / Meter PSU',
+        voltage: '12–24VDC (or AC Panel)',
+        groundRelation: 'isolated',
+        groundNote: 'KEEP EXTERNAL POWER OFF MCU PINS!',
+        terminals: [{ id: 'pwr', label: 'Ext Power', color: '#f43f5e' }],
+      },
+    ],
+    powerWires: [],
+  };
+}
+
 export function buildSchematicGraph(
   title: string,
   pinGuide: ModulePinGuide[],
@@ -4650,7 +5323,12 @@ export function buildSchematicGraph(
   inlineComponents: InlineComponent[],
   retrofitPlan?: ApplianceRetrofitPlan | null,
   supplyVoltage?: string,
+  bundledBusPlan?: BundledBusPlan | null,
 ): SchematicGraph {
+  if (bundledBusPlan) {
+    return buildBundledBusSchematic(title, activePins, bundledBusPlan);
+  }
+
   const hasRetrofitBox =
     retrofitPlan &&
     ((retrofitPlan.control !== 'none' && retrofitPlan.control !== 'native_pcb') ||

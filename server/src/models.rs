@@ -198,6 +198,23 @@ pub enum CalibrationCurve {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BusChannelMapping {
+    pub id: String,
+    pub label: String,
+    /// Protocol-specific bus address (e.g. "LOOP:12:i16", "ISS:0x80", "MB:1:FC04:0x0000:f32", "CAN:0x356:0:i16", "1W:0")
+    pub address: String,
+    pub unit: String,
+    #[serde(default = "default_scale")]
+    pub scale: f64,
+    #[serde(default)]
+    pub offset: f64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub source_group: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComponentConfig {
     pub unit: String,
     #[serde(default = "default_scale")]
@@ -218,6 +235,12 @@ pub struct ComponentConfig {
     pub invert: bool,
     #[serde(default)]
     pub calibration: Option<CalibrationCurve>,
+    /// Multi-channel bundled-bus protocol (e.g. "davis_loop", "davis_cabled_iss", "modbus_rtu", "can_bus", "onewire_bus", "scpi_uart")
+    #[serde(default)]
+    pub bus_protocol: Option<String>,
+    /// Address-mapped readback channels carried over a single shared bundled cable/bus
+    #[serde(default)]
+    pub bus_channels: Vec<BusChannelMapping>,
 }
 
 fn default_scale() -> f64 {
@@ -241,6 +264,8 @@ impl Default for ComponentConfig {
             pulse_ms: None,
             invert: false,
             calibration: None,
+            bus_protocol: None,
+            bus_channels: Vec::new(),
         }
     }
 }

@@ -26,7 +26,16 @@ import {
   type ControlOption,
   type MonitorOption,
 } from '../applianceRetrofit';
+import {
+  buildBundledBusPlan,
+  buildDefaultChannelsForInterface,
+  consumePendingBundledBusSelection,
+  getBundledBusProfile,
+  getDefaultBundledBusSelection,
+  type BundledBusSelection,
+} from '../bundledBus';
 import { ApplianceOptionGroups } from './ApplianceOptionGroups';
+import { BundledBusConfigurator } from './BundledBusConfigurator';
 import { PinWiringGuide } from './PinWiringGuide';
 import { VisualWiringDiagram } from './VisualWiringDiagram';
 import type {
@@ -445,6 +454,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   const [monitorGpio, setMonitorGpio] = useState<number>(26);
   const [monitorEchoGpio, setMonitorEchoGpio] = useState<number>(17);
   const [monitorName, setMonitorName] = useState<string>('');
+  const [busSelection, setBusSelection] = useState<BundledBusSelection | null>(null);
 
   // Non-linear calibration helper state
   const [polyText, setPolyText] = useState(
@@ -467,7 +477,61 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
     return map;
   }, [device.components, editingComponent]);
 
-  const isDualPathAppliance = !editingComponent && supportsDualPathRetrofit(selectedCatalog);
+  const bundledBusProfile = useMemo(
+    () => getBundledBusProfile(selectedCatalog),
+    [selectedCatalog],
+  );
+  const isBundledBus = Boolean(bundledBusProfile);
+  const isDualPathAppliance = !editingComponent && !isBundledBus && supportsDualPathRetrofit(selectedCatalog);
+
+  const liveBundledBusPlan = useMemo(() => {
+    if (!isBundledBus || !selectedCatalog || !busSelection) return null;
+    return buildBundledBusPlan(selectedCatalog, busSelection);
+  }, [isBundledBus, selectedCatalog, busSelection]);
+
+  const applyBundledBusSelection = useCallback(
+    (item: CatalogHardware, nextSel: BundledBusSelection, preserveName = false) => {
+      const plan = buildBundledBusPlan(item, nextSel);
+      if (!plan) return;
+      setBusSelection(nextSel);
+      setRecipeAppliedNote(null);
+
+      // Remap default UART/ADC pins to this board's actual pins if non-Pico
+      const mappedPins = plan.pins.map((p) => {
+        if (boardProfile.family !== 'pico') {
+          if (p.mode === 'uart_tx') return { ...p, gpio: boardProfile.default_uart_tx };
+          if (p.mode === 'uart_rx') return { ...p, gpio: boardProfile.default_uart_rx };
+          if (p.mode === 'adc' && boardProfile.adc_gpios.length > 0) {
+            return { ...p, gpio: boardProfile.adc_gpios[0] };
+          }
+          if (!boardProfile.valid_gpios.includes(p.gpio) && boardProfile.valid_gpios.length > 0) {
+            return { ...p, gpio: boardProfile.valid_gpios[0] };
+          }
+        }
+        return p;
+      });
+
+      if (!preserveName) {
+        setName(plan.name);
+        setHardwareLabel(plan.hardwareLabel);
+      }
+      setKind(plan.kind);
+      setPins(mappedPins);
+      setConfig((prev) => ({
+        ...plan.config,
+        poll_interval_ms: prev.poll_interval_ms ?? plan.config.poll_interval_ms,
+      }));
+      setInlineComponents(
+        plan.inlineComponents.map((inl) => ({
+          ...inl,
+          id: `${inl.id}_${makeInlineId()}`,
+        })),
+      );
+      setWiringHint(plan.wiringNote);
+      setFormulaHint(plan.formulaHint);
+    },
+    [boardProfile],
+  );
 
   const liveRetrofitPlan = useMemo(() => {
     if (!isDualPathAppliance || !selectedCatalog) return null;
@@ -619,8 +683,19 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
     if (selectedCatalog && editingComponent) {
       setWiringHint(selectedCatalog.wiring_notes);
       setFormulaHint(selectedCatalog.formula_description);
+      const bp = getBundledBusProfile(selectedCatalog);
+      if (bp && !busSelection) {
+        const matchedIface =
+          bp.interfaces.find((o) => o.protocol === editingComponent.config.bus_protocol)?.id ??
+          bp.defaultInterface;
+        const channels =
+          editingComponent.config.bus_channels && editingComponent.config.bus_channels.length > 0
+            ? editingComponent.config.bus_channels
+            : buildDefaultChannelsForInterface(bp, matchedIface);
+        setBusSelection({ interfaceId: matchedIface, channels });
+      }
     }
-  }, [selectedCatalog, editingComponent]);
+  }, [selectedCatalog, editingComponent, busSelection]);
 
   // Load curated Pico 3.3V interfacing circuit recipes when configuring a component
   useEffect(() => {
@@ -676,6 +751,19 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
       setSelectedCatalog(item);
       try {
         const rec = await api.recommendHardware(item.id, device.id);
+        if (!editingComponent && getBundledBusProfile(item)) {
+          const defBus =
+            consumePendingBundledBusSelection(item.id) ?? getDefaultBundledBusSelection(item);
+          if (defBus) {
+            applyBundledBusSelection(item, defBus);
+            const suggested = suggestRecipeId(item);
+            if (suggested) setSelectedRecipeId(suggested);
+            setTestResult(null);
+            setSecondaryUnit('');
+            setStep('configure');
+            return;
+          }
+        }
         if (!editingComponent && supportsDualPathRetrofit(item)) {
           const defSel =
             consumePendingRetrofitSelection(item.id) ?? getDefaultRetrofitSelection(item);
@@ -725,7 +813,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
         setError(e instanceof Error ? e.message : 'Failed to fetch pin recommendations');
       }
     },
-    [device.id, editingComponent, applyRetrofitSelection],
+    [device.id, editingComponent, applyRetrofitSelection, applyBundledBusSelection],
   );
 
   // Auto-select item if wizard was launched directly from a Catalog card
@@ -1345,13 +1433,54 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                         ? ` · I2C: ${selectedCatalog.i2c_addresses.join(', ')}`
                         : ''}
                     </div>
-                    <div>{liveRetrofitPlan ? liveRetrofitPlan.wiringSummary : wiringHint}</div>
-                    {(liveRetrofitPlan ? liveRetrofitPlan.formulaSummary : formulaHint) && (
+                    <div>
+                      {liveBundledBusPlan
+                        ? liveBundledBusPlan.wiringNote
+                        : liveRetrofitPlan
+                          ? liveRetrofitPlan.wiringSummary
+                          : wiringHint}
+                    </div>
+                    {(liveBundledBusPlan
+                      ? liveBundledBusPlan.formulaHint
+                      : liveRetrofitPlan
+                        ? liveRetrofitPlan.formulaSummary
+                        : formulaHint) && (
                       <div className="mono" style={{ marginTop: 6, fontSize: 11.5, color: '#7dd3fc' }}>
-                        {liveRetrofitPlan ? liveRetrofitPlan.formulaSummary : `Calibration: ${formulaHint}`}
+                        {liveBundledBusPlan
+                          ? liveBundledBusPlan.formulaHint
+                          : liveRetrofitPlan
+                            ? liveRetrofitPlan.formulaSummary
+                            : `Calibration: ${formulaHint}`}
                       </div>
                     )}
                   </div>
+
+                  {isBundledBus && busSelection && (
+                    <BundledBusConfigurator
+                      item={selectedCatalog}
+                      selection={busSelection}
+                      allowAddressEdit={true}
+                      onChange={(nextSel) => {
+                        const ifaceChanged = nextSel.interfaceId !== busSelection.interfaceId;
+                        if (ifaceChanged) {
+                          applyBundledBusSelection(selectedCatalog, nextSel, Boolean(editingComponent));
+                        } else {
+                          setBusSelection(nextSel);
+                          const plan = buildBundledBusPlan(selectedCatalog, nextSel);
+                          if (plan) {
+                            setConfig((c) => ({
+                              ...c,
+                              unit: plan.config.unit,
+                              bus_protocol: plan.protocol,
+                              bus_channels: nextSel.channels,
+                            }));
+                            setWiringHint(plan.wiringNote);
+                            setFormulaHint(plan.formulaHint);
+                          }
+                        }
+                      }}
+                    />
+                  )}
 
                   {isDualPathAppliance && (
                     <ApplianceOptionGroups
@@ -1421,9 +1550,11 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                   )}
 
                   {(() => {
-                    const effectiveGuide = liveRetrofitPlan
-                      ? liveRetrofitPlan.combinedPinGuide
-                      : selectedCatalog.pin_guide;
+                    const effectiveGuide = liveBundledBusPlan
+                      ? liveBundledBusPlan.pinGuide
+                      : liveRetrofitPlan
+                        ? liveRetrofitPlan.combinedPinGuide
+                        : selectedCatalog.pin_guide;
                     const effectiveActivePins: PinBinding[] =
                       liveRetrofitPlan &&
                       liveRetrofitPlan.controlChannel &&
@@ -1436,9 +1567,11 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                             })),
                           ]
                         : pins;
-                    const effectiveInline = liveRetrofitPlan
-                      ? liveRetrofitPlan.combinedInline
-                      : inlineComponents;
+                    const effectiveInline = liveBundledBusPlan
+                      ? liveBundledBusPlan.inlineComponents
+                      : liveRetrofitPlan
+                        ? liveRetrofitPlan.combinedInline
+                        : inlineComponents;
                     if (!effectiveGuide || effectiveGuide.length === 0) return null;
                     return (
                       <>
@@ -1448,6 +1581,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                           activePins={effectiveActivePins}
                           inlineComponents={effectiveInline}
                           retrofitPlan={liveRetrofitPlan}
+                          bundledBusPlan={liveBundledBusPlan}
                           supplyVoltage={selectedCatalog.supply_voltage}
                           imageUrl={selectedCatalog.image_url}
                           datasheetUrl={selectedCatalog.datasheet_url}
@@ -1460,9 +1594,11 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                           boardType={device.board_type}
                           defaultOpen={true}
                           title={
-                            liveRetrofitPlan
-                              ? 'Live Pin-by-Pin Wiring Guide (Updates with Your Selected Options Above)'
-                              : `Pin-by-Pin Wiring Guide (Live ${boardProfile.short_name} Pins, Straps & External Connections)`
+                            liveBundledBusPlan
+                              ? `Live Single-Bus Pin Guide (${liveBundledBusPlan.enabledChannels.length} Channels on 1 Shared Line)`
+                              : liveRetrofitPlan
+                                ? 'Live Pin-by-Pin Wiring Guide (Updates with Your Selected Options Above)'
+                                : `Pin-by-Pin Wiring Guide (Live ${boardProfile.short_name} Pins, Straps & External Connections)`
                           }
                         />
                       </>
@@ -1470,9 +1606,11 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                   })()}
 
                   {(() => {
-                    const effectiveParts = liveRetrofitPlan
-                      ? liveRetrofitPlan.combinedParts
-                      : selectedCatalog.companion_hardware;
+                    const effectiveParts = liveBundledBusPlan
+                      ? liveBundledBusPlan.parts
+                      : liveRetrofitPlan
+                        ? liveRetrofitPlan.combinedParts
+                        : selectedCatalog.companion_hardware;
                     if (!effectiveParts || effectiveParts.length === 0) return null;
                     return (
                       <div className="companion-box">
@@ -1660,32 +1798,48 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 </div>
                 <div className="field">
                   <label>Display Unit</label>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <input
-                      className="input mono"
-                      value={config.unit}
-                      onChange={(e) => setConfig((c) => ({ ...c, unit: e.target.value }))}
-                      placeholder="°F, °C, %, V"
-                    />
-                    {kind === 'temperature_sensor' && (
-                      <>
-                        <button
-                          type="button"
-                          className={`btn btn-sm ${config.unit === '°F' ? 'btn-primary' : ''}`}
-                          onClick={() => applyUnitPreset('F')}
-                        >
-                          °F
-                        </button>
-                        <button
-                          type="button"
-                          className={`btn btn-sm ${config.unit === '°C' ? 'btn-primary' : ''}`}
-                          onClick={() => applyUnitPreset('C')}
-                        >
-                          °C
-                        </button>
-                      </>
-                    )}
-                  </div>
+                  {isBundledBus && liveBundledBusPlan ? (
+                    <div
+                      className="mono"
+                      style={{
+                        padding: '7px 10px',
+                        borderRadius: 6,
+                        border: '1px solid rgba(16, 185, 129, 0.45)',
+                        background: 'rgba(16, 185, 129, 0.08)',
+                        fontSize: 11.2,
+                        color: '#a7f3d0',
+                      }}
+                    >
+                      Address-mapped per channel ({liveBundledBusPlan.enabledChannels.length} units above)
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        className="input mono"
+                        value={config.unit}
+                        onChange={(e) => setConfig((c) => ({ ...c, unit: e.target.value }))}
+                        placeholder="°F, °C, %, V"
+                      />
+                      {kind === 'temperature_sensor' && (
+                        <>
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${config.unit === '°F' ? 'btn-primary' : ''}`}
+                            onClick={() => applyUnitPreset('F')}
+                          >
+                            °F
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${config.unit === '°C' ? 'btn-primary' : ''}`}
+                            onClick={() => applyUnitPreset('C')}
+                          >
+                            °C
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -2499,9 +2653,11 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                   ? `Syncing to ${boardProfile.short_name}…`
                   : editingComponent
                     ? `Save & Push to ${boardProfile.short_name}`
-                    : liveRetrofitPlan?.controlChannel && liveRetrofitPlan?.monitorChannel
-                      ? 'Attach Both Channels (Control + Monitoring)'
-                      : 'Attach Hardware'}
+                    : liveBundledBusPlan
+                      ? `Attach Bus (${liveBundledBusPlan.enabledChannels.length} Readback Channels)`
+                      : liveRetrofitPlan?.controlChannel && liveRetrofitPlan?.monitorChannel
+                        ? 'Attach Both Channels (Control + Monitoring)'
+                        : 'Attach Hardware'}
               </button>
             </div>
           </form>

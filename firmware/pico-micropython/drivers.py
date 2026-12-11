@@ -798,6 +798,187 @@ def read_modbus_sensor(uart, de_pin, st, ident):
     return pri, chs
 
 
+# ===DRV:modbus_bus===
+def read_modbus_bus(uart, de_pin, st, bus_channels):
+    now = time.ticks_ms()
+    nxt = st.get("mb_next")
+    if nxt is not None and time.ticks_diff(now, nxt) < 0:
+        return st.get("mb_v"), st.get("mb_c") or []
+    baud = int(st.get("mb_baud") or 9600)
+    chs, pri = [], None
+    for ch in bus_channels or []:
+        if not ch.get("enabled", True):
+            continue
+        ps = str(ch.get("address") or "").split(":")
+        if len(ps) < 4 or ps[0] != "MB":
+            continue
+        try:
+            sl, fn, reg = int(ps[1], 0), int(ps[2].replace("FC", ""), 10), int(ps[3], 0)
+            fm = ps[4].lower() if len(ps) > 4 else "u16"
+            rs = read_modbus_rtu_regs(uart, de_pin, sl, fn, reg, 2 if fm in ("u32", "i32", "f32") else 1, 140, baud)
+            if not rs:
+                continue
+            if fm == "f32" and len(rs) >= 2:
+                raw = struct.unpack(">f", struct.pack(">HH", rs[0], rs[1]))[0]
+            elif fm == "u32" and len(rs) >= 2:
+                raw = float((rs[0] << 16) | rs[1])
+            else:
+                raw = float(rs[0] - 65536 if (fm == "i16" and rs[0] >= 32768) else rs[0])
+            v = round(raw * float(ch.get("scale", 1.0)) + float(ch.get("offset", 0.0)), 2)
+            if pri is None:
+                pri = v
+            chs.append(_ch(ch.get("label") or ps[3], v, ch.get("unit") or ""))
+        except Exception:
+            pass
+    if chs:
+        st["mb_next"], st["mb_v"], st["mb_c"] = None, pri, chs
+        return pri, chs
+    st["mb_next"] = time.ticks_add(now, 5000)
+    return None, [_ch("Modbus RTU", 0.0, "no reply")]
+
+
+# ===DRV:davis_loop===
+def _dv_crc(data):
+    c = 0
+    for b in data:
+        c ^= (b << 8)
+        for _ in range(8):
+            c = (((c << 1) ^ 0x1021) & 0xFFFF) if (c & 0x8000) else ((c << 1) & 0xFFFF)
+    return c
+
+
+def read_davis_loop(uart, st, bus_channels):
+    now = time.ticks_ms()
+    nxt = st.get("dv_next")
+    if nxt is not None and time.ticks_diff(now, nxt) < 0:
+        return st.get("dv_v"), st.get("dv_c") or []
+    try:
+        while uart.any():
+            uart.read()
+        ok = False
+        for _ in range(3):
+            uart.write(b"\n")
+            t0, wb = time.ticks_ms(), bytearray()
+            while time.ticks_diff(time.ticks_ms(), t0) < 350:
+                if uart.any():
+                    wb.extend(uart.read() or b"")
+                    if b"\n\r" in wb:
+                        ok = True
+                        break
+                time.sleep_ms(10)
+            if ok:
+                break
+        if not ok:
+            st["dv_next"] = time.ticks_add(now, 4000)
+            return st.get("dv_v"), st.get("dv_c") or [_ch("Console", 0.0, "no wakeup")]
+        uart.write(b"LOOP 1\n")
+        buf, t0 = bytearray(), time.ticks_ms()
+        while time.ticks_diff(time.ticks_ms(), t0) < 900:
+            if uart.any():
+                buf.extend(uart.read() or b"")
+                if len(buf) >= 100:
+                    break
+            time.sleep_ms(8)
+        ix = buf.find(b"LOO")
+        if ix < 0 or len(buf) < ix + 99:
+            st["dv_next"] = time.ticks_add(now, 4000)
+            return st.get("dv_v"), st.get("dv_c") or []
+        pkt = bytes(buf[ix : ix + 99])
+        if _dv_crc(pkt) != 0:
+            return st.get("dv_v"), st.get("dv_c") or []
+        chs, pri = [], None
+        for ch in bus_channels or []:
+            if not ch.get("enabled", True):
+                continue
+            ps = str(ch.get("address") or "").split(":")
+            if len(ps) < 3 or ps[0] != "LOOP":
+                continue
+            off, ft = int(ps[1]), ps[2].lower()
+            if ft == "u8" and off < 97:
+                rv = pkt[off]
+                if rv == 0xFF:
+                    continue
+            elif ft in ("u16", "i16") and off + 1 < 97:
+                rv = pkt[off] | (pkt[off + 1] << 8)
+                if rv in (0xFFFF, 0x7FFF):
+                    continue
+                if ft == "i16" and rv >= 32768:
+                    rv -= 65536
+            else:
+                continue
+            v = round(float(rv) * float(ch.get("scale", 1.0)) + float(ch.get("offset", 0.0)), 2)
+            if pri is None:
+                pri = v
+            chs.append(_ch(ch.get("label") or ps[1], v, ch.get("unit") or ""))
+        st["dv_next"] = None
+        if chs:
+            st["dv_v"], st["dv_c"] = pri, chs
+        return pri, chs
+    except Exception:
+        st["dv_next"] = time.ticks_add(now, 4000)
+        return st.get("dv_v"), st.get("dv_c") or []
+
+
+# ===DRV:davis_iss===
+def _iss_crc(data):
+    c = 0
+    for b in data:
+        c ^= (b << 8)
+        for _ in range(8):
+            c = (((c << 1) ^ 0x1021) & 0xFFFF) if (c & 0x8000) else ((c << 1) & 0xFFFF)
+    return c
+
+
+def read_davis_cabled_iss(uart, de_pin, st, bus_channels):
+    if de_pin is not None:
+        de_pin.value(0)
+    buf = st.setdefault("iss_buf", bytearray())
+    iss = st.setdefault("iss", {})
+    try:
+        while uart.any():
+            c = uart.read()
+            if c:
+                buf.extend(c)
+                if len(buf) > 128:
+                    del buf[: len(buf) - 64]
+    except Exception:
+        pass
+    i = 0
+    while i + 8 <= len(buf):
+        fr = bytes(buf[i : i + 8])
+        if _iss_crc(fr) == 0 and (fr[0] & 0x0F) <= 7:
+            iss["ISS:wind_spd"] = float(fr[1])
+            iss["ISS:wind_dir"] = round(fr[2] * 360.0 / 255.0, 1)
+            sid = fr[0] & 0xF0
+            if sid == 0x80 and fr[3] != 0xFF:
+                tr = (fr[3] << 8) | fr[4]
+                iss["ISS:0x80"] = float(tr - 65536 if tr >= 32768 else tr)
+            elif sid == 0xA0 and fr[4] != 0xFF:
+                iss["ISS:0xA0"] = float(((fr[4] >> 4) << 8) | fr[3]) / 10.0
+            elif sid == 0xE0 and fr[3] != 0xFF:
+                iss["ISS:0xE0"] = float(fr[3] & 0x7F)
+            elif sid == 0x40 and fr[3] != 0xFF:
+                iss["ISS:0x40"] = float(((fr[3] << 2) | (fr[4] >> 6))) / 5.0
+            elif sid == 0x60 and fr[3] != 0xFF:
+                iss["ISS:0x60"] = float(((fr[3] << 2) | (fr[4] >> 6)) * 1.757936)
+            i += 8
+        else:
+            i += 1
+    if i > 0:
+        del buf[:i]
+    chs, pri = [], None
+    for ch in bus_channels or []:
+        if not ch.get("enabled", True):
+            continue
+        addr = str(ch.get("address") or "")
+        if addr in iss:
+            v = round(float(iss[addr]) * float(ch.get("scale", 1.0)) + float(ch.get("offset", 0.0)), 2)
+            if pri is None:
+                pri = v
+            chs.append(_ch(ch.get("label") or addr, v, ch.get("unit") or ""))
+    return pri, chs
+
+
 # ===DRV:tools===
 def scan_i2c_bus(sda_gpio, scl_gpio):
     return make_i2c(sda_gpio, scl_gpio).scan()
