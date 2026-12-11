@@ -1,4 +1,4 @@
-# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython 0.9.1-mpy)
+# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython 0.9.2-mpy)
 # Ultra-low RAM: compiles ONLY the active sensor's <=4 KB section from drivers.py on demand!
 import gc
 import json
@@ -13,7 +13,7 @@ gc.collect()
 from ws_client import WebSocketClient, WebSocketClosed
 gc.collect()
 
-FIRMWARE_VERSION = "0.9.1-mpy"
+FIRMWARE_VERSION = "0.9.2-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -381,6 +381,7 @@ class HardwareManager:
         self.quad_prev_ab = {}
         self.quad_last_counts = {}
         self.quad_last_ms = {}
+        self.hs_trigger_cids = set()
         self._hw_sig = None
         self.led = None
         try:
@@ -420,6 +421,7 @@ class HardwareManager:
             self.pulse_deadlines, self.pulse_counts, self.total_pulses,
             self.last_edge_ms, self.last_pulse_ms, self.quad_counts,
             self.quad_prev_ab, self.quad_last_counts, self.quad_last_ms,
+            self.hs_trigger_cids,
         ):
             d.clear()
 
@@ -428,10 +430,14 @@ class HardwareManager:
         for c in comps or []:
             cfg = c.get("config") or {}
             ps = tuple((int(b["gpio"]), b.get("role", ""), b.get("mode", "")) for b in (c.get("pins") or []))
-            out.append((c.get("id", ""), c.get("catalog_id") or "", c.get("hardware_label") or "", c.get("kind") or "", ps, cfg.get("pwm_freq_hz"), bool(cfg.get("invert", False))))
+            hs = tuple(
+                (s.get("trigger", ""), s.get("trigger_pin_role") or "", s.get("trigger_edge") or "", s.get("action", ""), s.get("pin_role") or "", s.get("payload") or "", int(s.get("duration_ms") or 0))
+                for s in (cfg.get("handshake_steps") or [])
+            )
+            out.append((c.get("id", ""), c.get("catalog_id") or "", c.get("hardware_label") or "", c.get("kind") or "", ps, cfg.get("pwm_freq_hz"), bool(cfg.get("invert", False)), hs))
         return tuple(out)
 
-    def apply_config(self, comps):
+    def apply_config(self, comps, wdt=None):
         sig = self._hw_signature(comps)
         if sig == self._hw_sig and self.components:
             self.components = {c["id"]: c for c in comps}
@@ -566,6 +572,25 @@ class HardwareManager:
             sp = state.get("setpoint")
             if sp is not None and not int(cfg.get("pulse_ms") or 0):
                 self.apply_setpoint(cid, float(sp))
+            hsteps = cfg.get("handshake_steps") or []
+            if hsteps:
+                if any((s.get("trigger") or "on_init") == "on_pin_trigger" for s in hsteps):
+                    prev_in = {}
+                    for b in comp.get("pins", []):
+                        if b.get("mode") == "digital_in":
+                            hp = hs.get(b["role"])
+                            if hp is not None and hasattr(hp, "value"):
+                                prev_in[b["role"]] = hp.value()
+                    self.driver_states.setdefault(cid, {})["hs_prev"] = prev_in
+                    self.hs_trigger_cids.add(cid)
+                if any((s.get("trigger") or "on_init") == "on_init" for s in hsteps):
+                    fn = _drv_fn("handshake", "run_handshake_steps")
+                    if fn is not None:
+                        u_obj = self.uart_buses[cid][0] if cid in self.uart_buses else None
+                        try:
+                            fn(hsteps, "on_init", hs, u_obj, lambda: feed_wdt(wdt))
+                        except Exception as e:
+                            print("handshake init err:", e)
 
     def _is_servo(self, comp):
         cfg = comp.get("config") or {}
@@ -623,6 +648,8 @@ class HardwareManager:
         is_srv = self._is_servo(comp)
         self.pulse_deadlines.pop(cid, None)
 
+        hs_roles = set(s.get("pin_role") for s in (cfg.get("handshake_steps") or []) if s.get("pin_role"))
+        out_pins = [b for b in comp.get("pins", []) if b.get("mode") == "digital_out"]
         for b in comp.get("pins", []):
             h = hs.get(b["role"])
             if h is None:
@@ -646,6 +673,8 @@ class HardwareManager:
                     if pulse_ms > 0 and value > min_v:
                         self.pulse_deadlines[cid] = (time.ticks_add(time.ticks_ms(), pulse_ms), "pwm_rel")
             elif mode == "digital_out":
+                if b["role"] in hs_roles and len(out_pins) > 1:
+                    continue
                 act = value > min_v
                 h.value((0 if act else 1) if inv else (1 if act else 0))
                 if pulse_ms > 0 and act:
@@ -668,9 +697,13 @@ class HardwareManager:
                 hs = self.handles.get(cid, {})
                 if ph == "dig_rel":
                     self.pulse_deadlines.pop(cid, None)
+                    hs_roles = set(s.get("pin_role") for s in (cfg.get("handshake_steps") or []) if s.get("pin_role"))
+                    out_pins = [b for b in comp.get("pins", []) if b.get("mode") == "digital_out"]
                     for b in comp.get("pins", []):
                         h = hs.get(b["role"])
                         if h is not None and b["mode"] == "digital_out":
+                            if b["role"] in hs_roles and len(out_pins) > 1:
+                                continue
                             h.value(1 if inv else 0)
                     self.setpoints[cid] = min_v
                 elif ph == "pwm_rel":
@@ -693,6 +726,35 @@ class HardwareManager:
                         if h is not None and b["mode"] == "pwm":
                             h.duty_u16(0)
                     self.setpoints[cid] = min_v
+
+        if self.hs_trigger_cids:
+            for cid in list(self.hs_trigger_cids):
+                comp = self.components.get(cid)
+                if not comp:
+                    continue
+                hs = self.handles.get(cid, {})
+                st = self.driver_states.setdefault(cid, {})
+                prev = st.setdefault("hs_prev", {})
+                changed = {}
+                for b in comp.get("pins", []):
+                    if b.get("mode") == "digital_in":
+                        role = b["role"]
+                        hp = hs.get(role)
+                        if hp is not None and hasattr(hp, "value"):
+                            cur = hp.value()
+                            pv = prev.get(role, cur)
+                            if cur != pv:
+                                changed[role] = (pv, cur)
+                                prev[role] = cur
+                if changed:
+                    fn = _drv_fn("handshake", "run_handshake_steps")
+                    if fn is not None:
+                        hsteps = (comp.get("config") or {}).get("handshake_steps") or []
+                        u_obj = self.uart_buses[cid][0] if cid in self.uart_buses else None
+                        try:
+                            fn(hsteps, "on_pin_trigger", hs, u_obj, lambda: feed_wdt(wdt), changed)
+                        except Exception as e:
+                            print("handshake trig err:", e)
 
         gyro_fn = _drv_ns.get("read_l3g_gyro")
         if gyro_fn is None or not self.i2c_buses:
@@ -721,6 +783,15 @@ class HardwareManager:
             feed_wdt(wdt)
             hs = self.handles.get(cid, {})
             cfg = comp.get("config") or {}
+            hsteps = cfg.get("handshake_steps") or []
+            if hsteps and any((s.get("trigger") or "on_init") == "before_poll" for s in hsteps):
+                fn = _drv_fn("handshake", "run_handshake_steps")
+                if fn is not None:
+                    u_obj = self.uart_buses[cid][0] if cid in self.uart_buses else None
+                    try:
+                        fn(hsteps, "before_poll", hs, u_obj, lambda: feed_wdt(wdt))
+                    except Exception as e:
+                        print("handshake poll err:", e)
             kind = comp.get("kind", "")
             cat_id = comp.get("catalog_id") or ""
             ident = "{} {} {}".format(cat_id, comp.get("hardware_label") or "", comp.get("name") or "").lower()
@@ -1146,7 +1217,7 @@ def run():
                     if mt == "sync_config":
                         comps = data.get("components", [])
                         cached_comps = None
-                        hw.apply_config(comps)
+                        hw.apply_config(comps, wdt=wdt)
                         if data.get("safety"):
                             safety_cfg = data["safety"]
                         if data.get("telemetry_interval_ms") is not None:
@@ -1266,7 +1337,7 @@ def run():
                 if time.ticks_diff(time.ticks_ms(), last_comm_ms) >= off_ms:
                     _ensure_wdt()
                     if not hw.components and cached_comps:
-                        hw.apply_config(cached_comps)
+                        hw.apply_config(cached_comps, wdt=wdt)
                     if not failsafe_active:
                         print("MCUHive entering offline edge failsafe!")
                     failsafe_active = True

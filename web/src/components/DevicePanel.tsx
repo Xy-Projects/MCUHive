@@ -19,6 +19,7 @@ import {
   Power,
   Radar,
   RefreshCw,
+  Repeat,
   Share2,
   ShieldAlert,
   ShieldCheck,
@@ -43,6 +44,7 @@ import type {
   DeviceSafetyConfig,
   TelemetryPoint,
 } from '../types';
+import { formatHandshakeStepSummary } from './HandshakeSequenceEditor';
 import { PicoPinout } from './PicoPinout';
 import { PinWiringGuide } from './PinWiringGuide';
 import { TrendChart } from './TrendChart';
@@ -657,8 +659,21 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                               <> · <span className="mono">Power / Inline Rail</span></>
                             )}
                           </div>
-                          {inlineParts.length > 0 && (
+                          {(inlineParts.length > 0 || (comp.config.handshake_steps ?? []).length > 0) && (
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                              {(comp.config.handshake_steps ?? []).length > 0 && (
+                                <span
+                                  className="tag mono"
+                                  style={{ fontSize: 10, color: 'var(--accent)', borderColor: 'var(--accent)' }}
+                                  title={(comp.config.handshake_steps ?? [])
+                                    .map((s, i) => `${i + 1}. ${formatHandshakeStepSummary(s)}`)
+                                    .join('\n')}
+                                >
+                                  <Repeat size={9} style={{ marginRight: 3 }} />
+                                  {(comp.config.handshake_steps ?? []).length} handshake step
+                                  {(comp.config.handshake_steps ?? []).length === 1 ? '' : 's'}
+                                </span>
+                              )}
                               {inlineParts.map((inl) => (
                                 <span
                                   key={inl.id}
@@ -1129,6 +1144,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                                   activePins={comp.pins}
                                   inlineComponents={inlineParts}
                                   bundledBusPlan={savedBusPlan}
+                                  handshakeSteps={comp.config.handshake_steps}
                                   supplyVoltage={catItem.supply_voltage}
                                   imageUrl={catItem.image_url}
                                   datasheetUrl={catItem.datasheet_url}
@@ -1147,6 +1163,31 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                               </div>
                             );
                           })()}
+                          {(comp.config.handshake_steps ?? []).length > 0 && (
+                            <div className="companion-box" style={{ marginTop: 4 }}>
+                              <div className="companion-header">
+                                <Repeat size={11} />
+                                Hardware Handshake &amp; Init Sequence ({(comp.config.handshake_steps ?? []).length})
+                              </div>
+                              {(comp.config.handshake_steps ?? []).map((hs, hsIdx) => (
+                                <div className="companion-item" key={hs.id || hsIdx}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                    <span className="tag mono" style={{ fontSize: 10, color: 'var(--accent)', borderColor: 'var(--accent)' }}>
+                                      #{hsIdx + 1}
+                                    </span>
+                                    <span className="mono" style={{ fontSize: 11, color: 'var(--text-primary)' }}>
+                                      {formatHandshakeStepSummary(hs)}
+                                    </span>
+                                  </div>
+                                  {hs.notes && (
+                                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                                      {hs.notes}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
                           {inlineParts.length > 0 && (
                             <div className="companion-box" style={{ marginTop: 4 }}>
                               <div className="companion-header">

@@ -36,6 +36,7 @@ import {
 } from '../schematicModel';
 import type {
   CatalogHardware,
+  HandshakeStep,
   InlineComponent,
   McuBoardProfile,
   ModulePinGuide,
@@ -51,6 +52,7 @@ interface VisualWiringDiagramProps {
   inlineComponents?: InlineComponent[];
   retrofitPlan?: ApplianceRetrofitPlan | null;
   bundledBusPlan?: BundledBusPlan | null;
+  handshakeSteps?: HandshakeStep[];
   supplyVoltage?: string | null;
   imageUrl?: string | null;
   datasheetUrl?: string | null;
@@ -390,6 +392,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
   inlineComponents = [],
   retrofitPlan,
   bundledBusPlan,
+  handshakeSteps,
   supplyVoltage,
   imageUrl,
   datasheetUrl,
@@ -421,6 +424,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
     retrofitPlan,
     supplyVoltage ?? undefined,
     bundledBusPlan,
+    handshakeSteps,
   );
   const discreteResult = applyDiscreteSubstitutions(rawGraph, boardProfile);
   const effectiveWiringStyle =
@@ -568,6 +572,14 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
       const pin = pb?.pinPos.get(t.alignPinId);
       if (pin) {
         y = Math.max(targetCursorY, pin.y);
+      }
+    } else if (hasBoxes && graph.picoToTarget.some((pt) => pt.toTargetId === t.id)) {
+      let lowestBox = 0;
+      for (const pb of placedBoxes.values()) {
+        lowestBox = Math.max(lowestBox, pb.y + pb.h + pb.extraBelow);
+      }
+      if (lowestBox > 0) {
+        y = Math.max(targetCursorY, lowestBox + 22);
       }
     }
     targetPos.set(t.id, { x: TARGET_X, y });

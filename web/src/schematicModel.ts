@@ -1,6 +1,6 @@
 import type { ApplianceRetrofitPlan } from './applianceRetrofit';
 import type { BundledBusPlan } from './bundledBus';
-import type { InlineComponent, ModulePinGuide, PinBinding } from './types';
+import type { HandshakeStep, InlineComponent, ModulePinGuide, PinBinding } from './types';
 
 export type PowerGroundRelation =
   | 'tied_gnd'
@@ -5316,6 +5316,65 @@ function buildBundledBusSchematic(
   };
 }
 
+function appendHandshakeWires(
+  graph: SchematicGraph,
+  activePins: PinBinding[],
+  handshakeSteps?: HandshakeStep[],
+): SchematicGraph {
+  if (!handshakeSteps || handshakeSteps.length === 0) return graph;
+  const referencedRoles = new Set<string>();
+  for (const s of handshakeSteps) {
+    if (s.pin_role) referencedRoles.add(s.pin_role);
+    if (s.trigger_pin_role) referencedRoles.add(s.trigger_pin_role);
+  }
+  if (referencedRoles.size === 0) return graph;
+
+  const wiredPhys = new Set<number>();
+  for (const w of graph.picoToBox) wiredPhys.add(w.picoPhys);
+  for (const w of graph.picoToTarget) wiredPhys.add(w.picoPhys);
+
+  const extraTargets: TargetTerminal[] = [];
+  const extraWires: PicoToTargetWire[] = [];
+
+  const fallbackSlots = [19, 20, 21, 22, 24, 25, 26, 27, 29, 14, 15, 16, 17];
+  for (const pin of activePins) {
+    if (!referencedRoles.has(pin.role)) continue;
+    const rawPhys = gpioToPhysicalPin(pin.gpio);
+    if (rawPhys !== null && wiredPhys.has(rawPhys)) continue;
+    const phys = rawPhys ?? fallbackSlots.find((s) => !wiredPhys.has(s)) ?? 19;
+    wiredPhys.add(phys);
+    const triggers = Array.from(
+      new Set(
+        handshakeSteps
+          .filter((s) => s.pin_role === pin.role || s.trigger_pin_role === pin.role)
+          .map((s) => (s.trigger === 'on_init' ? 'init' : s.trigger === 'before_poll' ? 'pre-poll' : 'trigger')),
+      ),
+    ).join(', ');
+    const targetId = `t_hs_${pin.role}_${pin.gpio}`;
+    extraTargets.push({
+      id: targetId,
+      label: `Handshake: ${pin.role.toUpperCase()}`,
+      sublabel: `${pin.mode} · ${triggers || 'handshake'}`,
+      color: '#a78bfa',
+      badge: 'HANDSHAKE',
+    });
+    extraWires.push({
+      id: `w_hs_${pin.role}_${pin.gpio}`,
+      picoPhys: phys,
+      picoTag: `GP${pin.gpio}`,
+      toTargetId: targetId,
+      color: '#a78bfa',
+    });
+  }
+
+  if (extraTargets.length === 0) return graph;
+  return {
+    ...graph,
+    targets: [...graph.targets, ...extraTargets],
+    picoToTarget: [...graph.picoToTarget, ...extraWires],
+  };
+}
+
 export function buildSchematicGraph(
   title: string,
   pinGuide: ModulePinGuide[],
@@ -5324,26 +5383,31 @@ export function buildSchematicGraph(
   retrofitPlan?: ApplianceRetrofitPlan | null,
   supplyVoltage?: string,
   bundledBusPlan?: BundledBusPlan | null,
+  handshakeSteps?: HandshakeStep[],
 ): SchematicGraph {
+  let base: SchematicGraph;
   if (bundledBusPlan) {
-    return buildBundledBusSchematic(title, activePins, bundledBusPlan);
-  }
+    base = buildBundledBusSchematic(title, activePins, bundledBusPlan);
+  } else {
+    const hasRetrofitBox =
+      retrofitPlan &&
+      ((retrofitPlan.control !== 'none' && retrofitPlan.control !== 'native_pcb') ||
+        retrofitPlan.monitor !== 'none');
 
-  const hasRetrofitBox =
-    retrofitPlan &&
-    ((retrofitPlan.control !== 'none' && retrofitPlan.control !== 'native_pcb') ||
-      retrofitPlan.monitor !== 'none');
-
-  if (hasRetrofitBox) {
-    return buildRetrofitSchematic(title, pinGuide, activePins, retrofitPlan);
+    if (hasRetrofitBox) {
+      base = buildRetrofitSchematic(title, pinGuide, activePins, retrofitPlan);
+    } else {
+      const specialized = buildSpecializedBusSchematic(
+        title,
+        pinGuide,
+        activePins,
+        inlineComponents,
+        supplyVoltage ?? '',
+      );
+      base =
+        specialized ??
+        buildGenericSchematic(title, pinGuide, activePins, inlineComponents, supplyVoltage ?? '');
+    }
   }
-  const specialized = buildSpecializedBusSchematic(
-    title,
-    pinGuide,
-    activePins,
-    inlineComponents,
-    supplyVoltage ?? '',
-  );
-  if (specialized) return specialized;
-  return buildGenericSchematic(title, pinGuide, activePins, inlineComponents, supplyVoltage ?? '');
+  return appendHandshakeWires(base, activePins, handshakeSteps);
 }

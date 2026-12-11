@@ -214,6 +214,34 @@ pub struct BusChannelMapping {
     pub source_group: String,
 }
 
+fn default_handshake_trigger() -> String {
+    "on_init".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HandshakeStep {
+    pub id: String,
+    /// "on_init" | "before_poll" | "on_pin_trigger"
+    #[serde(default = "default_handshake_trigger")]
+    pub trigger: String,
+    /// Optional input pin role that fires an "on_pin_trigger" step (defaults to any bound digital_in pin)
+    #[serde(default)]
+    pub trigger_pin_role: Option<String>,
+    /// Optional edge filter for "on_pin_trigger": "rising" | "falling" | "any"
+    #[serde(default)]
+    pub trigger_edge: Option<String>,
+    /// "pin_high" | "pin_low" | "pin_pulse_high" | "pin_pulse_low" | "wait_pin_high" | "wait_pin_low" | "delay_ms" | "uart_send" | "uart_expect"
+    pub action: String,
+    #[serde(default)]
+    pub pin_role: Option<String>,
+    #[serde(default)]
+    pub payload: Option<String>,
+    #[serde(default)]
+    pub duration_ms: Option<u32>,
+    #[serde(default)]
+    pub notes: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComponentConfig {
     pub unit: String,
@@ -241,6 +269,9 @@ pub struct ComponentConfig {
     /// Address-mapped readback channels carried over a single shared bundled cable/bus
     #[serde(default)]
     pub bus_channels: Vec<BusChannelMapping>,
+    /// Optional user-defined GPIO/serial hardware initialization & handshake steps
+    #[serde(default)]
+    pub handshake_steps: Vec<HandshakeStep>,
 }
 
 fn default_scale() -> f64 {
@@ -266,6 +297,7 @@ impl Default for ComponentConfig {
             calibration: None,
             bus_protocol: None,
             bus_channels: Vec::new(),
+            handshake_steps: Vec::new(),
         }
     }
 }

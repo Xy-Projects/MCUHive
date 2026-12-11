@@ -36,6 +36,7 @@ import {
 } from '../bundledBus';
 import { ApplianceOptionGroups } from './ApplianceOptionGroups';
 import { BundledBusConfigurator } from './BundledBusConfigurator';
+import { HandshakeSequenceEditor } from './HandshakeSequenceEditor';
 import { PinWiringGuide } from './PinWiringGuide';
 import { VisualWiringDiagram } from './VisualWiringDiagram';
 import type {
@@ -46,6 +47,7 @@ import type {
   ComponentKind,
   Device,
   DeviceComponent,
+  HandshakeStep,
   InlineComponent,
   InterfacingRecipe,
   PinBinding,
@@ -516,10 +518,17 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
         setHardwareLabel(plan.hardwareLabel);
       }
       setKind(plan.kind);
-      setPins(mappedPins);
+      setPins((prev) => {
+        if (!preserveName) return mappedPins;
+        const planRoles = new Set(mappedPins.map((p) => p.role));
+        const usedGpios = new Set(mappedPins.map((p) => p.gpio));
+        const extraPins = prev.filter((p) => !planRoles.has(p.role) && !usedGpios.has(p.gpio));
+        return [...mappedPins, ...extraPins];
+      });
       setConfig((prev) => ({
         ...plan.config,
         poll_interval_ms: prev.poll_interval_ms ?? plan.config.poll_interval_ms,
+        handshake_steps: prev.handshake_steps ?? plan.config.handshake_steps,
       }));
       setInlineComponents(
         plan.inlineComponents.map((inl) => ({
@@ -855,8 +864,26 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
 
   const addPinRow = () => {
     const usedHere = new Set(pins.map((p) => p.gpio));
-    const nextGpio = validGpios.find((g) => !occupiedGpios.has(g) && !usedHere.has(g)) ?? 2;
+    const nextGpio = boardValidGpios.find((g) => !occupiedGpios.has(g) && !usedHere.has(g)) ?? boardValidGpios[0] ?? 2;
     setPins((prev) => [...prev, { role: `pin_${prev.length + 1}`, gpio: nextGpio, mode: 'digital_out' }]);
+  };
+
+  const ensureHandshakePins = (reqs: Array<{ role: string; mode: string }>) => {
+    setPins((prev) => {
+      const next = [...prev];
+      const usedHere = new Set(next.map((p) => p.gpio));
+      for (const req of reqs) {
+        if (next.some((p) => p.role === req.role)) continue;
+        const freeGpio =
+          boardValidGpios.find((g) => !occupiedGpios.has(g) && !usedHere.has(g)) ??
+          boardValidGpios.find((g) => !usedHere.has(g)) ??
+          boardValidGpios[0] ??
+          2;
+        usedHere.add(freeGpio);
+        next.push({ role: req.role, gpio: freeGpio, mode: req.mode });
+      }
+      return next;
+    });
   };
 
   const removePinRow = (idx: number) => {
@@ -1582,6 +1609,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                           inlineComponents={effectiveInline}
                           retrofitPlan={liveRetrofitPlan}
                           bundledBusPlan={liveBundledBusPlan}
+                          handshakeSteps={config.handshake_steps}
                           supplyVoltage={selectedCatalog.supply_voltage}
                           imageUrl={selectedCatalog.image_url}
                           datasheetUrl={selectedCatalog.datasheet_url}
@@ -2050,6 +2078,16 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                   );
                 })}
               </div>
+
+              {/* Hardware Handshake & Init Sequence (GPIO / Serial) */}
+              <HandshakeSequenceEditor
+                steps={config.handshake_steps ?? []}
+                pins={pins}
+                onChangeSteps={(nextSteps: HandshakeStep[]) =>
+                  setConfig((c) => ({ ...c, handshake_steps: nextSteps }))
+                }
+                onEnsurePins={ensureHandshakePins}
+              />
 
               {/* NEW: Inline & Supporting Electronic Components (Resistors, Capacitors, Diodes, Level Shifters) */}
               <div

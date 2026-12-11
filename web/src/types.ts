@@ -134,6 +134,33 @@ export interface BusChannelMapping {
   source_group?: string;
 }
 
+export type HandshakeTrigger = 'on_init' | 'before_poll' | 'on_pin_trigger';
+
+export type HandshakeEdge = 'rising' | 'falling' | 'any';
+
+export type HandshakeAction =
+  | 'pin_high'
+  | 'pin_low'
+  | 'pin_pulse_high'
+  | 'pin_pulse_low'
+  | 'wait_pin_high'
+  | 'wait_pin_low'
+  | 'delay_ms'
+  | 'uart_send'
+  | 'uart_expect';
+
+export interface HandshakeStep {
+  id: string;
+  trigger: HandshakeTrigger;
+  trigger_pin_role?: string | null;
+  trigger_edge?: HandshakeEdge | null;
+  action: HandshakeAction;
+  pin_role?: string | null;
+  payload?: string | null;
+  duration_ms?: number | null;
+  notes?: string;
+}
+
 export interface ComponentConfig {
   unit: string;
   scale: number;
@@ -147,6 +174,7 @@ export interface ComponentConfig {
   calibration?: CalibrationCurve | null;
   bus_protocol?: string | null;
   bus_channels?: BusChannelMapping[];
+  handshake_steps?: HandshakeStep[];
 }
 
 export interface ChannelReading {

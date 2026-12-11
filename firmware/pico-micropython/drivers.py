@@ -1032,3 +1032,120 @@ def run_pin_test(gpio, mode, val=None, dur_ms=500):
             return round((machine.ADC(machine.Pin(g)).read_u16() / 65535.0) * 3.3, 4)
         return float(machine.Pin(g, machine.Pin.IN, machine.Pin.PULL_UP).value())
     raise ValueError("Bad mode: " + str(mode))
+
+
+# ===DRV:handshake===
+def _parse_hs_bytes(s):
+    if not s:
+        return b""
+    st = str(s).strip()
+    lo = st.lower()
+    if lo.startswith("hex:"):
+        toks = st[4:].replace(",", " ").split()
+        return bytes(int(t, 16) & 0xFF for t in toks if t)
+    toks = st.replace(",", " ").split()
+    if toks and all(t.lower().startswith("0x") for t in toks):
+        return bytes(int(t, 16) & 0xFF for t in toks)
+    out = bytearray()
+    i, n = 0, len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n:
+            nx = s[i + 1]
+            if nx == "n":
+                out.append(10)
+                i += 2
+            elif nx == "r":
+                out.append(13)
+                i += 2
+            elif nx == "t":
+                out.append(9)
+                i += 2
+            elif nx == "\\":
+                out.append(92)
+                i += 2
+            elif nx == "x" and i + 3 < n:
+                try:
+                    out.append(int(s[i + 2 : i + 4], 16) & 0xFF)
+                    i += 4
+                except Exception:
+                    out.append(ord(c))
+                    i += 1
+            else:
+                out.extend(nx.encode("utf-8"))
+                i += 2
+        else:
+            out.extend(c.encode("utf-8"))
+            i += 1
+    return bytes(out)
+
+
+def _match_hs_edge(fired, trole, edge):
+    if fired is None:
+        return True
+    items = [(trole, fired[trole])] if (trole and trole in fired) else ([] if trole else list(fired.items()))
+    for _, pair in items:
+        pv, cv = pair
+        if edge == "rising" and pv == 0 and cv == 1:
+            return True
+        if edge == "falling" and pv == 1 and cv == 0:
+            return True
+        if edge == "any" and pv != cv:
+            return True
+    return False
+
+
+def run_handshake_steps(steps, trigger, hs, uart=None, feed=None, fired_pins=None):
+    ran = 0
+    for st in steps or []:
+        if (st.get("trigger") or "on_init") != trigger:
+            continue
+        if trigger == "on_pin_trigger" and not _match_hs_edge(fired_pins, st.get("trigger_pin_role"), (st.get("trigger_edge") or "rising").lower()):
+            continue
+        if feed:
+            feed()
+        act = st.get("action") or ""
+        role = st.get("pin_role") or ""
+        p = hs.get(role) if role else None
+        dur = min(2000, max(1, int(st.get("duration_ms") or 50)))
+        if act == "pin_high" and p is not None and hasattr(p, "value"):
+            p.value(1)
+        elif act == "pin_low" and p is not None and hasattr(p, "value"):
+            p.value(0)
+        elif act in ("pin_pulse_high", "pin_pulse_low") and p is not None and hasattr(p, "value"):
+            hi = 1 if act == "pin_pulse_high" else 0
+            p.value(hi)
+            time.sleep_ms(dur)
+            p.value(0 if hi else 1)
+        elif act in ("wait_pin_high", "wait_pin_low") and p is not None and hasattr(p, "value"):
+            tgt = 1 if act == "wait_pin_high" else 0
+            t0 = time.ticks_ms()
+            while time.ticks_diff(time.ticks_ms(), t0) < dur:
+                if p.value() == tgt:
+                    break
+                if feed:
+                    feed()
+                time.sleep_ms(4)
+        elif act == "delay_ms":
+            time.sleep_ms(dur)
+        elif act == "uart_send" and uart is not None:
+            data = _parse_hs_bytes(st.get("payload"))
+            if data:
+                uart.write(data)
+        elif act == "uart_expect" and uart is not None:
+            exp = _parse_hs_bytes(st.get("payload"))
+            buf, t0 = bytearray(), time.ticks_ms()
+            while time.ticks_diff(time.ticks_ms(), t0) < dur:
+                if uart.any():
+                    c = uart.read()
+                    if c:
+                        buf.extend(c)
+                        if not exp or exp in buf:
+                            break
+                if feed:
+                    feed()
+                time.sleep_ms(5)
+        ran += 1
+        if feed:
+            feed()
+    return ran
