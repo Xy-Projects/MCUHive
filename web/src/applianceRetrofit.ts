@@ -1513,21 +1513,21 @@ export function buildApplianceRetrofitPlan(
       },
       inlineComponents: [],
       pinGuide: [
-        { pin: '[Console] Pin 14 (RX)', target: fmtGp(0), category: 'gpio', pin_role: 'tx', notes: 'Pico UART0 TX sends wakeup/LOOP commands (19200 8N1).' },
-        { pin: '[Console] Pin 16 (TX)', target: fmtGp(1), category: 'gpio', pin_role: 'rx', notes: 'Pico UART0 RX receives 99-byte Davis LOOP packets.' },
-        { pin: '[Console] Pin 18 (GND)', target: 'Pico GND (Pin 38)', category: 'ground', notes: 'Common 3.3V logic ground.' },
+        { pin: '[Console] Pin 5 (RXD0)', target: fmtGp(0), category: 'gpio', pin_role: 'tx', notes: 'Viewed from back of Console (Pin 1 bottom-right): MCU UART0 TX sends wakeup/LOOP commands (19200 8N1).' },
+        { pin: '[Console] Pin 6 (TXD0)', target: fmtGp(1), category: 'gpio', pin_role: 'rx', notes: 'Console Pin 6 (TXD0) sends 99-byte Davis LOOP packets to MCU UART0 RX.' },
+        { pin: '[Console] Pin 15/16 (GND)', target: 'MCU GND (Pin 38)', category: 'ground', notes: 'Common 3.3V logic ground (Pin 15 & 16 are GND; avoid Pin 7 RST & Pin 13/14 VCC).' },
       ],
       parts: [
         {
           name: '2×10-Pin 2.0mm Pitch Header Cable (Davis Console Back-Bay Expansion)',
           role: 'Console WeatherLink TTL Tap',
           required: true,
-          connection: 'Connect Console Pin 14 (RX)→GP0, Pin 16 (TX)→GP1, Pin 18 (GND)→GND.',
+          connection: 'Connect Console Pin 5 (RXD0) ← GP0 TX, Pin 6 (TXD0) → GP1 RX, Pin 15 or 16 (GND) ↔ GND.',
           purchase_url: 'https://www.weewx.com/docs/hardware.htm#vantage_notes',
           vendor: 'WeeWX Docs',
         },
       ],
-      wiringNote: 'Console WeatherLink TTL UART (19200 8N1): Console Pin 14 (RX)→GP0, Pin 16 (TX)→GP1, Pin 18 (GND)→Pin 38.',
+      wiringNote: 'Console WeatherLink TTL UART (19200 8N1, back view Pin 1 bottom-right): Console Pin 5 (RXD0) ← GP0 TX, Pin 6 (TXD0) → GP1 RX, Pin 15/16 (GND) ↔ Pin 38.',
       formulaHint: 'Davis Console Serial LOOP/LOOP2 Protocol (19200 8N1)',
     };
   } else if (control === 'wx_rs485') {

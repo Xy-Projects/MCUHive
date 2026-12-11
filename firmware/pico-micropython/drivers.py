@@ -856,36 +856,41 @@ def read_davis_loop(uart, st, bus_channels):
         while uart.any():
             uart.read()
         ok = False
-        for _ in range(3):
+        wb = bytearray()
+        for _ in range(2):
             uart.write(b"\n")
-            t0, wb = time.ticks_ms(), bytearray()
-            while time.ticks_diff(time.ticks_ms(), t0) < 350:
+            t0 = time.ticks_ms()
+            while time.ticks_diff(time.ticks_ms(), t0) < 650:
                 if uart.any():
                     wb.extend(uart.read() or b"")
-                    if b"\n\r" in wb:
+                    if b"\n\r" in wb or b"\r\n" in wb:
                         ok = True
                         break
-                time.sleep_ms(10)
+                time.sleep_ms(12)
             if ok:
                 break
         if not ok:
-            st["dv_next"] = time.ticks_add(now, 4000)
-            return st.get("dv_v"), st.get("dv_c") or [_ch("Console", 0.0, "no wakeup")]
+            print("Davis wake timeout, rx:", bytes(wb))
+            st["dv_next"] = time.ticks_add(now, 3000)
+            return st.get("dv_v"), st.get("dv_c") or [_ch("Console UART", 0.0, "no wakeup")]
         uart.write(b"LOOP 1\n")
         buf, t0 = bytearray(), time.ticks_ms()
-        while time.ticks_diff(time.ticks_ms(), t0) < 900:
+        while time.ticks_diff(time.ticks_ms(), t0) < 1200:
             if uart.any():
                 buf.extend(uart.read() or b"")
                 if len(buf) >= 100:
                     break
-            time.sleep_ms(8)
+            time.sleep_ms(10)
         ix = buf.find(b"LOO")
         if ix < 0 or len(buf) < ix + 99:
-            st["dv_next"] = time.ticks_add(now, 4000)
-            return st.get("dv_v"), st.get("dv_c") or []
+            print("Davis LOOP bad reply:", bytes(buf[:32]))
+            st["dv_next"] = time.ticks_add(now, 3000)
+            msg = "v3.00+ locked" if b"NO" in buf else "bad reply"
+            return st.get("dv_v"), st.get("dv_c") or [_ch("Console UART", 0.0, msg)]
         pkt = bytes(buf[ix : ix + 99])
         if _dv_crc(pkt) != 0:
-            return st.get("dv_v"), st.get("dv_c") or []
+            print("Davis LOOP CRC fail")
+            return st.get("dv_v"), st.get("dv_c") or [_ch("Console UART", 0.0, "crc err")]
         chs, pri = [], None
         for ch in bus_channels or []:
             if not ch.get("enabled", True):

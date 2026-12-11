@@ -1,4 +1,4 @@
-# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython 0.9.0-mpy)
+# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython 0.9.1-mpy)
 # Ultra-low RAM: compiles ONLY the active sensor's <=4 KB section from drivers.py on demand!
 import gc
 import json
@@ -13,7 +13,7 @@ gc.collect()
 from ws_client import WebSocketClient, WebSocketClosed
 gc.collect()
 
-FIRMWARE_VERSION = "0.9.0-mpy"
+FIRMWARE_VERSION = "0.9.1-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -720,6 +720,7 @@ class HardwareManager:
         for cid, comp in self.components.items():
             feed_wdt(wdt)
             hs = self.handles.get(cid, {})
+            cfg = comp.get("config") or {}
             kind = comp.get("kind", "")
             cat_id = comp.get("catalog_id") or ""
             ident = "{} {} {}".format(cat_id, comp.get("hardware_label") or "", comp.get("name") or "").lower()

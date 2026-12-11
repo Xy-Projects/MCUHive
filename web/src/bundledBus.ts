@@ -574,24 +574,24 @@ export function buildBundledBusPlan(
       inlineComponents: [],
       pinGuide: [
         {
-          pin: '[Console] 20-Pin TXD (Pin 5)',
-          target: 'MCU UART RX (GP1)',
-          category: 'gpio',
-          pin_role: 'rx',
-          notes: '3.3V CMOS TTL serial (19200 8N1) streaming 99-byte LOOP/LOOP2 packets for ALL checked outdoor + indoor sensors.',
-        },
-        {
-          pin: '[Console] 20-Pin RXD (Pin 6)',
-          target: 'MCU UART TX (GP0)',
+          pin: '[Console] Pin 5 (RXD0)',
+          target: 'MCU UART TX (GP0 · Pin 1)',
           category: 'gpio',
           pin_role: 'tx',
-          notes: 'MCU sends wakeup (\\n) and LOOP 1 / LPS 2 1 commands. (Console firmware v3.00+ requires WeatherLink logger/ATtiny85 auth handshake.)',
+          notes: 'As seen from back of Console (Pin 1 bottom-right, Pin 2 top-right): Console Pin 5 (RXD0) receives wakeup (\\n) and LOOP 1 commands from MCU TX (GP0).',
         },
         {
-          pin: '[Console] 20-Pin GND (Pin 7/8)',
+          pin: '[Console] Pin 6 (TXD0)',
+          target: 'MCU UART RX (GP1 · Pin 2)',
+          category: 'gpio',
+          pin_role: 'rx',
+          notes: 'Console Pin 6 (TXD0) transmits 3.3V CMOS 19200 8N1 LOOP/LOOP2 packets to MCU RX (GP1). (v3.00+ consoles may require a logger/ATtiny85 auth mod.)',
+        },
+        {
+          pin: '[Console] Pin 15 or 16 (GND)',
           target: 'MCU GND (Pin 38)',
           category: 'ground',
-          notes: 'Common 3.3V logic ground — keep 5V Arduino level-shifted!',
+          notes: 'Common 3.3V logic ground! (Do NOT connect Pin 7 RST, Pin 8 PC4, Pin 13/14 VCC, or Pin 18 DC IN.)',
         },
         {
           pin: '[Console] RJ11 ISS Jack',
@@ -605,12 +605,12 @@ export function buildBundledBusPlan(
           name: '2×10-Pin 2.0mm Pitch Header / Jumper Leads (Console Rear Expansion Bay)',
           role: 'Console 20-Pin WeatherLink Tap',
           required: true,
-          connection: 'Tap Console 20-pin 2.0mm header TXD → MCU RX, RXD → MCU TX, GND → MCU GND (strictly 3.3V logic!).',
+          connection: 'Looking into the back of the Console (Pin 1 bottom-right): Pin 5 (RXD0) ← MCU TX (GP0), Pin 6 (TXD0) → MCU RX (GP1), Pin 15 or 16 (GND) ↔ MCU GND.',
           purchase_url: 'https://www.weewx.com/docs/hardware.htm#vantage_notes',
           vendor: 'WeeWX Docs',
         },
       ],
-      wiringNote: `Single Console 20-Pin UART Tap (19200 8N1 3.3V TTL): Console powers the outdoor ISS over its existing RJ11 cable and streams ${enabledChannels.length} channels (${chSummary}) to MCU GP0/GP1.`,
+      wiringNote: `Single Console 20-Pin UART Tap (19200 8N1 3.3V TTL — viewed from back of Console, Pin 1 bottom-right): Console Pin 5 (RXD0) ← GP0 TX, Pin 6 (TXD0) → GP1 RX, Pin 15/16 (GND) ↔ GND. Streams ${enabledChannels.length} channels (${chSummary}).`,
       formulaHint: `Davis LOOP/LOOP2 Binary Packets (${enabledChannels.length} address-mapped channels)`,
     };
   }

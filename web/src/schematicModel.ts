@@ -925,9 +925,9 @@ function buildRetrofitSchematic(
       subtitle: '19200 8N1 · 3.3V TTL',
       accentColor: '#38bdf8',
       leftPins: [
-        { id: 'rx', label: 'Pin 14 · RX', side: 'left', color: '#38bdf8' },
-        { id: 'tx', label: 'Pin 16 · TX', side: 'left', color: '#10b981' },
-        { id: 'gnd', label: 'Pin 18 · GND', side: 'left', color: '#94a3b8' },
+        { id: 'rx', label: 'Pin 5 · RXD0', side: 'left', color: '#38bdf8' },
+        { id: 'tx', label: 'Pin 6 · TXD0', side: 'left', color: '#10b981' },
+        { id: 'gnd', label: 'Pin 15/16 · GND', side: 'left', color: '#94a3b8' },
       ],
       rightPins: [
         { id: 'loop', label: 'LOOP / LOOP2', side: 'right', color: '#38bdf8' },
@@ -4875,8 +4875,8 @@ function buildBundledBusSchematic(
       hasIsolation: false,
       safetyBanners: [
         {
-          title: '3.3V CMOS Logic & Firmware v3.00+ Note',
-          text: 'Console 20-pin header is strictly 3.3V TTL (level-shift if using 5V Arduino!). Firmware v3.00+ requires official WeatherLink or open-source ATtiny85/DataFlash logger auth.',
+          title: '20-Pin Back-View Orientation & 3.3V Logic (Pin 1 = Bottom-Right)',
+          text: 'Viewed from back of Console: Pin 5 (RXD0) ← MCU TX, Pin 6 (TXD0) → MCU RX, Pin 15 or 16 = GND. Do NOT connect Pin 7 (RST), Pin 8 (PC4), Pin 13/14 (VCC), or Pin 18 (DC IN)!',
         },
       ],
       boxes: [
@@ -4884,13 +4884,13 @@ function buildBundledBusSchematic(
           id: 'bus_con_20p',
           column: 0,
           title: '20-Pin WeatherLink',
-          subtitle: '2×10 · 2.0mm · 19200 8N1',
+          subtitle: 'Back View · P1 Bottom-Right',
           accentColor: '#38bdf8',
           catalogId: 'passive_basic_terminal_2pin',
           leftPins: [
-            { id: 'rxd', label: 'Pin 6 · Console RXD', side: 'left', color: '#38bdf8' },
-            { id: 'txd', label: 'Pin 5 · Console TXD', side: 'left', color: '#10b981' },
-            { id: 'gnd', label: 'Pin 7/8 · GND', side: 'left', color: '#94a3b8' },
+            { id: 'rxd', label: 'Pin 5 · RXD0 (In)', side: 'left', color: '#38bdf8' },
+            { id: 'txd', label: 'Pin 6 · TXD0 (Out)', side: 'left', color: '#10b981' },
+            { id: 'gnd', label: 'Pin 15/16 · GND', side: 'left', color: '#94a3b8' },
           ],
           rightPins: [
             { id: 'loop', label: 'LOOP / LOOP2 Stream', side: 'right', color: '#38bdf8' },
