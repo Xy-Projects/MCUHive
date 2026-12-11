@@ -1,4 +1,4 @@
-# MCUHive MicroPython Driver Suite (0.9.3-mpy)
+# MCUHive MicroPython Driver Suite (0.9.4-mpy)
 # Partitioned into <=4 KB `# ===DRV:<name>===` sections so RP2040 compiles ONLY
 # the active sensor's section (~8 KB peak RAM) instead of all 30+ KB after TLS!
 import math
@@ -1473,3 +1473,244 @@ def run_handshake_steps(steps, trigger, hs, uart=None, feed=None, fired_pins=Non
         i += 1
         if feed: feed()
     return {"ok": all_ok and not aborted, "aborted": aborted, "skip_poll": skip_poll, "total_ms": max(0, time.ticks_diff(time.ticks_ms(), t_start)), "steps": res}
+
+
+# ===DRV:hs_spi_irq===
+def _spi_slave_service_py(cfg, rmeta, rblob, stats):
+    m = machine.mem32
+    sio_a = 0xD0000004
+    sb, rb, rbit = cfg[0], cfg[1], cfg[2]
+    cm, ce, nr, msp = cfg[5], cfg[6], cfg[7], cfg[8]
+    if (m[sio_a] & cm) != ce:
+        return
+    st = dum = fl = off = bl = txp = rxc = sp = 0
+    for k in range(6, 14):
+        stats[k] = 0
+    while (m[sio_a] & cm) == ce and sp < msp:
+        if m[sb + 0x0C] & 4:
+            b = m[sb + 0x08] & 0xFF
+            sp = 0
+            if rxc < 32:
+                stats[6 + (rxc >> 2)] |= b << ((rxc & 3) * 8)
+            rxc += 1
+            if st == 0:
+                stats[4] = b
+                mi = -1
+                for r in range(nr):
+                    if rmeta[r * 5] == b:
+                        mi = r; break
+                if mi >= 0:
+                    stats[1] += 1
+                    p = mi * 5
+                    dum, fl, off, bl = rmeta[p + 1], rmeta[p + 2], rmeta[p + 3], rmeta[p + 4]
+                    txp, st = 0, 1
+                else:
+                    stats[2] += 1; st = 2
+            if st == 1:
+                if txp < dum:
+                    if m[sb + 0x0C] & 2:
+                        m[sb + 0x08] = fl; stats[3] += 1
+                    txp += 1
+                elif txp < dum + bl:
+                    if m[sb + 0x0C] & 2:
+                        m[sb + 0x08] = rblob[off + (txp - dum)]; stats[3] += 1
+                    txp += 1
+                else:
+                    st = 2
+        else:
+            sp += 1
+    stats[0] += 1; stats[5] = rxc
+    m[rb + 0x2000] = rbit
+    m[rb + 0x3000] = rbit
+    while (m[rb + 0x08] & rbit) == 0:
+        pass
+    m[sb] = cfg[3]; m[sb + 0x10] = cfg[4]; m[sb + 0x04] = 0x06
+
+
+def _mk_viper_spi_svc():
+    try:
+        import micropython
+        @micropython.viper
+        def _svc(cfg: ptr32, rmeta: ptr16, rblob: ptr8, stats: ptr32):
+            sio = ptr32(0xD0000004)
+            spi = ptr32(cfg[0])
+            cm = uint(cfg[5]); ce = uint(cfg[6])
+            if (sio[0] & cm) != ce:
+                return
+            nr = int(cfg[7]); msp = int(cfg[8])
+            st = 0; dum = 0; fl = 0; off = 0; bl = 0; txp = 0; rxc = 0; sp = 0
+            k = 6
+            while k < 14:
+                stats[k] = 0; k += 1
+            while (sio[0] & cm) == ce and sp < msp:
+                if spi[3] & 4:
+                    b = int(spi[2] & 0xFF)
+                    sp = 0
+                    if rxc < 32:
+                        wi = 6 + (rxc >> 2)
+                        stats[wi] = stats[wi] | uint(b << ((rxc & 3) * 8))
+                    rxc += 1
+                    if st == 0:
+                        stats[4] = uint(b)
+                        mi = -1; r = 0
+                        while r < nr:
+                            if int(rmeta[r * 5]) == b:
+                                mi = r; break
+                            r += 1
+                        if mi >= 0:
+                            stats[1] = stats[1] + 1
+                            p = mi * 5
+                            dum = int(rmeta[p + 1]); fl = int(rmeta[p + 2])
+                            off = int(rmeta[p + 3]); bl = int(rmeta[p + 4])
+                            txp = 0; st = 1
+                        else:
+                            stats[2] = stats[2] + 1; st = 2
+                    if st == 1:
+                        if txp < dum:
+                            if spi[3] & 2:
+                                spi[2] = uint(fl); stats[3] = stats[3] + 1
+                            txp += 1
+                        elif txp < dum + bl:
+                            if spi[3] & 2:
+                                spi[2] = uint(rblob[off + (txp - dum)]); stats[3] = stats[3] + 1
+                            txp += 1
+                        else:
+                            st = 2
+                else:
+                    sp += 1
+            stats[0] = stats[0] + 1; stats[5] = uint(rxc)
+            rb = uint(cfg[1]); rbit = uint(cfg[2])
+            ptr32(rb + 0x2000)[0] = rbit
+            ptr32(rb + 0x3000)[0] = rbit
+            rdone = ptr32(rb + 0x08)
+            while (rdone[0] & rbit) == 0:
+                pass
+            spi[0] = cfg[3]; spi[4] = cfg[4]; spi[1] = 0x06
+        return _svc
+    except Exception:
+        return _spi_slave_service_py
+
+
+# ===DRV:hs_spi_slave===
+def _parse_spi_hex(s):
+    if not s:
+        return b""
+    st = str(s).strip()
+    if st.lower().startswith("hex:"):
+        st = st[4:]
+    for ch in ("{", "}", "[", "]", ";", "\n", "\r", "\t", ","):
+        st = st.replace(ch, " ")
+    out = bytearray()
+    for t in st.split():
+        tl = t.lower()
+        if tl.startswith("0x"):
+            out.append(int(tl, 16) & 0xFF)
+        elif len(tl) <= 2:
+            out.append(int(tl, 16) & 0xFF)
+        else:
+            for k in range(0, len(tl), 2):
+                out.append(int(tl[k : k + 2], 16) & 0xFF)
+    return bytes(out)
+
+
+def start_rp2_spi_slave(pins, slave_cfg):
+    import array, os
+    if not slave_cfg or not slave_cfg.get("enabled"):
+        return None
+    pm = {b.get("mode"): int(b["gpio"]) for b in (pins or [])}
+    sck, mosi, miso, cs = pm.get("spi_sck"), pm.get("spi_mosi"), pm.get("spi_miso"), pm.get("spi_cs")
+    if None in (sck, mosi, miso, cs):
+        return {"ok": False, "error": "Bind spi_sck, spi_mosi, spi_miso, and spi_cs pins for SPI Slave mode"}
+    s0 = ((0, 4, 16, 20), (1, 5, 17, 21), (2, 6, 18), (3, 7, 19))
+    s1 = ((8, 12), (9, 13), (10, 14), (11, 15))
+    if sck in s0[2] and mosi in s0[0] and miso in s0[3] and cs in s0[1]:
+        sid = 0
+    elif sck in s1[2] and mosi in s1[0] and miso in s1[3] and cs in s1[1]:
+        sid = 1
+    else:
+        return {"ok": False, "error": "RP2040/RP2350 SPI{} slave pins invalid (SPI0: MOSI=0/4/16/20 CS=1/5/17/21 SCK=2/6/18 MISO=3/7/19; SPI1: MOSI=8/12 CS=9/13 SCK=10/14 MISO=11/15)".format(0 if sck in s0[2] else 1)}
+    mstr = os.uname().machine.lower()
+    rp2350 = ("rp2350" in mstr) or ("pico 2" in mstr)
+    sbase = (0x40080000 + sid * 0x8000) if rp2350 else (0x4003C000 + sid * 0x4000)
+    rbase = 0x40020000 if rp2350 else 0x4000C000
+    rbit = 1 << ((18 if rp2350 else 16) + sid)
+    iobank = 0x40028000 if rp2350 else 0x40014000
+
+    idle_b = (_parse_spi_hex(slave_cfg.get("idle_byte_hex") or "0x00") or b"\x00")[0]
+    mode = int(slave_cfg.get("spi_mode") or 0) & 3
+    cs_al = bool(slave_cfg.get("cs_active_low", True))
+    max_ms = min(500, max(5, int(slave_cfg.get("max_transaction_ms") or 50)))
+
+    rmeta_l, rblob = [], bytearray()
+    for r in (slave_cfg.get("rules") or []):
+        if r.get("enabled") is False: continue
+        cb = _parse_spi_hex(r.get("command_hex"))
+        if not cb: continue
+        rb = _parse_spi_hex(r.get("response_hex"))
+        df = (_parse_spi_hex(r.get("dummy_fill_hex")) or bytes([idle_b]))[0]
+        off = len(rblob)
+        rblob.extend(rb)
+        rmeta_l.extend((cb[0], min(65535, max(0, int(r.get("dummy_bytes") or 0))), df, off, len(rb)))
+    nr = len(rmeta_l) // 5
+    rmeta = array.array("H", rmeta_l or [0, 0, 0, 0, 0])
+    if not rblob: rblob.append(0)
+    stats = array.array("I", [0] * 14)
+
+    # In RP2040/RP2350 slave mode: SPIx TX = Slave MISO, SPIx RX = Slave MOSI
+    spi_obj = machine.SPI(sid, baudrate=1000000, polarity=(mode >> 1) & 1, phase=mode & 1, bits=8, sck=machine.Pin(sck), mosi=machine.Pin(miso), miso=machine.Pin(mosi))
+    m = machine.mem32
+    m[sbase + 0x04] = 0
+    cr0 = m[sbase]
+    cpsr = m[sbase + 0x10] or 2
+    m[sbase + 0x10] = cpsr
+    m[sbase + 0x04] = 0x04
+    m[sbase + 0x04] = 0x06
+    while m[sbase + 0x0C] & 4:
+        _ = m[sbase + 0x08]
+
+    cs_p = machine.Pin(cs, machine.Pin.IN, machine.Pin.PULL_UP if cs_al else getattr(machine.Pin, "PULL_DOWN", None))
+    cfg = array.array("I", [sbase, rbase, rbit, cr0, cpsr, 1 << cs, 0 if cs_al else (1 << cs), nr, max_ms * 12000])
+    svc = _mk_viper_spi_svc()
+
+    def _irq(_p):
+        svc(cfg, rmeta, rblob, stats)
+
+    trig = machine.Pin.IRQ_FALLING if cs_al else machine.Pin.IRQ_RISING
+    try:
+        cs_p.irq(trigger=trig, handler=_irq, hard=True)
+    except TypeError:
+        cs_p.irq(trigger=trig, handler=_irq)
+    # Route CSn pad to SPIx peripheral while keeping GPIO input & IRQ active
+    ctrl_a = iobank + (cs * 8) + 4
+    m[ctrl_a] = (m[ctrl_a] & ~0x1F) | 1
+    return {"ok": True, "spi_id": sid, "mode": mode, "rules": nr, "spi_obj": spi_obj, "cs_pin": cs_p, "stats": stats, "sck": sck, "mosi": mosi, "miso": miso, "cs": cs}
+
+
+def read_spi_slave_status(handle):
+    if not handle:
+        return {"ok": False, "error": "SPI slave not armed"}
+    if not handle.get("ok"):
+        return handle
+    st = handle["stats"]
+    rxc = int(st[5])
+    rx = bytearray()
+    for i in range(min(32, rxc)):
+        rx.append((int(st[6 + (i >> 2)]) >> ((i & 3) * 8)) & 0xFF)
+    return {
+        "ok": True, "spi_id": handle["spi_id"], "mode": handle["mode"], "rules": handle["rules"],
+        "transactions": int(st[0]), "matched": int(st[1]), "unmatched": int(st[2]),
+        "tx_bytes": int(st[3]), "last_cmd": int(st[4]), "last_rx_len": rxc, "last_rx": bytes(rx),
+    }
+
+
+def stop_rp2_spi_slave(handle):
+    if not handle:
+        return
+    cp = handle.get("cs_pin")
+    if cp is not None and hasattr(cp, "irq"):
+        try: cp.irq(handler=None)
+        except Exception: pass
+    so = handle.get("spi_obj")
+    if so is not None and hasattr(so, "deinit"):
+        try: so.deinit()
+        except Exception: pass

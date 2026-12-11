@@ -53,6 +53,7 @@ import type {
   InterfacingRecipe,
   PinBinding,
   PinPullMode,
+  SpiSlaveConfig,
 } from '../types';
 
 interface ComponentWizardProps {
@@ -532,6 +533,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
         poll_interval_ms: prev.poll_interval_ms ?? plan.config.poll_interval_ms,
         handshake_steps: prev.handshake_steps ?? plan.config.handshake_steps,
         handshake_serial: prev.handshake_serial ?? plan.config.handshake_serial,
+        spi_slave: prev.spi_slave ?? plan.config.spi_slave,
       }));
       setInlineComponents(
         plan.inlineComponents.map((inl) => ({
@@ -629,6 +631,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
           ...primary.config,
           handshake_steps: prev.handshake_steps ?? primary.config.handshake_steps,
           handshake_serial: prev.handshake_serial ?? primary.config.handshake_serial,
+          spi_slave: prev.spi_slave ?? primary.config.spi_slave,
         }));
         setInlineComponents(primary.inlineComponents);
       }
@@ -876,20 +879,38 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   };
 
   const ensureHandshakePins = (
-    reqs: Array<{ role: string; mode: string; pull?: PinBinding['pull'] }>,
+    reqs: Array<{ role: string; mode: string; pull?: PinBinding['pull']; preferredGpio?: number }>,
   ) => {
     setPins((prev) => {
       const next = [...prev];
       const usedHere = new Set(next.map((p) => p.gpio));
       for (const req of reqs) {
-        if (next.some((p) => p.role === req.role)) continue;
+        const existingIdx = next.findIndex((p) => p.role === req.role || (req.mode.startsWith('spi_') && p.mode === req.mode));
+        if (existingIdx >= 0) {
+          if (
+            req.preferredGpio != null &&
+            boardValidGpios.includes(req.preferredGpio) &&
+            !occupiedGpios.has(req.preferredGpio)
+          ) {
+            usedHere.delete(next[existingIdx].gpio);
+            next[existingIdx] = { ...next[existingIdx], gpio: req.preferredGpio };
+            usedHere.add(req.preferredGpio);
+          }
+          continue;
+        }
         const isAdc = req.mode === 'adc' || req.mode === 'adc_ac_rms' || req.mode === 'adc_4_20ma';
         const pool = isAdc && boardAdcGpios.length > 0 ? boardAdcGpios : boardValidGpios;
-        const freeGpio =
-          pool.find((g) => !occupiedGpios.has(g) && !usedHere.has(g)) ??
-          pool.find((g) => !usedHere.has(g)) ??
-          pool[0] ??
-          2;
+        const prefOk =
+          req.preferredGpio != null &&
+          pool.includes(req.preferredGpio) &&
+          !occupiedGpios.has(req.preferredGpio) &&
+          !usedHere.has(req.preferredGpio);
+        const freeGpio = prefOk
+          ? (req.preferredGpio as number)
+          : pool.find((g) => !occupiedGpios.has(g) && !usedHere.has(g)) ??
+            pool.find((g) => !usedHere.has(g)) ??
+            pool[0] ??
+            2;
         usedHere.add(freeGpio);
         next.push({
           role: req.role,
@@ -1626,6 +1647,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                           retrofitPlan={liveRetrofitPlan}
                           bundledBusPlan={liveBundledBusPlan}
                           handshakeSteps={config.handshake_steps}
+                          spiSlave={config.spi_slave}
                           supplyVoltage={selectedCatalog.supply_voltage}
                           imageUrl={selectedCatalog.image_url}
                           datasheetUrl={selectedCatalog.datasheet_url}
@@ -2125,16 +2147,20 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 })}
               </div>
 
-              {/* Hardware Handshake & Init Sequence (GPIO / Serial / I2C / SPI) */}
+              {/* Hardware Handshake & Init Sequence (GPIO / Serial / I2C / SPI / SPI Slave) */}
               <HandshakeSequenceEditor
                 steps={config.handshake_steps ?? []}
                 pins={pins}
                 serial={config.handshake_serial ?? null}
+                spiSlave={config.spi_slave ?? null}
                 onChangeSteps={(nextSteps: HandshakeStep[]) =>
                   setConfig((c) => ({ ...c, handshake_steps: nextSteps }))
                 }
                 onChangeSerial={(nextSerial: HandshakeSerialConfig | null) =>
                   setConfig((c) => ({ ...c, handshake_serial: nextSerial }))
+                }
+                onChangeSpiSlave={(nextSlave: SpiSlaveConfig | null) =>
+                  setConfig((c) => ({ ...c, spi_slave: nextSlave }))
                 }
                 onEnsurePins={ensureHandshakePins}
                 canRunTest={true}
@@ -2147,6 +2173,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                     pins,
                     steps: config.handshake_steps ?? [],
                     serial: config.handshake_serial ?? null,
+                    spi_slave: config.spi_slave ?? null,
                   })
                 }
               />

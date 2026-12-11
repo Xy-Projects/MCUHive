@@ -1,4 +1,4 @@
-# MCUHive MicroPython Agent for ESP32 / ESP32-S3 / ESP32-C3 / ESP8266 (0.9.3-esp-mpy)
+# MCUHive MicroPython Agent for ESP32 / ESP32-S3 / ESP32-C3 / ESP8266 (0.9.4-esp-mpy)
 # Speaks the identical MCUHive /ws/device protocol & reuses ws_client.py + section-selective drivers.py!
 import gc
 import json
@@ -13,7 +13,7 @@ gc.collect()
 from ws_client import WebSocketClient, WebSocketClosed
 gc.collect()
 
-FIRMWARE_VERSION = "0.9.3-esp-mpy"
+FIRMWARE_VERSION = "0.9.4-esp-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 
@@ -228,6 +228,10 @@ class EspHardwareManager:
         ser = req.get("serial")
         trig = req.get("trigger") or "all"
         grp = req.get("group") or None
+        slv_cfg = req.get("spi_slave")
+        if trig == "spi_slave" or (slv_cfg and slv_cfg.get("enabled") and not steps):
+            msg = "Hardware SPI Slave Responder requires RP2040/RP2350 (Pico W / Pico 2 W) PL022 registers or exported C firmware"
+            return {"ok": False, "aborted": True, "skip_poll": False, "total_ms": 0, "steps": [{"step_id": "spi-slave", "index": 0, "action": "spi_slave_responder", "status": "error", "duration_ms": 0, "attempts": 1, "detail": msg}], "error": msg}
         comp = self.components.get(cid) if cid else None
         if comp is not None and not ser:
             cp = [(int(b["gpio"]), b.get("role", ""), b.get("mode", ""), b.get("pull") or "") for b in (comp.get("pins") or [])]

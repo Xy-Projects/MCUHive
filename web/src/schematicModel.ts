@@ -1,6 +1,6 @@
 import type { ApplianceRetrofitPlan } from './applianceRetrofit';
 import type { BundledBusPlan } from './bundledBus';
-import type { HandshakeStep, InlineComponent, ModulePinGuide, PinBinding } from './types';
+import type { HandshakeStep, InlineComponent, ModulePinGuide, PinBinding, SpiSlaveConfig } from './types';
 
 export type PowerGroundRelation =
   | 'tied_gnd'
@@ -5320,10 +5320,12 @@ function appendHandshakeWires(
   graph: SchematicGraph,
   activePins: PinBinding[],
   handshakeSteps?: HandshakeStep[],
+  spiSlave?: SpiSlaveConfig | null,
 ): SchematicGraph {
-  if (!handshakeSteps || handshakeSteps.length === 0) return graph;
+  const slaveOn = Boolean(spiSlave?.enabled);
+  if ((!handshakeSteps || handshakeSteps.length === 0) && !slaveOn) return graph;
   const referencedRoles = new Set<string>();
-  for (const s of handshakeSteps) {
+  for (const s of handshakeSteps ?? []) {
     if (s.pin_role) referencedRoles.add(s.pin_role);
     if (s.trigger_pin_role) referencedRoles.add(s.trigger_pin_role);
     if (s.condition_pin_role) referencedRoles.add(s.condition_pin_role);
@@ -5340,6 +5342,13 @@ function appendHandshakeWires(
   const extraTargets: TargetTerminal[] = [];
   const extraWires: PicoToTargetWire[] = [];
 
+  const spiSlaveLabels: Record<string, { label: string; sub: string }> = {
+    spi_mosi: { label: 'Master MOSI → SPIx RX', sub: 'SPI Slave input from board' },
+    spi_miso: { label: 'Master MISO ← SPIx TX', sub: 'SPI Slave response output' },
+    spi_sck: { label: 'Master SCK → SPIx SCK', sub: 'SPI Slave clock input' },
+    spi_cs: { label: 'Master CS → SPIx CSn', sub: 'SPI Slave chip select' },
+  };
+
   const fallbackSlots = [19, 20, 21, 22, 24, 25, 26, 27, 29, 14, 15, 16, 17];
   for (const pin of activePins) {
     if (!referencedRoles.has(pin.role)) continue;
@@ -5347,9 +5356,10 @@ function appendHandshakeWires(
     if (rawPhys !== null && wiredPhys.has(rawPhys)) continue;
     const phys = rawPhys ?? fallbackSlots.find((s) => !wiredPhys.has(s)) ?? 19;
     wiredPhys.add(phys);
+    const slvInfo = slaveOn ? spiSlaveLabels[pin.mode] : undefined;
     const triggers = Array.from(
       new Set(
-        handshakeSteps
+        (handshakeSteps ?? [])
           .filter(
             (s) =>
               s.pin_role === pin.role ||
@@ -5363,17 +5373,17 @@ function appendHandshakeWires(
     const targetId = `t_hs_${pin.role}_${pin.gpio}`;
     extraTargets.push({
       id: targetId,
-      label: `Handshake: ${pin.role.toUpperCase()}`,
-      sublabel: `${pin.mode}${pullLabel} · ${triggers || 'handshake'}`,
-      color: '#a78bfa',
-      badge: 'HANDSHAKE',
+      label: slvInfo ? slvInfo.label : `Handshake: ${pin.role.toUpperCase()}`,
+      sublabel: slvInfo ? slvInfo.sub : `${pin.mode}${pullLabel} · ${triggers || 'handshake'}`,
+      color: slvInfo ? '#38bdf8' : '#a78bfa',
+      badge: slvInfo ? 'SPI SLAVE' : 'HANDSHAKE',
     });
     extraWires.push({
       id: `w_hs_${pin.role}_${pin.gpio}`,
       picoPhys: phys,
       picoTag: `GP${pin.gpio}`,
       toTargetId: targetId,
-      color: '#a78bfa',
+      color: slvInfo ? '#38bdf8' : '#a78bfa',
     });
   }
 
@@ -5394,6 +5404,7 @@ export function buildSchematicGraph(
   supplyVoltage?: string,
   bundledBusPlan?: BundledBusPlan | null,
   handshakeSteps?: HandshakeStep[],
+  spiSlave?: SpiSlaveConfig | null,
 ): SchematicGraph {
   let base: SchematicGraph;
   if (bundledBusPlan) {
@@ -5419,5 +5430,5 @@ export function buildSchematicGraph(
         buildGenericSchematic(title, pinGuide, activePins, inlineComponents, supplyVoltage ?? '');
     }
   }
-  return appendHandshakeWires(base, activePins, handshakeSteps);
+  return appendHandshakeWires(base, activePins, handshakeSteps, spiSlave);
 }

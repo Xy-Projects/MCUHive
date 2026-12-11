@@ -1,4 +1,4 @@
-# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython 0.9.3-mpy)
+# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython 0.9.4-mpy)
 # Ultra-low RAM: compiles ONLY the active sensor's <=4 KB section from drivers.py on demand!
 import gc
 import json
@@ -13,7 +13,7 @@ gc.collect()
 from ws_client import WebSocketClient, WebSocketClosed
 gc.collect()
 
-FIRMWARE_VERSION = "0.9.3-mpy"
+FIRMWARE_VERSION = "0.9.4-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -382,6 +382,7 @@ class HardwareManager:
         self.quad_last_counts = {}
         self.quad_last_ms = {}
         self.spi_buses = {}
+        self.spi_slaves = {}
         self.hs_trigger_cids = set()
         self.hs_uart_cids = set()
         self.hs_periodic_cids = set()
@@ -419,8 +420,14 @@ class HardwareManager:
                     u[0].deinit()
             except Exception:
                 pass
+        if self.spi_slaves:
+            sfn = _drv_ns.get("stop_rp2_spi_slave")
+            for sl in self.spi_slaves.values():
+                if sfn:
+                    try: sfn(sl)
+                    except Exception: pass
         for d in (
-            self.handles, self.i2c_buses, self.uart_buses, self.spi_buses, self.driver_states,
+            self.handles, self.i2c_buses, self.uart_buses, self.spi_buses, self.spi_slaves, self.driver_states,
             self.pulse_deadlines, self.pulse_counts, self.total_pulses,
             self.last_edge_ms, self.last_pulse_ms, self.quad_counts,
             self.quad_prev_ab, self.quad_last_counts, self.quad_last_ms,
@@ -435,7 +442,8 @@ class HardwareManager:
             ps = tuple((int(b["gpio"]), b.get("role", ""), b.get("mode", ""), b.get("pull") or "") for b in (c.get("pins") or []))
             hs_s = json.dumps(cfg.get("handshake_steps") or [])
             ser_s = json.dumps(cfg.get("handshake_serial") or {})
-            out.append((c.get("id", ""), c.get("catalog_id") or "", c.get("hardware_label") or "", c.get("kind") or "", ps, cfg.get("pwm_freq_hz"), bool(cfg.get("invert", False)), hs_s, ser_s))
+            slv_s = json.dumps(cfg.get("spi_slave") or {})
+            out.append((c.get("id", ""), c.get("catalog_id") or "", c.get("hardware_label") or "", c.get("kind") or "", ps, cfg.get("pwm_freq_hz"), bool(cfg.get("invert", False)), hs_s, ser_s, slv_s))
         return tuple(out)
 
     def _make_uart(self, utx, urx, baud, ser):
@@ -499,13 +507,53 @@ class HardwareManager:
             print("handshake {} err:".format(trigger), e)
             return None
 
+    def _start_spi_slave(self, pins, slv_cfg):
+        if not slv_cfg or not slv_cfg.get("enabled"):
+            return None
+        if _load_drv("hs_spi_irq") is None:
+            return {"ok": False, "error": "hs_spi_irq load failed"}
+        fn = _drv_fn("hs_spi_slave", "start_rp2_spi_slave")
+        if fn is None:
+            return {"ok": False, "error": "hs_spi_slave load failed"}
+        return fn(pins, slv_cfg)
+
     def run_handshake_test(self, req, wdt=None):
         cid = req.get("component_id")
         steps = req.get("steps") or []
         pins = req.get("pins") or []
         ser = req.get("serial")
+        slv_cfg = req.get("spi_slave")
         trig = req.get("trigger") or "all"
         grp = req.get("group") or None
+        if trig == "spi_slave" or (slv_cfg and slv_cfg.get("enabled") and not steps):
+            st_fn = _drv_fn("hs_spi_slave", "read_spi_slave_status")
+            hex_fn = _drv_fn("hs_util", "_hs_hex")
+            handle = self.spi_slaves.get(cid) if cid else None
+            tmp = False
+            if handle is None and slv_cfg and slv_cfg.get("enabled"):
+                handle = self._start_spi_slave(pins, slv_cfg)
+                tmp = True
+            try:
+                info = st_fn(handle) if (st_fn and handle) else (handle or {"ok": False, "error": "SPI slave disabled"})
+                ok = bool(info.get("ok"))
+                rx = info.get("last_rx") or b""
+                det = (
+                    "SPI{} Mode {} ({} rules) · txns={} matched={} unmatched={} tx={}B last_cmd=0x{:02X}".format(
+                        info.get("spi_id", 0), info.get("mode", 0), info.get("rules", 0),
+                        info.get("transactions", 0), info.get("matched", 0), info.get("unmatched", 0),
+                        info.get("tx_bytes", 0), info.get("last_cmd", 0),
+                    )
+                    if ok
+                    else str(info.get("error") or "SPI slave error")
+                )
+                ent = {"step_id": "spi-slave", "index": 0, "action": "spi_slave_responder", "status": "ok" if ok else "error", "duration_ms": 0, "attempts": 1, "detail": det}
+                if rx and hex_fn:
+                    ent["rx_hex"] = hex_fn(rx)
+                return {"ok": ok, "aborted": not ok, "skip_poll": False, "total_ms": 0, "steps": [ent], "error": None if ok else det}
+            finally:
+                if tmp and handle and handle.get("ok"):
+                    sfn = _drv_ns.get("stop_rp2_spi_slave")
+                    if sfn: sfn(handle)
         comp = self.components.get(cid) if cid else None
         use_live = False
         if comp is not None and not ser:
@@ -586,9 +634,13 @@ class HardwareManager:
             spi_d = {}
             sda = scl = utx = urx = de_pin = qa = qb = None
             ser_cfg = cfg.get("handshake_serial") or {}
+            slv_cfg = cfg.get("spi_slave") or {}
+            slv_on = bool(slv_cfg.get("enabled"))
             for b in comp.get("pins", []):
                 g = int(b["gpio"])
                 role, mode, pl = b["role"], b["mode"], (b.get("pull") or "")
+                if slv_on and mode in ("spi_sck", "spi_mosi", "spi_miso", "spi_cs"):
+                    continue
                 pc = machine.Pin.PULL_UP if pl == "pull_up" else (getattr(machine.Pin, "PULL_DOWN", None) if pl == "pull_down" else None)
                 try:
                     if mode == "pwm":
@@ -674,6 +726,17 @@ class HardwareManager:
 
             if spi_d:
                 self.spi_buses[cid] = spi_d
+            if slv_on:
+                try:
+                    slv_h = self._start_spi_slave(comp.get("pins", []), slv_cfg)
+                    if slv_h:
+                        self.spi_slaves[cid] = slv_h
+                        if slv_h.get("ok"):
+                            print("SPI{} slave armed ({} rules, mode {})".format(slv_h["spi_id"], slv_h["rules"], slv_h["mode"]))
+                        else:
+                            print("SPI slave err:", slv_h.get("error"))
+                except Exception as e:
+                    print("SPI slave init err:", e)
 
             if utx is not None or urx is not None:
                 try:
@@ -1127,6 +1190,17 @@ class HardwareManager:
                 entry["value"] = val
             if sec is not None:
                 entry["secondary_value"] = sec
+            if cid in self.spi_slaves:
+                sfn = _drv_ns.get("read_spi_slave_status")
+                if sfn:
+                    si = sfn(self.spi_slaves[cid])
+                    if si and si.get("ok"):
+                        txns = float(si.get("transactions", 0))
+                        if raw is None:
+                            raw = txns
+                        chs.append({"label": "SPI Txns", "value": txns, "unit": ""})
+                        chs.append({"label": "Matched", "value": float(si.get("matched", 0)), "unit": ""})
+                        chs.append({"label": "TX Bytes", "value": float(si.get("tx_bytes", 0)), "unit": "B"})
             if chs:
                 entry["channels"] = chs
             comp_readings.append(entry)

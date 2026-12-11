@@ -348,6 +348,63 @@ pub struct HandshakeStep {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpiSlaveRule {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Friendly rule name (e.g. "Status Query", "Security Auth")
+    #[serde(default)]
+    pub name: String,
+    /// Incoming command opcode byte(s) from the SPI master (e.g. "0x05" or "hex:A1")
+    pub command_hex: String,
+    /// Number of dummy fill bytes shifted out after receiving the command before response_hex starts
+    #[serde(default)]
+    pub dummy_bytes: u16,
+    /// Optional fill byte for dummy lead-in cycles (defaults to SpiSlaveConfig.idle_byte, usually 0x00)
+    #[serde(default)]
+    pub dummy_fill_hex: Option<String>,
+    /// Response payload bytes shifted out on MISO (supports hex bytes or C-style 0x.. lists)
+    #[serde(default)]
+    pub response_hex: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpiSlaveConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// SPI mode 0..=3 (CPOL/CPHA, default 0)
+    #[serde(default)]
+    pub spi_mode: u8,
+    /// Chip-select polarity: true = active LOW (standard), false = active HIGH
+    #[serde(default = "default_true")]
+    pub cs_active_low: bool,
+    /// Default fill/idle byte shifted out during dummy cycles (e.g. "0x00" or "0xFF")
+    #[serde(default)]
+    pub idle_byte_hex: Option<String>,
+    /// Hard safety ceiling per CS-low transaction in ms (prevents stuck-CS lockups, default 50 ms)
+    #[serde(default)]
+    pub max_transaction_ms: Option<u32>,
+    /// Ordered command -> response rules dispatched on byte 0 of each CS transaction
+    #[serde(default)]
+    pub rules: Vec<SpiSlaveRule>,
+}
+
+impl Default for SpiSlaveConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            spi_mode: 0,
+            cs_active_low: true,
+            idle_byte_hex: Some("0x00".to_string()),
+            max_transaction_ms: Some(50),
+            rules: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HandshakeStepResult {
     pub step_id: String,
     pub index: usize,
@@ -385,6 +442,9 @@ pub struct HandshakeTestRequest {
     /// Optional draft serial config
     #[serde(default)]
     pub serial: Option<HandshakeSerialConfig>,
+    /// Optional draft SPI slave responder config
+    #[serde(default)]
+    pub spi_slave: Option<SpiSlaveConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -435,6 +495,9 @@ pub struct ComponentConfig {
     /// Optional UART framing, RS-485 DE/RE, and hardware CTS/RTS flow-control settings
     #[serde(default)]
     pub handshake_serial: Option<HandshakeSerialConfig>,
+    /// Optional always-on hardware SPI Slave / Peripheral Responder table (for consumer boards acting as SPI Master)
+    #[serde(default)]
+    pub spi_slave: Option<SpiSlaveConfig>,
 }
 
 fn default_scale() -> f64 {
@@ -462,6 +525,7 @@ impl Default for ComponentConfig {
             bus_channels: Vec::new(),
             handshake_steps: Vec::new(),
             handshake_serial: None,
+            spi_slave: None,
         }
     }
 }
@@ -1455,5 +1519,37 @@ mod tests {
         assert_eq!(modern.handshake_serial.as_ref().unwrap().baud_rate, Some(19200));
         assert_eq!(modern.handshake_steps[0].on_fail.as_deref(), Some("retry_group"));
         assert_eq!(modern.handshake_steps[0].append_crc.as_deref(), Some("modbus_crc16"));
+        assert!(modern.spi_slave.is_none());
+
+        let slave_json = r#"{
+            "unit": "txns",
+            "spi_slave": {
+                "enabled": true,
+                "spi_mode": 0,
+                "cs_active_low": true,
+                "idle_byte_hex": "0x00",
+                "rules": [
+                    {
+                        "id": "r1",
+                        "name": "STATUS",
+                        "command_hex": "0x05",
+                        "dummy_bytes": 0,
+                        "response_hex": "0x01"
+                    },
+                    {
+                        "id": "r2",
+                        "name": "SECURITY",
+                        "command_hex": "0xA0",
+                        "dummy_bytes": 3,
+                        "response_hex": "01 02 03 04"
+                    }
+                ]
+            }
+        }"#;
+        let slv_cfg: ComponentConfig = serde_json::from_str(slave_json).expect("spi slave config");
+        let slv = slv_cfg.spi_slave.expect("spi_slave present");
+        assert!(slv.enabled);
+        assert_eq!(slv.rules.len(), 2);
+        assert_eq!(slv.rules[1].dummy_bytes, 3);
     }
 }

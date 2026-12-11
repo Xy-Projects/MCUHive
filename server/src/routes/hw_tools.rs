@@ -21,7 +21,7 @@ const PICO_MAIN_PY: &str = include_str!("../../../firmware/pico-micropython/main
 const PICO_WS_CLIENT_PY: &str = include_str!("../../../firmware/pico-micropython/ws_client.py");
 const PICO_DRIVERS_PY: &str = include_str!("../../../firmware/pico-micropython/drivers.py");
 const PICO_OTA_STAGE1_PY: &str = include_str!("../../../firmware/pico-micropython/ota_stage1.py");
-pub const AGENT_VERSION: &str = "0.9.3-mpy";
+pub const AGENT_VERSION: &str = "0.9.4-mpy";
 const OTA_CHUNK_BYTES: usize = 2048;
 
 /// Returns the server's currently bundled MicroPython agent version and file sizes.
@@ -384,11 +384,15 @@ pub async fn test_handshake(
     let serial = req.serial.clone().or_else(|| {
         saved_comp.and_then(|c| c.config.handshake_serial.clone())
     });
+    let spi_slave = req.spi_slave.clone().or_else(|| {
+        saved_comp.and_then(|c| c.config.spi_slave.clone())
+    });
 
-    if steps.is_empty() {
+    let has_spi_slave = spi_slave.as_ref().map(|s| s.enabled).unwrap_or(false);
+    if steps.is_empty() && !has_spi_slave {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "Add at least one handshake step before running a live test" })),
+            Json(json!({ "error": "Add at least one handshake step or enable SPI Slave Responder before running a live test" })),
         ));
     }
 
@@ -425,6 +429,7 @@ pub async fn test_handshake(
                 pins,
                 steps: steps.clone(),
                 serial,
+                spi_slave,
             },
         )
         .await;

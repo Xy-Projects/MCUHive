@@ -664,8 +664,17 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                               <> · <span className="mono">Power / Inline Rail</span></>
                             )}
                           </div>
-                          {(inlineParts.length > 0 || (comp.config.handshake_steps ?? []).length > 0) && (
+                          {(inlineParts.length > 0 || (comp.config.handshake_steps ?? []).length > 0 || Boolean(comp.config.spi_slave?.enabled)) && (
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                              {comp.config.spi_slave?.enabled && (
+                                <span
+                                  className="tag mono"
+                                  style={{ fontSize: 10, color: 'var(--accent)', borderColor: 'var(--accent)' }}
+                                >
+                                  <Cpu size={9} style={{ marginRight: 3 }} />
+                                  SPI Slave M{comp.config.spi_slave.spi_mode} · {comp.config.spi_slave.rules.length} cmd
+                                </span>
+                              )}
                               {(comp.config.handshake_steps ?? []).length > 0 && (
                                 <span
                                   className="tag mono"
@@ -1150,6 +1159,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                                   inlineComponents={inlineParts}
                                   bundledBusPlan={savedBusPlan}
                                   handshakeSteps={comp.config.handshake_steps}
+                                  spiSlave={comp.config.spi_slave}
                                   supplyVoltage={catItem.supply_voltage}
                                   imageUrl={catItem.image_url}
                                   datasheetUrl={catItem.datasheet_url}
@@ -1168,7 +1178,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                               </div>
                             );
                           })()}
-                          {(comp.config.handshake_steps ?? []).length > 0 && (
+                          {((comp.config.handshake_steps ?? []).length > 0 || Boolean(comp.config.spi_slave?.enabled)) && (
                             <div className="companion-box" style={{ marginTop: 4 }}>
                               <div
                                 className="companion-header"
@@ -1176,7 +1186,15 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                               >
                                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                                   <Repeat size={11} />
-                                  Hardware Handshake &amp; Init Sequence ({(comp.config.handshake_steps ?? []).length})
+                                  Hardware Handshake
+                                  {(comp.config.handshake_steps ?? []).length > 0
+                                    ? ` (${(comp.config.handshake_steps ?? []).length})`
+                                    : ''}
+                                  {comp.config.spi_slave?.enabled && (
+                                    <span className="tag mono" style={{ fontSize: 9.5 }}>
+                                      SPI Slave M{comp.config.spi_slave.spi_mode} · {comp.config.spi_slave.rules.length} rules
+                                    </span>
+                                  )}
                                   {comp.config.handshake_serial?.baud_rate && (
                                     <span className="tag mono" style={{ fontSize: 9.5 }}>
                                       {comp.config.handshake_serial.baud_rate}{' '}
@@ -1195,9 +1213,14 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                                     onClick={async () => {
                                       setRunningHsCompId(comp.id);
                                       try {
+                                        const trig =
+                                          comp.config.spi_slave?.enabled &&
+                                          (comp.config.handshake_steps ?? []).length === 0
+                                            ? 'spi_slave'
+                                            : 'all';
                                         const res = await api.testHandshake(device.id, {
                                           component_id: comp.id,
-                                          trigger: 'all',
+                                          trigger: trig,
                                         });
                                         setHsTestResults((prev) => ({ ...prev, [comp.id]: res }));
                                       } catch (err) {
@@ -1213,10 +1236,26 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                                     }}
                                   >
                                     <Play size={10} />
-                                    {runningHsCompId === comp.id ? 'Running…' : 'Run Test'}
+                                    {runningHsCompId === comp.id
+                                      ? 'Running…'
+                                      : comp.config.spi_slave?.enabled &&
+                                          (comp.config.handshake_steps ?? []).length === 0
+                                        ? 'Inspect SPI Slave'
+                                        : 'Run Test'}
                                   </button>
                                 )}
                               </div>
+                              {comp.config.spi_slave?.enabled && (
+                                <div className="companion-item">
+                                  <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-primary)' }}>
+                                    SPI Slave Mode {comp.config.spi_slave.spi_mode} (CS {comp.config.spi_slave.cs_active_low ? 'Active-LOW' : 'Active-HIGH'}):{' '}
+                                    {comp.config.spi_slave.rules
+                                      .filter((r) => r.enabled !== false)
+                                      .map((r) => `${r.name || r.command_hex}(${r.command_hex} → ${r.dummy_bytes}d)`)
+                                      .join(', ') || 'no active rules'}
+                                  </div>
+                                </div>
+                              )}
                               {(comp.config.handshake_steps ?? []).map((hs, hsIdx) => (
                                 <div
                                   className="companion-item"

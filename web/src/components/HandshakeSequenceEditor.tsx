@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Cpu,
   Play,
   Plus,
   Repeat,
@@ -25,15 +26,21 @@ import type {
   HandshakeTestResult,
   HandshakeTrigger,
   PinBinding,
+  SpiSlaveConfig,
 } from '../types';
+import { SpiSlaveResponderPanel } from './SpiSlaveResponderPanel';
 
 interface HandshakeSequenceEditorProps {
   steps: HandshakeStep[];
   pins: PinBinding[];
   serial?: HandshakeSerialConfig | null;
+  spiSlave?: SpiSlaveConfig | null;
   onChangeSteps: (next: HandshakeStep[]) => void;
   onChangeSerial?: (next: HandshakeSerialConfig | null) => void;
-  onEnsurePins: (reqs: Array<{ role: string; mode: string; pull?: PinBinding['pull'] }>) => void;
+  onChangeSpiSlave?: (next: SpiSlaveConfig | null) => void;
+  onEnsurePins: (
+    reqs: Array<{ role: string; mode: string; pull?: PinBinding['pull']; preferredGpio?: number }>,
+  ) => void;
   canRunTest?: boolean;
   deviceOnline?: boolean;
   onRunTest?: (opts: { trigger: string; group?: string | null }) => Promise<HandshakeTestResult>;
@@ -467,16 +474,19 @@ export const HandshakeSequenceEditor: React.FC<HandshakeSequenceEditorProps> = (
   steps,
   pins,
   serial,
+  spiSlave,
   onChangeSteps,
   onChangeSerial,
+  onChangeSpiSlave,
   onEnsurePins,
   canRunTest = false,
   deviceOnline = false,
   onRunTest,
 }) => {
-  const [open, setOpen] = useState(steps.length > 0);
-  const [showPresets, setShowPresets] = useState(steps.length === 0);
+  const [open, setOpen] = useState(steps.length > 0 || Boolean(spiSlave?.enabled));
+  const [showPresets, setShowPresets] = useState(steps.length === 0 && !spiSlave?.enabled);
   const [showSerial, setShowSerial] = useState(Boolean(serial && Object.values(serial).some((v) => v != null && v !== false && v !== '')));
+  const [showSpiSlave, setShowSpiSlave] = useState(Boolean(spiSlave?.enabled));
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
   const [filterTrigger, setFilterTrigger] = useState<string>('all');
   const [testTrigger, setTestTrigger] = useState<string>('all');
@@ -576,15 +586,16 @@ export const HandshakeSequenceEditor: React.FC<HandshakeSequenceEditorProps> = (
     setCollapsedIds(next);
   };
 
-  const handleRunLiveTest = async () => {
+  const handleRunLiveTest = async (overrideTrigger?: string) => {
     if (!onRunTest) return;
     setTesting(true);
     setTestError(null);
     setTestResult(null);
     try {
+      const trig = overrideTrigger ?? testTrigger;
       const res = await onRunTest({
-        trigger: testTrigger,
-        group: testGroup || null,
+        trigger: trig,
+        group: trig === 'spi_slave' ? null : (testGroup || null),
       });
       setTestResult(res);
     } catch (err) {
@@ -637,10 +648,23 @@ export const HandshakeSequenceEditor: React.FC<HandshakeSequenceEditorProps> = (
         >
           {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           <Repeat size={13} color="var(--accent)" />
-          <span>Hardware Handshake &amp; Init Sequences ({steps.length})</span>
+          <span>
+            Hardware Handshake &amp; Init Sequences ({steps.length}
+            {spiSlave?.enabled ? ` · SPI Slave ${spiSlave.rules.length}R` : ''})
+          </span>
         </button>
 
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {open && onChangeSpiSlave && (
+            <button
+              type="button"
+              className={`btn btn-sm ${showSpiSlave || spiSlave?.enabled ? 'btn-primary' : ''}`}
+              style={{ fontSize: 11 }}
+              onClick={() => setShowSpiSlave((v) => !v)}
+            >
+              <Cpu size={11} /> SPI Slave Responder
+            </button>
+          )}
           {open && onChangeSerial && (
             <button
               type="button"
@@ -686,6 +710,22 @@ export const HandshakeSequenceEditor: React.FC<HandshakeSequenceEditorProps> = (
             <strong>abort / skip-poll</strong> policies, <strong>microsecond timing</strong>, <strong>UART/RS-485 framing</strong>, and{' '}
             <strong>I2C / SPI bus ops</strong>. All delays &amp; waits feed the hardware watchdog safely (up to 10 s/step).
           </div>
+
+          {/* Always-On Hardware SPI Slave Responder */}
+          {showSpiSlave && onChangeSpiSlave && (
+            <SpiSlaveResponderPanel
+              value={spiSlave ?? null}
+              pins={pins}
+              onChange={onChangeSpiSlave}
+              onEnsurePins={onEnsurePins}
+              canRunTest={canRunTest}
+              deviceOnline={deviceOnline}
+              onTestSpiSlave={() => {
+                setTestTrigger('spi_slave');
+                void handleRunLiveTest('spi_slave');
+              }}
+            />
+          )}
 
           {/* Serial / UART Framing & Flow Control Panel */}
           {showSerial && onChangeSerial && (
@@ -1959,7 +1999,7 @@ export const HandshakeSequenceEditor: React.FC<HandshakeSequenceEditorProps> = (
           )}
 
           {/* Interactive Live Test Runner */}
-          {canRunTest && onRunTest && steps.length > 0 && (
+          {canRunTest && onRunTest && (steps.length > 0 || Boolean(spiSlave?.enabled)) && (
             <div
               style={{
                 border: '1px solid var(--border)',
@@ -1991,6 +2031,9 @@ export const HandshakeSequenceEditor: React.FC<HandshakeSequenceEditorProps> = (
                     onChange={(e) => setTestTrigger(e.target.value)}
                   >
                     <option value="all">Run All Enabled Steps</option>
+                    {spiSlave?.enabled && (
+                      <option value="spi_slave">Inspect / Test SPI Slave Responder</option>
+                    )}
                     {(Object.keys(TRIGGER_LABELS) as HandshakeTrigger[]).map((k) => (
                       <option key={`t-${k}`} value={k}>
                         {TRIGGER_LABELS[k]}
@@ -2016,7 +2059,7 @@ export const HandshakeSequenceEditor: React.FC<HandshakeSequenceEditorProps> = (
                     type="button"
                     className="btn btn-sm btn-primary"
                     disabled={testing || !deviceOnline}
-                    onClick={handleRunLiveTest}
+                    onClick={() => void handleRunLiveTest()}
                     title={
                       deviceOnline
                         ? 'Execute these draft handshake steps live on the connected board now'

@@ -198,6 +198,59 @@ class VirtualPico:
         m = {13: "\\r", 10: "\\n", 9: "\\t"}
         return "".join(m[x] if x in m else (chr(x) if 32 <= x <= 126 else f"\\x{x:02X}") for x in b[:64])
 
+    @staticmethod
+    def _parse_spi_hex(s) -> bytes:
+        if not s:
+            return b""
+        st = str(s).strip()
+        if st.lower().startswith("hex:"):
+            st = st[4:]
+        for ch in ("{", "}", "[", "]", ";", "\n", "\r", "\t", ","):
+            st = st.replace(ch, " ")
+        out = bytearray()
+        for t in st.split():
+            tl = t.lower()
+            if tl.startswith("0x") or len(tl) <= 2:
+                out.append(int(tl, 16) & 0xFF)
+            else:
+                for k in range(0, len(tl), 2):
+                    out.append(int(tl[k : k + 2], 16) & 0xFF)
+        return bytes(out)
+
+    def _run_sim_spi_slave(self, slv_cfg: dict, pins: list[dict]) -> dict:
+        t0 = time.monotonic()
+        pm = {p.get("mode"): int(p["gpio"]) for p in (pins or [])}
+        missing = [m for m in ("spi_sck", "spi_mosi", "spi_miso", "spi_cs") if m not in pm]
+        if missing:
+            err = f"Bind missing SPI slave pins: {', '.join(missing)}"
+            return {"ok": False, "aborted": True, "skip_poll": False, "total_ms": 0, "steps": [{"step_id": "spi-slave", "index": 0, "action": "spi_slave_responder", "status": "error", "duration_ms": 0, "attempts": 1, "detail": err}], "error": err}
+        idle_b = (self._parse_spi_hex(slv_cfg.get("idle_byte_hex") or "0x00") or b"\x00")[0]
+        steps_out = []
+        for idx, r in enumerate(slv_cfg.get("rules") or []):
+            if r.get("enabled") is False:
+                steps_out.append({"step_id": r.get("id") or f"r-{idx}", "index": idx, "action": "spi_slave_rule", "status": "skipped", "duration_ms": 0, "attempts": 0, "detail": "rule disabled"})
+                continue
+            cb = self._parse_spi_hex(r.get("command_hex"))
+            rb = self._parse_spi_hex(r.get("response_hex"))
+            dum = max(0, int(r.get("dummy_bytes") or 0))
+            df = (self._parse_spi_hex(r.get("dummy_fill_hex")) or bytes([idle_b]))[0]
+            if not cb:
+                steps_out.append({"step_id": r.get("id") or f"r-{idx}", "index": idx, "action": "spi_slave_rule", "status": "error", "duration_ms": 0, "attempts": 1, "detail": "empty command_hex"})
+                continue
+            out_bytes = bytes([df] * dum) + rb
+            steps_out.append({
+                "step_id": r.get("id") or f"r-{idx}",
+                "index": idx,
+                "action": f"spi_slave[{r.get('name') or f'0x{cb[0]:02X}'}]",
+                "status": "ok",
+                "duration_ms": 1,
+                "attempts": 1,
+                "detail": f"CMD 0x{cb[0]:02X} -> {dum} dummy (0x{df:02X}) + {len(rb)}B payload ({len(out_bytes)}B MISO total, sim)",
+                "rx_hex": self._hs_hex(out_bytes),
+                "rx_ascii": self._hs_asc(out_bytes),
+            })
+        return {"ok": True, "aborted": False, "skip_poll": False, "total_ms": int((time.monotonic() - t0) * 1000), "steps": steps_out}
+
     def _run_sim_handshake(self, steps: list[dict], pins: list[dict], trigger: str = "all", group: str | None = None, serial: dict | None = None, trace: bool = False) -> dict:
         t0 = time.monotonic()
         pin_map = {p.get("role", ""): p for p in (pins or [])}
@@ -603,7 +656,7 @@ class VirtualPico:
                     "device_id": self.device_id,
                     "token": self.token,
                     "board_type": self.board_type,
-                    "firmware_version": "0.9.3-sim",
+                    "firmware_version": "0.9.4-sim",
                     "ip_address": self.ip,
                     "rssi": -54,
                     "uptime_s": int(time.time() - boot_ts),
@@ -698,14 +751,19 @@ class VirtualPico:
                         elif mtype == "run_handshake":
                             req_id = msg.get("request_id", "")
                             try:
-                                res = self._run_sim_handshake(
-                                    msg.get("steps") or [],
-                                    msg.get("pins") or [],
-                                    trigger=msg.get("trigger") or "all",
-                                    group=msg.get("group") or None,
-                                    serial=msg.get("serial"),
-                                    trace=True,
-                                )
+                                slv_cfg = msg.get("spi_slave")
+                                trig = msg.get("trigger") or "all"
+                                if trig == "spi_slave" or (slv_cfg and slv_cfg.get("enabled") and not (msg.get("steps") or [])):
+                                    res = self._run_sim_spi_slave(slv_cfg or {}, msg.get("pins") or [])
+                                else:
+                                    res = self._run_sim_handshake(
+                                        msg.get("steps") or [],
+                                        msg.get("pins") or [],
+                                        trigger=trig,
+                                        group=msg.get("group") or None,
+                                        serial=msg.get("serial"),
+                                        trace=True,
+                                    )
                                 ws.send_json({
                                     "type": "handshake_result",
                                     "request_id": req_id,

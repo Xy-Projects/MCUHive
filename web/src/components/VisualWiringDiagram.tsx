@@ -41,6 +41,7 @@ import type {
   McuBoardProfile,
   ModulePinGuide,
   PinBinding,
+  SpiSlaveConfig,
 } from '../types';
 
 const catalogPartCache = new Map<string, CatalogHardware | null>();
@@ -53,6 +54,7 @@ interface VisualWiringDiagramProps {
   retrofitPlan?: ApplianceRetrofitPlan | null;
   bundledBusPlan?: BundledBusPlan | null;
   handshakeSteps?: HandshakeStep[];
+  spiSlave?: SpiSlaveConfig | null;
   supplyVoltage?: string | null;
   imageUrl?: string | null;
   datasheetUrl?: string | null;
@@ -393,6 +395,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
   retrofitPlan,
   bundledBusPlan,
   handshakeSteps,
+  spiSlave,
   supplyVoltage,
   imageUrl,
   datasheetUrl,
@@ -425,6 +428,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
     supplyVoltage ?? undefined,
     bundledBusPlan,
     handshakeSteps,
+    spiSlave,
   );
   const discreteResult = applyDiscreteSubstitutions(rawGraph, boardProfile);
   const effectiveWiringStyle =

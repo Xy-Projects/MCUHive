@@ -1,7 +1,7 @@
 use crate::models::{
     AlertEvent, AuditLogEntry, ChannelReading, ComponentState, Device, DeviceComponent,
     DeviceSafetyConfig, HandshakeSerialConfig, HandshakeStep, HandshakeStepResult, PinBinding,
-    PinLiveState, TelemetryPoint,
+    PinLiveState, SpiSlaveConfig, TelemetryPoint,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -126,6 +126,7 @@ pub enum ServerToDeviceMsg {
         pins: Vec<PinBinding>,
         steps: Vec<HandshakeStep>,
         serial: Option<HandshakeSerialConfig>,
+        spi_slave: Option<SpiSlaveConfig>,
     },
     OtaUpdate {
         command_id: String,

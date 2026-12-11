@@ -34,6 +34,7 @@ import type {
   Site,
   SiteAccessGrant,
   SiteBlueprint,
+  SpiSlaveConfig,
   TelemetryPoint,
   ThemeAccent,
   ThemeMode,
@@ -456,6 +457,7 @@ export const api = {
       pins?: PinBinding[];
       steps?: HandshakeStep[];
       serial?: HandshakeSerialConfig | null;
+      spi_slave?: SpiSlaveConfig | null;
     },
   ) =>
     request<HandshakeTestResult>(`/api/devices/${deviceId}/handshake-test`, {

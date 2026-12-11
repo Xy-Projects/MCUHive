@@ -150,6 +150,7 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
           bus_channels: initialItem?.default_config?.bus_channels ?? [],
           handshake_steps: initialItem?.default_config?.handshake_steps ?? [],
           handshake_serial: initialItem?.default_config?.handshake_serial ?? null,
+          spi_slave: initialItem?.default_config?.spi_slave ?? null,
         },
         secondary_unit: kind === 'fan_controller' ? 'RPM' : null,
         custom: true,

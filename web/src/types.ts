@@ -233,6 +233,26 @@ export interface HandshakeStep {
   notes?: string;
 }
 
+export interface SpiSlaveRule {
+  id: string;
+  enabled?: boolean;
+  name: string;
+  command_hex: string;
+  dummy_bytes: number;
+  dummy_fill_hex?: string | null;
+  response_hex: string;
+  notes?: string;
+}
+
+export interface SpiSlaveConfig {
+  enabled: boolean;
+  spi_mode: 0 | 1 | 2 | 3;
+  cs_active_low: boolean;
+  idle_byte_hex?: string | null;
+  max_transaction_ms?: number | null;
+  rules: SpiSlaveRule[];
+}
+
 export interface HandshakeStepResult {
   step_id: string;
   index: number;
@@ -269,6 +289,7 @@ export interface ComponentConfig {
   bus_channels?: BusChannelMapping[];
   handshake_steps?: HandshakeStep[];
   handshake_serial?: HandshakeSerialConfig | null;
+  spi_slave?: SpiSlaveConfig | null;
 }
 
 export interface ChannelReading {
