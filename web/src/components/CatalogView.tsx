@@ -44,6 +44,7 @@ interface CatalogViewProps {
   isOwner: boolean;
   selectedDevice: Device | null;
   refreshTrigger: number;
+  focusPart?: { id: string; query: string; seq: number } | null;
   onOpenCustomModal: () => void;
   onOpenCommunityHub?: (opts?: { tab?: 'browse' | 'submit' | 'moderate'; partId?: string }) => void;
   onOverridePart?: (item: CatalogHardware) => void;
@@ -60,6 +61,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   isOwner,
   selectedDevice,
   refreshTrigger,
+  focusPart,
   onOpenCustomModal,
   onOpenCommunityHub,
   onOverridePart,
@@ -100,6 +102,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   };
 
   const [items, setItems] = useState<CatalogHardware[]>([]);
+  const [pinnedItem, setPinnedItem] = useState<CatalogHardware | null>(null);
   const [totalMatching, setTotalMatching] = useState(0);
   const [totalCatalog, setTotalCatalog] = useState(0);
   const [inlineCount, setInlineCount] = useState(0);
@@ -111,6 +114,43 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
 
   const packInputRef = useRef<HTMLInputElement | null>(null);
   const reqIdRef = useRef(0);
+  const lastFocusSeqRef = useRef<number>(0);
+
+  // Jump directly to a referenced intermediate board / passive from any schematic link
+  const jumpToCatalogPart = useCallback((catalogId: string, fallbackQuery?: string) => {
+    setCategory('All');
+    setSource('All');
+    setVerification('All');
+    setInlineOnly(false);
+    setReadyOnly(false);
+    setHideBareIc(false);
+    api
+      .getCatalogItem(catalogId)
+      .then((item) => {
+        setPinnedItem(item);
+        const q = item.part_number || item.name;
+        setSearchInput(q);
+        setDebouncedQuery(q);
+        setExpandedIds((prev) => {
+          const next = new Set(prev);
+          next.add(item.id);
+          return next;
+        });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      })
+      .catch(() => {
+        const q = fallbackQuery || catalogId;
+        setPinnedItem(null);
+        setSearchInput(q);
+        setDebouncedQuery(q);
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!focusPart || focusPart.seq === lastFocusSeqRef.current) return;
+    lastFocusSeqRef.current = focusPart.seq;
+    jumpToCatalogPart(focusPart.id, focusPart.query);
+  }, [focusPart, jumpToCatalogPart]);
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedQuery(searchInput.trim()), 200);
@@ -139,7 +179,14 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
           offset,
         });
         if (reqId !== reqIdRef.current) return;
-        setItems((prev) => (append ? [...prev, ...res.items] : res.items));
+        setItems((prev) => {
+          const next = append ? [...prev, ...res.items] : res.items;
+          if (!append && pinnedItem && debouncedQuery) {
+            const exists = next.some((it) => it.id === pinnedItem.id);
+            if (!exists) return [pinnedItem, ...next];
+          }
+          return next;
+        });
         setTotalMatching(res.total);
         setTotalCatalog(res.total_catalog_count);
         setInlineCount(res.inline_part_count);
@@ -156,7 +203,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
         }
       }
     },
-    [debouncedQuery, category, source, verification, inlineOnly, readyOnly, hideBareIc, onCatalogStats],
+    [debouncedQuery, category, source, verification, inlineOnly, readyOnly, hideBareIc, onCatalogStats, pinnedItem],
   );
 
   useEffect(() => {
@@ -285,7 +332,10 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               style={{ width: 310, paddingLeft: 30 }}
               placeholder="Search Ninja, Coffee Maker, Keurig, L3G4200D, SCT-013, BME680, 4.7kΩ…"
               value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
+              onChange={(e) => {
+                setPinnedItem(null);
+                setSearchInput(e.target.value);
+              }}
             />
           </div>
           {onOpenCommunityHub && (
@@ -852,6 +902,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                       supplyVoltage={item.supply_voltage}
                       imageUrl={item.image_url}
                       datasheetUrl={item.datasheet_url}
+                      onInspectCatalogPart={jumpToCatalogPart}
                     />
                   )}
 
@@ -906,15 +957,53 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                           : `Recommended Inline Passives (${inlineDefaults.length})`}
                       </div>
                       {inlineDefaults.map((inl) => (
-                        <div key={inl.id} style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-                          <strong style={{ color: 'var(--text-primary)' }}>
-                            {inl.quantity > 1 ? `${inl.quantity}× ` : ''}
-                            {inl.value || inl.name}
-                          </strong>{' '}
-                          <span className="mono" style={{ fontSize: 10, color: 'var(--accent)' }}>
-                            [{inl.placement.replace(/_/g, ' ')}]
-                          </span>{' '}
-                          — {inl.notes}
+                        <div
+                          key={inl.id}
+                          style={{
+                            fontSize: 11,
+                            color: 'var(--text-secondary)',
+                            lineHeight: 1.4,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <div>
+                            <strong style={{ color: 'var(--text-primary)' }}>
+                              {inl.quantity > 1 ? `${inl.quantity}× ` : ''}
+                              {inl.value || inl.name}
+                            </strong>{' '}
+                            <span className="mono" style={{ fontSize: 10, color: 'var(--accent)' }}>
+                              [{inl.placement.replace(/_/g, ' ')}]
+                            </span>{' '}
+                            — {inl.notes}
+                          </div>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                            {inl.catalog_id && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                style={{ fontSize: 10, padding: '1px 6px' }}
+                                onClick={() => jumpToCatalogPart(inl.catalog_id!, inl.name)}
+                                title="Open this intermediate part in the catalog"
+                              >
+                                Catalog ↗
+                              </button>
+                            )}
+                            {inl.purchase_url && (
+                              <a
+                                href={inl.purchase_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="buy-link"
+                                style={{ fontSize: 10, padding: '1px 6px' }}
+                              >
+                                {inl.vendor ?? 'Buy'} <ExternalLink size={10} />
+                              </a>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>

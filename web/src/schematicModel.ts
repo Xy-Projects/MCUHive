@@ -51,6 +51,10 @@ export interface IntermediateBox {
   accentColor: string;
   isolated?: boolean; // Renders internal red dashed galvanic isolation barrier between left & right pins
   isolationLabel?: string;
+  /** Optional explicit catalog part ID so clicking the box opens its catalog entry & buy links */
+  catalogId?: string;
+  /** True when this box represents a discrete / DIY simple-electronics replacement for a breakout board */
+  isDiscreteSubstitute?: boolean;
   leftPins: SchematicPin[];
   rightPins: SchematicPin[];
   /** Optional bottom power-entry pins fed from External Power Supplies below */

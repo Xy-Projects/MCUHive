@@ -107,7 +107,14 @@ export default function App() {
   const [catalog, setCatalog] = useState<CatalogHardware[]>([]);
   const [catalogTotalCount, setCatalogTotalCount] = useState(0);
   const [catalogRefreshSeq, setCatalogRefreshSeq] = useState(0);
+  const [catalogFocus, setCatalogFocus] = useState<{ id: string; query: string; seq: number } | null>(null);
   const [validGpios, setValidGpios] = useState<number[]>([]);
+
+  const handleInspectCatalogPart = useCallback((catalogId: string, label?: string) => {
+    setWizardTarget(null);
+    setCatalogFocus({ id: catalogId, query: label || catalogId, seq: Date.now() });
+    setTab('catalog');
+  }, []);
 
   const [telemetryByDevice, setTelemetryByDevice] = useState<Record<string, TelemetryPoint[]>>({});
   const [siteTelemetry, setSiteTelemetry] = useState<TelemetryPoint[]>([]);
@@ -836,6 +843,7 @@ export default function App() {
                   onDeviceUpdated={(updated) => {
                     setDevices((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
                   }}
+                  onInspectCatalogPart={handleInspectCatalogPart}
                   onMobileBack={() => setMobileInspectorOpen(false)}
                 />
               )
@@ -886,6 +894,7 @@ export default function App() {
                 onDeviceUpdated={(updated) => {
                   setDevices((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
                 }}
+                onInspectCatalogPart={handleInspectCatalogPart}
                 onCollapse={() => setSidebarCollapsed(true)}
               />
             )}
@@ -986,6 +995,7 @@ export default function App() {
             isOwner={user.is_owner}
             selectedDevice={selectedDevice}
             refreshTrigger={catalogRefreshSeq}
+            focusPart={catalogFocus}
             onOpenCustomModal={() => {
               setCustomCatalogSeed(null);
               setShowCustomCatalog(true);
@@ -1183,6 +1193,7 @@ export default function App() {
           validGpios={validGpios}
           editingComponent={wizardTarget.editing}
           preselectCatalogItem={wizardTarget.preselectCatalogItem}
+          onInspectCatalogPart={handleInspectCatalogPart}
           onClose={() => setWizardTarget(null)}
           onSaved={(updatedDevice) => {
             setDevices((prev) => prev.map((d) => (d.id === updatedDevice.id ? updatedDevice : d)));

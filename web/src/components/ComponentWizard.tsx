@@ -48,6 +48,7 @@ interface ComponentWizardProps {
   validGpios: number[];
   editingComponent?: DeviceComponent | null;
   preselectCatalogItem?: CatalogHardware | null;
+  onInspectCatalogPart?: (catalogId: string, label?: string) => void;
   onClose: () => void;
   onSaved: (updatedDevice: Device) => void;
 }
@@ -371,6 +372,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
   validGpios,
   editingComponent,
   preselectCatalogItem,
+  onInspectCatalogPart,
   onClose,
   onSaved,
 }) => {
@@ -1450,6 +1452,7 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                           imageUrl={selectedCatalog.image_url}
                           datasheetUrl={selectedCatalog.datasheet_url}
                           boardType={device.board_type}
+                          onInspectCatalogPart={onInspectCatalogPart}
                         />
                         <PinWiringGuide
                           guide={effectiveGuide}

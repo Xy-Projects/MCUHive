@@ -644,6 +644,8 @@ pub fn catalog_index() -> &'static CatalogIndex {
             }
         }
 
+        enrich_intermediate_catalog(&mut items, &mut by_id);
+
         let haystacks = items.iter().map(build_haystack).collect();
         CatalogIndex {
             items,
@@ -651,6 +653,252 @@ pub fn catalog_index() -> &'static CatalogIndex {
             haystacks,
         }
     })
+}
+
+fn make_discrete_catalog_part(
+    id: &str,
+    name: &str,
+    manufacturer: &str,
+    part_number: &str,
+    category: &str,
+    description: &str,
+    supply_voltage: &str,
+    wiring_notes: &str,
+    electrical_value: &str,
+    purchase_url: &str,
+    vendor: &str,
+    pin_guide: Vec<ModulePinGuide>,
+) -> CatalogHardware {
+    CatalogHardware {
+        id: id.to_string(),
+        name: name.to_string(),
+        manufacturer: manufacturer.to_string(),
+        part_number: part_number.to_string(),
+        category: category.to_string(),
+        kind: ComponentKind::PassiveComponent,
+        description: description.to_string(),
+        supply_voltage: supply_voltage.to_string(),
+        wiring_notes: wiring_notes.to_string(),
+        formula_description: String::new(),
+        driver_hint: "passive_component".to_string(),
+        purchase_url: Some(purchase_url.to_string()),
+        vendor: Some(vendor.to_string()),
+        datasheet_url: None,
+        image_url: None,
+        i2c_addresses: Vec::new(),
+        source: "Curated".to_string(),
+        verification: "verified".to_string(),
+        form_factor: "passive".to_string(),
+        driver_support: "generic_io".to_string(),
+        electrical_value: Some(electrical_value.to_string()),
+        is_inline_part: true,
+        pin_requirements: Vec::new(),
+        pin_guide,
+        companion_hardware: Vec::new(),
+        default_inline_components: Vec::new(),
+        default_config: ComponentConfig {
+            unit: "".to_string(),
+            scale: 1.0,
+            offset: 0.0,
+            min_value: 0.0,
+            max_value: 100.0,
+            pwm_freq_hz: None,
+            poll_interval_ms: None,
+            pulse_ms: None,
+            invert: false,
+            calibration: None,
+        },
+        secondary_unit: None,
+        custom: false,
+    }
+}
+
+/// Ensures every intermediate board, connector harness, and discrete jellybean substitute referenced
+/// in interactive schematics has a complete catalog entry with buy links and pinout metadata.
+fn enrich_intermediate_catalog(items: &mut Vec<CatalogHardware>, by_id: &mut HashMap<String, usize>) {
+    let extra_parts = vec![
+        make_discrete_catalog_part(
+            "passive_basic_srd05_relay",
+            "SRD-05VDC-SL-C Bare 5V SPDT Relay (10A, Through-Hole)",
+            "Songle / Omron G5LE",
+            "SRD-05VDC-SL-C",
+            "Relays & Solid-State Switches",
+            "Ubiquitous ~$0.50 bare 5V SPDT through-hole relay. Pair with a 2N2222A NPN transistor, 1 kΩ base resistor, and 1N4007 flyback diode across the coil to replace pre-built relay modules.",
+            "5V Coil (~71 mA)",
+            "Wire one coil pin to +5V, the other coil pin to 2N2222A Collector, and put a 1N4007 flyback diode across the coil (striped cathode to +5V). Contacts COM / NO / NC are galvanically isolated.",
+            "5V SPDT 10A",
+            "https://www.digikey.com/en/products/result?keywords=SRD-05VDC-SL-C",
+            "DigiKey",
+            vec![
+                ModulePinGuide { pin: "COIL+".into(), target: "MCU 5V Rail (+ 1N4007 Cathode)".into(), category: "power".into(), pin_role: None, notes: "Supply 5V to coil; diode stripe faces +5V".into() },
+                ModulePinGuide { pin: "COIL-".into(), target: "2N2222A Collector (+ 1N4007 Anode)".into(), category: "external".into(), pin_role: None, notes: "Never drive coil directly from a 3.3V GPIO!".into() },
+                ModulePinGuide { pin: "COM".into(), target: "Isolated Load Common".into(), category: "external".into(), pin_role: None, notes: "Dry contact — isolated from MCU GND".into() },
+                ModulePinGuide { pin: "NO".into(), target: "Isolated Load Normally-Open".into(), category: "external".into(), pin_role: None, notes: "Closes when coil is energized".into() },
+            ],
+        ),
+        make_discrete_catalog_part(
+            "passive_basic_gl5528_ldr",
+            "GL5528 CdS Photoresistor (Light-Dependent Resistor / LDR)",
+            "Generic / Adafruit",
+            "GL5528",
+            "Light & Optical Sensors",
+            "Classic 5 mm CdS photocell (~10 kΩ lit, >1 MΩ dark). Wire with a 10 kΩ divider resistor to 3.3V/GND and tape over any appliance indicator LED for zero-opening brew/status monitoring.",
+            "Passive (3.3V or 5V Divider)",
+            "Connect one leg to MCU 3V3 (or 5V), the other leg to MCU ADC + a 10 kΩ pull-down resistor to AGND (add 100 nF cap across ADC–AGND to smooth 60 Hz LED flicker).",
+            "10 kΩ–1 MΩ LDR",
+            "https://www.adafruit.com/product/161",
+            "Adafruit",
+            vec![
+                ModulePinGuide { pin: "Lead 1".into(), target: "MCU 3V3 Rail".into(), category: "power".into(), pin_role: None, notes: "Non-polarized photocell".into() },
+                ModulePinGuide { pin: "Lead 2".into(), target: "MCU ADC Pin (with 10 kΩ to AGND)".into(), category: "gpio".into(), pin_role: Some("adc".into()), notes: "Voltage rises cleanly when LED turns ON".into() },
+            ],
+        ),
+        make_discrete_catalog_part(
+            "passive_basic_iot_power_relay",
+            "Digital Loggers IoT Power Relay (UL-Listed Enclosed 120VAC Outlet)",
+            "Digital Loggers",
+            "IOT-RELAY-II",
+            "Relays & Solid-State Switches",
+            "Safe, UL-listed enclosed 120VAC power strip with 3–48VDC isolated trigger terminals (1 normally-ON, 2 normally-OFF, 1 always-ON outlet). Zero exposed mains wiring required.",
+            "3.3V–48VDC Trigger (<1 mA) / 120VAC Load",
+            "Connect CTRL (+) directly to any 3.3V or 5V MCU GPIO and CTRL (-) to MCU GND. Plug your appliance into a Normally-OFF outlet — no bare AC wiring!",
+            "120VAC 12A UL Enclosed",
+            "https://www.sparkfun.com/products/14236",
+            "SparkFun",
+            vec![
+                ModulePinGuide { pin: "CTRL (+)".into(), target: "MCU GPIO Output (3.3V or 5V)".into(), category: "gpio".into(), pin_role: Some("relay".into()), notes: "Built-in current-limiting & isolation".into() },
+                ModulePinGuide { pin: "CTRL (-)".into(), target: "MCU GND".into(), category: "ground".into(), pin_role: None, notes: "Control side is optically isolated from 120VAC".into() },
+                ModulePinGuide { pin: "Switched AC".into(), target: "Appliance AC Plug (Normally-OFF Outlet)".into(), category: "external".into(), pin_role: None, notes: "UL-listed enclosed AC switching".into() },
+            ],
+        ),
+        make_discrete_catalog_part(
+            "passive_basic_lm393_comp",
+            "LM393 Dual Differential Voltage Comparator (DIP-8, 2V–36V)",
+            "Texas Instruments / ON Semi",
+            "LM393P",
+            "Basic Electronic Components",
+            "Jellybean ~$0.25 dual open-collector comparator IC. Converts differential RS-422/encoder signals or analog thresholds cleanly into 3.3V or 5V MCU logic with a single pull-up resistor.",
+            "2.0V–36V Single Supply (Open-Collector Out)",
+            "Power Pin 8 from 3.3V or 5V, Pin 4 to GND, add a 4.7 kΩ–10 kΩ pull-up from Output (Pin 1 / Pin 7) to your MCU's logic rail (3.3V or 5V) so output voltage automatically matches the MCU!",
+            "LM393 DIP-8",
+            "https://www.digikey.com/en/products/result?keywords=LM393P",
+            "DigiKey",
+            vec![
+                ModulePinGuide { pin: "Pin 8 (VCC)".into(), target: "MCU 3V3 or 5V Rail".into(), category: "power".into(), pin_role: None, notes: "Wide 2–36V supply range".into() },
+                ModulePinGuide { pin: "Pin 4 (GND)".into(), target: "MCU GND".into(), category: "ground".into(), pin_role: None, notes: "Common ground".into() },
+                ModulePinGuide { pin: "Pin 1 / 7 (OUT)".into(), target: "MCU GPIO (with 4.7 kΩ pull-up to logic V)".into(), category: "gpio".into(), pin_role: None, notes: "Open-collector output safely level-shifts to 3.3V".into() },
+                ModulePinGuide { pin: "Pin 3/2 & 5/6".into(), target: "Differential (+ / -) Signal Inputs".into(), category: "external".into(), pin_role: None, notes: "Add 120 Ω across differential inputs for RS-422".into() },
+            ],
+        ),
+        make_discrete_catalog_part(
+            "passive_basic_reed_switch",
+            "Magnetic Reed Switch Sensor (Normally-Open Door / Garage Contact)",
+            "Adafruit / Generic",
+            "MC-38",
+            "Switches, Buttons & Encoders",
+            "Passive dry-contact magnetic switch for garage doors, enclosures, laser dark-box safety lids, and anemometers. Zero external power required.",
+            "Passive Dry Contact",
+            "Connect one wire to MCU GPIO configured with internal PULL_UP and the other wire to MCU GND (add 100 nF across GPIO–GND for long cable debounce).",
+            "Dry Contact NO/NC",
+            "https://www.adafruit.com/product/375",
+            "Adafruit",
+            vec![
+                ModulePinGuide { pin: "Lead A".into(), target: "MCU Digital Input (PULL_UP)".into(), category: "gpio".into(), pin_role: Some("input".into()), notes: "Reads LOW when magnet closes switch".into() },
+                ModulePinGuide { pin: "Lead B".into(), target: "MCU GND".into(), category: "ground".into(), pin_role: None, notes: "Non-polarized dry contact".into() },
+            ],
+        ),
+        make_discrete_catalog_part(
+            "passive_basic_float_switch",
+            "Polypropylene Liquid-Level Float Switch (Sump / Tank Dry Contact)",
+            "Generic / Adafruit",
+            "ZP4510",
+            "Water, Liquid & Flow",
+            "Simple waterproof magnetic float switch for sump pits, reservoirs, and flood alarms. Reversible NO/NC by flipping the float ring.",
+            "Passive Dry Contact (Low-Voltage Sensing)",
+            "Connect one lead to MCU GPIO (internal PULL_UP) and the other lead to MCU GND. Never connect AC pump mains through a mini polypropylene float switch.",
+            "Float Dry Contact",
+            "https://www.amazon.com/s?k=ZP4510+PP+liquid+float+switch",
+            "Amazon",
+            vec![
+                ModulePinGuide { pin: "Lead A".into(), target: "MCU Digital Input (PULL_UP)".into(), category: "gpio".into(), pin_role: Some("input".into()), notes: "Add 100 nF to GND on long sump pit runs".into() },
+                ModulePinGuide { pin: "Lead B".into(), target: "MCU GND".into(), category: "ground".into(), pin_role: None, notes: "Passive isolated dry contact".into() },
+            ],
+        ),
+        make_discrete_catalog_part(
+            "passive_basic_cat5_patch_cable",
+            "Cut Cat5e / Ethernet Patch Cable + Screw Terminals (DIY RJ45 Alternative)",
+            "Generic (TIA-568B)",
+            "CAT5E-DIY-TAP",
+            "Basic Electronic Components",
+            "Replaces specialized RJ45 8P8C breakout PCBs using any spare $1 Ethernet patch cord! Strip one end and land the twisted pairs directly onto screw terminals or breadboard headers.",
+            "Passive Harness (T568B Color Code)",
+            "T568B Pinout: P1=Org/Wht, P2=Org, P3=Grn/Wht, P4=Blu, P5=Blu/Wht, P6=Grn, P7=Brn/Wht, P8=Brn. Always keep differential signals (RS-485 A/B, CAN H/L) on the same twisted pair!",
+            "Cat5e T568B Cut-End",
+            "https://www.amazon.com/s?k=cat5e+patch+cable+1ft",
+            "Amazon",
+            vec![
+                ModulePinGuide { pin: "Pin 4 (Blue)".into(), target: "RS-485 A+ / CAN_H / I2C SDA".into(), category: "external".into(), pin_role: None, notes: "Twisted with Pin 5 (Blue/White)".into() },
+                ModulePinGuide { pin: "Pin 5 (Blu/Wht)".into(), target: "RS-485 B- / CAN_L / GND".into(), category: "external".into(), pin_role: None, notes: "Twisted with Pin 4 (Blue)".into() },
+                ModulePinGuide { pin: "Pin 7/8 (Brn)".into(), target: "Reference GND".into(), category: "ground".into(), pin_role: None, notes: "Always verify no PoE / 24V power on pins before connecting!".into() },
+            ],
+        ),
+        make_discrete_catalog_part(
+            "passive_basic_rj11_cord_cut",
+            "Cut 4-Wire / 6-Wire Telephone Cord + Screw Terminals (DIY RJ11/RJ12 Alternative)",
+            "Generic (RJ11 / 6P6C)",
+            "RJ11-DIY-TAP",
+            "Basic Electronic Components",
+            "Replaces specialized RJ11/RJ12 breakout boards using any $1 telephone cord. Strip one end and land color-coded leads onto screw terminals or breadboard pins.",
+            "Passive Harness (4P4C / 6P6C)",
+            "Davis Vantage Pro2 Anemometer colors (6P4C): Yellow=+3.3V Ref, Black=Speed Reed, Red=Common GND, Green=Wind Vane Wiper. Always verify continuity with a multimeter before powering.",
+            "RJ11/RJ12 Cut-End",
+            "https://www.amazon.com/s?k=6P6C+RJ12+modular+cable",
+            "Amazon",
+            vec![
+                ModulePinGuide { pin: "Yellow".into(), target: "MCU 3V3 Ref (Vane Pot Top)".into(), category: "power".into(), pin_role: None, notes: "Davis VP2 standard".into() },
+                ModulePinGuide { pin: "Black".into(), target: "MCU GPIO Pulse Input (+ 10 kΩ to 3V3)".into(), category: "gpio".into(), pin_role: None, notes: "Anemometer reed switch".into() },
+                ModulePinGuide { pin: "Red".into(), target: "MCU AGND".into(), category: "ground".into(), pin_role: None, notes: "Shared reed + vane return".into() },
+                ModulePinGuide { pin: "Green".into(), target: "MCU ADC Input".into(), category: "gpio".into(), pin_role: None, notes: "360° compass vane wiper".into() },
+            ],
+        ),
+    ];
+
+    for part in extra_parts {
+        if !by_id.contains_key(&part.id) {
+            let idx = items.len();
+            by_id.insert(part.id.clone(), idx);
+            items.push(part);
+        }
+    }
+
+    // Backfill verified retailer search/product links on key intermediate boards & jellybean parts
+    let buy_backfills: &[(&str, &str, &str)] = &[
+        ("passive_basic_pc817", "https://www.digikey.com/en/products/result?keywords=PC817+DIP-4", "DigiKey"),
+        ("passive_basic_4n35", "https://www.digikey.com/en/products/result?keywords=4N35+DIP-6", "DigiKey"),
+        ("passive_basic_am26ls32", "https://www.digikey.com/en/products/result?keywords=AM26LS32ACN", "DigiKey"),
+        ("passive_trans_2n7000", "https://www.digikey.com/en/products/result?keywords=2N7000+TO-92", "DigiKey"),
+        ("passive_trans_bc547", "https://www.digikey.com/en/products/result?keywords=BC547B+TO-92", "DigiKey"),
+        ("passive_trans_2n3906", "https://www.digikey.com/en/products/result?keywords=2N3906+TO-92", "DigiKey"),
+        ("passive_diode_zener_3v3", "https://www.digikey.com/en/products/result?keywords=BZX55C3V3", "DigiKey"),
+        ("passive_diode_zener_5v1", "https://www.digikey.com/en/products/result?keywords=1N4733A", "DigiKey"),
+        ("passive_res_150_01pct", "https://www.digikey.com/en/products/result?keywords=150+ohm+0.1%25+through+hole", "DigiKey"),
+        ("passive_basic_ams1117_3v3", "https://www.digikey.com/en/products/result?keywords=AMS1117-3.3", "DigiKey"),
+        ("passive_basic_lm2596_buck", "https://www.amazon.com/s?k=LM2596+buck+converter+module", "Amazon"),
+        ("passive_basic_mp1584_buck", "https://www.amazon.com/s?k=MP1584EN+buck+converter+module", "Amazon"),
+        ("hw803_jqc3f_relay", "https://www.amazon.com/s?k=HW-803+5V+1+channel+relay+module", "Amazon"),
+        ("yhdc_sct013_030", "https://www.amazon.com/s?k=YHDC+SCT-013-030", "Amazon"),
+        ("yhdc_sct013_000", "https://www.amazon.com/s?k=YHDC+SCT-013-000", "Amazon"),
+        ("acs712_20a", "https://www.amazon.com/s?k=ACS712+20A+current+sensor+module", "Amazon"),
+        ("hc_sr04_ultrasonic", "https://www.adafruit.com/product/3942", "Adafruit"),
+    ];
+    for &(cid, url, vendor) in buy_backfills {
+        if let Some(&idx) = by_id.get(cid) {
+            if items[idx].purchase_url.is_none() {
+                items[idx].purchase_url = Some(url.to_string());
+                items[idx].vendor = Some(vendor.to_string());
+            }
+        }
+    }
 }
 
 fn companion_stemma_relay(required: bool, connection: &str) -> CompanionHardware {
@@ -3071,6 +3319,79 @@ pub fn interfacing_recipes() -> Vec<InterfacingRecipe> {
                 recipe_part_from_catalog("rec_q422_bot", "passive_res_3_3k", "3.3 kΩ 1/4W 1% Metal Film Resistor", "resistor", "3.3 kΩ", "voltage_divider", Some("quad_b"), 2, "Lower divider resistors to Pico GND on GP14 & GP15."),
             ],
         },
+        InterfacingRecipe {
+            id: "discrete_pwm_rc_dac_0_10v".into(),
+            name: "Discrete 0–5V / 0–10V Analog Setpoint (PWM + 2-Stage RC Filter + LM358 — No DAC Breakout!)".into(),
+            category: "Discrete / Low-Cost Substitutes".into(),
+            summary: "Replaces an MCP4725 I2C DAC breakout with 20 kHz MCU PWM filtered through two 10 kΩ + 1 µF RC stages into a $0.30 DIP-8 LM358 op-amp (G=1.52× for 0–5V or G=3.03× for 0–10V).".into(),
+            when_to_use: "Use whenever you want to drive an MFC, VFD, dimmer, or laser modulation input using $0.50 of jellybean parts instead of ordering an MCP4725 / GP8403 I2C DAC module.".into(),
+            wiring_diagram: "MCU PWM ─[10kΩ]─┬─[10kΩ]─┬─▶ LM358 Pin 3 (+IN) ─▶ Pin 1 (0–5V / 0–10V Out)\n                [1µF]   [1µF]   (Feed LM358 Pin 8 from +12–15V ext PSU; tie 0V to MCU GND)".into(),
+            pin_mode_hint: Some("pwm_output".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_dpwm_r", "passive_res_10k", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "inline_series", Some("pwm"), 3, "2× series RC filter resistors + 1× LM358 gain divider resistor."),
+                recipe_part_from_catalog("rec_dpwm_c", "passive_cap_1uf", "1 µF 25V X7R Ceramic Capacitor", "capacitor", "1 µF", "decoupling", Some("pwm"), 2, "2× shunt filter capacitors to GND (fc ≈ 16 Hz, <5 mV ripple at 20 kHz PWM)."),
+                recipe_part_from_catalog("rec_dpwm_op", "passive_basic_lm358_opamp", "LM358 Dual Single-Supply Op-Amp (DIP-8)", "ic", "LM358", "level_shift", Some("pwm"), 1, "Non-inverting gain stage powered from +12V/+15V external supply."),
+                recipe_part_from_catalog("rec_dpwm_rf", "passive_res_22k", "22 kΩ 1/4W 1% Metal Film Resistor", "resistor", "22 kΩ", "voltage_divider", Some("pwm"), 1, "Feedback resistor Rf (22k/10k → 3.2× for 0–10V; swap for 4.7k/10k → 1.47× for 0–5V)."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "discrete_max485_5v_to_3v3".into(),
+            name: "Low-Cost RS-485 over Cut Cat5e (5V MAX485 + 2.2k/3.3k RX Divider — No SP3485 / RJ45 Breakout!)".into(),
+            category: "Discrete / Low-Cost Substitutes".into(),
+            summary: "Replaces hard-to-find 3.3V SP3485 & RJ45 breakout PCBs with a ubiquitous $0.50 5V MAX485, a 2-resistor RX voltage divider (3.0V safe on 3.3V MCUs), and a stripped Cat5e patch cord.".into(),
+            when_to_use: "Use for Modbus RTU energy meters, weather stations, and industrial RS-485 buses when you only have standard 5V MAX485 chips and a spare Ethernet cable on hand.".into(),
+            wiring_diagram: "MCU TX ─▶ MAX485 DI  |  MAX485 RO ─[2.2kΩ]─┬─▶ MCU RX (3.0V safe!)\nMAX485 A/B ─[120Ω]─▶ Cut Cat5e Blue(P4)/Blu-Wht(P5)   └─[3.3kΩ]─ GND".into(),
+            pin_mode_hint: Some("uart_tx".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_dm485_ic", "passive_basic_max485", "MAX485 5V Half-Duplex RS-485 Transceiver", "transceiver", "MAX485 (5V)", "level_shift", Some("tx"), 1, "Power from 5V rail; 3.3V TX drives DI high cleanly (>2.0V threshold)."),
+                recipe_part_from_catalog("rec_dm485_r1", "passive_res_2_2k", "2.2 kΩ 1/4W 1% Metal Film Resistor", "resistor", "2.2 kΩ", "voltage_divider", Some("rx"), 1, "Series resistor from 5V MAX485 RO pin to 3.3V MCU RX."),
+                recipe_part_from_catalog("rec_dm485_r2", "passive_res_3_3k", "3.3 kΩ 1/4W 1% Metal Film Resistor", "resistor", "3.3 kΩ", "voltage_divider", Some("rx"), 1, "Shunt resistor from MCU RX to GND (clamps 5V RO to 3.0V)."),
+                recipe_part_from_catalog("rec_dm485_t", "passive_res_120_ohm", "120 Ω 1/4W 1% Metal Film Resistor", "resistor", "120 Ω", "inline_series", Some("tx"), 1, "Differential termination across A+ and B-."),
+                recipe_part_from_catalog("rec_dm485_c5", "passive_basic_cat5_patch_cable", "Cut Cat5e Patch Cable + Screw Terminals", "connector", "Cut Cat5e", "custom", Some("rx"), 1, "Pin 4 Blue = A+, Pin 5 Blue/White = B-, Pin 7/8 Brown = Ref GND."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "discrete_2n7000_i2c_shifter".into(),
+            name: "Discrete Bidirectional 3.3V↔5V Level Shifter (2× 2N7000 MOSFET + 4× 10 kΩ — No Breakout PCB!)".into(),
+            category: "Discrete / Low-Cost Substitutes".into(),
+            summary: "Builds the classic Phillips/NXP AN97055 bidirectional I2C / 1-Wire level shifter directly on a breadboard from two $0.10 TO-92 2N7000 MOSFETs and four 10 kΩ resistors.".into(),
+            when_to_use: "Use to connect 5V I2C, 1-Wire, or UART devices to a 3.3V MCU without waiting for a BSS138 or TXS0108E level-shifter breakout module.".into(),
+            wiring_diagram: "3.3V MCU Pin ─┬─(S) [2N7000] (D)─┬─ 5V Device Pin\n              [10kΩ→3V3]  (G)→3V3  [10kΩ→5V]".into(),
+            pin_mode_hint: Some("i2c_sda".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_d2n7_fet", "passive_trans_2n7000", "2N7000 N-Channel Small-Signal MOSFET (TO-92)", "mosfet", "2N7000", "level_shift", Some("sda"), 2, "Gate tied to 3.3V rail, Source to 3.3V MCU side, Drain to 5V device side."),
+                recipe_part_from_catalog("rec_d2n7_pu", "passive_res_10k", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "pull_up", Some("sda"), 4, "2× pull-ups on 3.3V side + 2× pull-ups on 5V side (use 4.7 kΩ for 400 kHz I2C)."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "discrete_bjt_rs232_db9".into(),
+            name: "Discrete RS-232 Interface (2× 2N2222A + 1N4148 Clamp + Cut DB9 — No MAX3232 Module!)".into(),
+            category: "Discrete / Low-Cost Substitutes".into(),
+            summary: "Replaces a MAX3232 module & DB9 breakout with two jellybean NPN transistors, a reverse-voltage clamp diode, and resistors for short-cable benchtop RS-232 (≤38400 baud).".into(),
+            when_to_use: "Use for short benchtop serial links to MFCs, lab scales, or SCPI instruments when you don't have a MAX3232 breakout on hand.".into(),
+            wiring_diagram: "DB9 TX (±12V) ─[10kΩ]─┬─▶ 2N2222A Base (1N4148 clamp to GND) ─▶ Coll [4.7kΩ→3V3] ─▶ MCU RX\nMCU TX ─[1kΩ]─▶ 2N2222A Base ─▶ Coll [4.7kΩ→5V] ─▶ DB9 RX (inverted 0–5V)".into(),
+            pin_mode_hint: Some("uart_tx".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_d232_q", "passive_trans_2n2222a", "2N2222A NPN BJT Transistor", "transistor", "2N2222A", "level_shift", Some("tx"), 2, "One inverter/clamping stage for RX, one inverting driver for TX."),
+                recipe_part_from_catalog("rec_d232_d", "passive_diode_1n4148", "1N4148 Fast Switching Signal Diode", "diode", "1N4148", "flyback", Some("rx"), 1, "Clamps negative −12V RS-232 swings safely to −0.7V at RX transistor base."),
+                recipe_part_from_catalog("rec_d232_r10", "passive_res_10k", "10 kΩ 1/4W 1% Metal Film Resistor", "resistor", "10 kΩ", "inline_series", Some("rx"), 1, "Current-limiting input resistor for ±12V RS-232 RX."),
+                recipe_part_from_catalog("rec_d232_r47", "passive_res_4_7k", "4.7 kΩ 1/4W 1% Metal Film Resistor", "resistor", "4.7 kΩ", "pull_up", Some("tx"), 2, "Collector pull-up resistors (3.3V on MCU RX side, 5V on DB9 TX side)."),
+            ],
+        },
+        InterfacingRecipe {
+            id: "discrete_slow_i2c_cat5".into(),
+            name: "Long-Run I2C over Cut Cat5e (2.2 kΩ Pull-Ups + 100 Ω Damping — No QwiicBus PCA9615!)".into(),
+            category: "Discrete / Low-Cost Substitutes".into(),
+            summary: "Extends I2C 15–30 ft over an ordinary Ethernet cable by pairing SDA+GND & SCL+3V3, lowering clock to 10–25 kHz, and adding 2.2 kΩ pull-ups + 100 Ω series damping resistors.".into(),
+            when_to_use: "Use for medium-distance remote I2C sensors (10–30 ft) instead of buying a pair of SparkFun QwiicBus PCA9615 differential extender boards.".into(),
+            wiring_diagram: "MCU SDA ─[100Ω]─┬─▶ Cat5e Blue (paired w/ GND)   |  [2.2kΩ→3V3] on SDA & SCL\nMCU SCL ─[100Ω]─┬─▶ Cat5e Orange (paired w/ 3V3) |  Run I2C at 10–25 kHz".into(),
+            pin_mode_hint: Some("i2c_sda".into()),
+            components: vec![
+                recipe_part_from_catalog("rec_di2c_pu", "passive_res_2_2k", "2.2 kΩ 1/4W 1% Metal Film Resistor", "resistor", "2.2 kΩ", "pull_up", Some("sda"), 2, "Stronger pull-ups to overcome Cat5e cable capacitance (~50 pF/m)."),
+                recipe_part_from_catalog("rec_di2c_damp", "passive_res_100_ohm", "100 Ω 1/4W 1% Metal Film Resistor", "resistor", "100 Ω", "inline_series", Some("sda"), 2, "Series damping resistors suppress ringing & ESD spikes on long wires."),
+                recipe_part_from_catalog("rec_di2c_c5", "passive_basic_cat5_patch_cable", "Cut Cat5e Patch Cable + Screw Terminals", "connector", "Cut Cat5e", "custom", Some("sda"), 1, "NEVER pair SDA and SCL in the same twisted pair (causes crosstalk)! Pair SDA+GND and SCL+3V3."),
+            ],
+        },
     ]
 }
 
@@ -3128,8 +3449,36 @@ mod tests {
                 .into_iter()
                 .filter(|i| i.severity == "error")
                 .collect();
-            assert!(errs.is_empty(), "Unexpected validation errors for {}: {:?}", id, errs);
+            assert!(errs.is_empty(), "Unexpected errors on {id}: {errs:?}");
         }
+
+        // Verify enriched intermediate boards & discrete simple-parts substitutes all exist with buy links
+        for id in [
+            "passive_basic_srd05_relay",
+            "passive_basic_gl5528_ldr",
+            "passive_basic_iot_power_relay",
+            "passive_basic_lm393_comp",
+            "passive_basic_reed_switch",
+            "passive_basic_float_switch",
+            "passive_basic_cat5_patch_cable",
+            "passive_basic_rj11_cord_cut",
+            "passive_basic_pc817",
+            "passive_basic_max485",
+            "passive_trans_2n7000",
+            "passive_diode_zener_3v3",
+        ] {
+            let item = find_catalog_item(id, &[]).unwrap_or_else(|| panic!("Missing {id}"));
+            assert!(
+                item.purchase_url.as_ref().is_some_and(|u| u.starts_with("http")),
+                "Expected purchase_url on {id}"
+            );
+        }
+        assert!(
+            interfacing_recipes()
+                .iter()
+                .any(|r| r.id == "discrete_pwm_rc_dac_0_10v"),
+            "Expected discrete PWM RC DAC recipe"
+        );
 
         // Verify KiCad LaTeX subscript fix (LM35 V_{OUT} -> VOUT mapped to Pico GP26)
         if let Some(lm35) = find_catalog_item("kc_sensor_temperature_lm35_d", &[]) {

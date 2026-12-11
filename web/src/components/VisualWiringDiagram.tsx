@@ -1,6 +1,24 @@
 import React, { useId, useState } from 'react';
-import { AlertTriangle, ExternalLink, Maximize2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  BookOpen,
+  Cpu,
+  ExternalLink,
+  FileText,
+  Maximize2,
+  Package,
+  ShoppingCart,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { api } from '../api';
 import type { ApplianceRetrofitPlan } from '../applianceRetrofit';
+import {
+  applyDiscreteSubstitutions,
+  extractSchematicParts,
+  resolveBoxCatalogRef,
+  type CatalogPartRef,
+} from '../intermediateParts';
 import {
   adaptSchematicResistorLabel,
   computeBoardScaling,
@@ -15,7 +33,15 @@ import {
   type SchematicGraph,
   type SeriesPart,
 } from '../schematicModel';
-import type { InlineComponent, McuBoardProfile, ModulePinGuide, PinBinding } from '../types';
+import type {
+  CatalogHardware,
+  InlineComponent,
+  McuBoardProfile,
+  ModulePinGuide,
+  PinBinding,
+} from '../types';
+
+const catalogPartCache = new Map<string, CatalogHardware | null>();
 
 interface VisualWiringDiagramProps {
   title: string;
@@ -28,6 +54,7 @@ interface VisualWiringDiagramProps {
   datasheetUrl?: string | null;
   boardType?: string | null;
   compact?: boolean;
+  onInspectCatalogPart?: (catalogId: string, label?: string) => void;
 }
 
 function remapPinTagForBoard(picoTag: string, phys: number, board: McuBoardProfile): string {
@@ -365,6 +392,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
   datasheetUrl,
   boardType,
   compact = false,
+  onInspectCatalogPart,
 }) => {
   const uid = useId().replace(/:/g, '');
   const gridId = `pcbGrid_${uid}`;
@@ -373,6 +401,10 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
   const activeBoardId = boardType || selectedBoardId;
   const boardProfile = getBoardProfile(activeBoardId);
   const boardScaling = computeBoardScaling(activeBoardId);
+  const [wiringStyle, setWiringStyle] = useState<'breakout' | 'discrete'>('breakout');
+  const [inspectedRef, setInspectedRef] = useState<CatalogPartRef | null>(null);
+  const [inspectedItem, setInspectedItem] = useState<CatalogHardware | null>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
   const [zoom, setZoom] = useState<'fit' | '100' | '150'>(() =>
     typeof window !== 'undefined' && window.innerWidth <= 768 ? '100' : 'fit',
   );
@@ -386,7 +418,39 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
     retrofitPlan,
     supplyVoltage ?? undefined,
   );
-  const graph = adaptGraphForBoard(rawGraph, activeBoardId);
+  const discreteResult = applyDiscreteSubstitutions(rawGraph, boardProfile);
+  const effectiveWiringStyle =
+    wiringStyle === 'discrete' && discreteResult.hasDiscreteOption ? 'discrete' : 'breakout';
+  const chosenRawGraph =
+    effectiveWiringStyle === 'discrete' ? discreteResult.graph : rawGraph;
+  const graph = adaptGraphForBoard(chosenRawGraph, activeBoardId);
+  const schematicParts = extractSchematicParts(graph);
+
+  const handleInspectPart = async (ref: CatalogPartRef) => {
+    if (inspectedRef?.catalogId === ref.catalogId) {
+      setInspectedRef(null);
+      setInspectedItem(null);
+      return;
+    }
+    setInspectedRef(ref);
+    if (catalogPartCache.has(ref.catalogId)) {
+      setInspectedItem(catalogPartCache.get(ref.catalogId) ?? null);
+      setInspectLoading(false);
+      return;
+    }
+    setInspectedItem(null);
+    setInspectLoading(true);
+    try {
+      const item = await api.getCatalogItem(ref.catalogId);
+      catalogPartCache.set(ref.catalogId, item);
+      setInspectedItem(item);
+    } catch {
+      catalogPartCache.set(ref.catalogId, null);
+      setInspectedItem(null);
+    } finally {
+      setInspectLoading(false);
+    }
+  };
 
   // ==================== 1. CHOOSE RESPONSIVE COLUMN GEOMETRY ====================
   const hasBoxes = graph.boxes.length > 0;
@@ -976,8 +1040,49 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
               {boardProfile.short_name} · {boardProfile.logic_voltage_v}V
             </span>
           )}
+          {discreteResult.hasDiscreteOption && (
+            <div
+              className="wiring-zoom-bar"
+              role="group"
+              aria-label="Intermediate circuit style"
+              title="Switch between pre-made breakout modules and cheaper discrete/simple electronics"
+            >
+              <button
+                type="button"
+                className={`wiring-zoom-btn ${effectiveWiringStyle === 'breakout' ? 'active' : ''}`}
+                onClick={() => {
+                  setWiringStyle('breakout');
+                  setInspectedRef(null);
+                  setInspectedItem(null);
+                }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 7px' }}
+              >
+                <Package size={10} /> Breakout / Module
+              </button>
+              <button
+                type="button"
+                className={`wiring-zoom-btn ${effectiveWiringStyle === 'discrete' ? 'active' : ''}`}
+                onClick={() => {
+                  setWiringStyle('discrete');
+                  setInspectedRef(null);
+                  setInspectedItem(null);
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '2px 7px',
+                  ...(effectiveWiringStyle === 'discrete'
+                    ? { background: 'rgba(16, 185, 129, 0.22)', color: '#6ee7b7', borderColor: '#10b981' }
+                    : {}),
+                }}
+              >
+                <Wrench size={10} /> Simple / Discrete Parts
+              </button>
+            </div>
+          )}
           <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-            {boardProfile.short_name} → Intermediate Modules &amp; Passives → Target
+            {boardProfile.short_name} → {effectiveWiringStyle === 'discrete' ? 'Discrete / Simple Parts' : 'Intermediate Modules & Passives'} → Target
           </span>
         </div>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 10 }}>
@@ -1045,6 +1150,42 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
         >
           <strong style={{ color: '#67e8f9' }}>⚡ {boardProfile.short_name} Scaling:</strong>
           <span>{boardScaling.adaptations.join('  •  ')}</span>
+        </div>
+      )}
+
+      {/* Discrete / Simple-Electronics Substitution Callout */}
+      {effectiveWiringStyle === 'discrete' && discreteResult.substitutions.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+            padding: '7px 10px',
+            borderRadius: 6,
+            background: 'rgba(16, 185, 129, 0.1)',
+            border: '1px solid rgba(16, 185, 129, 0.42)',
+            fontSize: 10.8,
+            color: '#d1fae5',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#6ee7b7' }}>
+            <Wrench size={12} />
+            Simple / Discrete Electronics Alternative Active (No Obscure Breakout PCBs Needed)
+          </div>
+          {discreteResult.substitutions.map((sub, idx) => (
+            <div key={idx} style={{ lineHeight: 1.45 }}>
+              <span style={{ color: '#a7f3d0', fontWeight: 600 }}>
+                {sub.from} → {sub.to}
+              </span>{' '}
+              <span className="mono" style={{ fontSize: 10, color: '#34d399' }}>
+                ({sub.savings})
+              </span>
+              : {sub.summary}
+              {sub.caveat && (
+                <span style={{ color: '#fde68a' }}> Note: {sub.caveat}</span>
+              )}
+            </div>
+          ))}
         </div>
       )}
 
@@ -1548,8 +1689,17 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
           {Array.from(placedBoxes.values()).map((pb) => {
             const { box, x, y, w, h, pinPos } = pb;
             const centerX = x + w / 2;
+            const boxRef = resolveBoxCatalogRef(box);
+            const isInspected = Boolean(boxRef && inspectedRef?.catalogId === boxRef.catalogId);
             return (
-              <g key={box.id}>
+              <g
+                key={box.id}
+                onClick={boxRef ? () => void handleInspectPart(boxRef) : undefined}
+                style={boxRef ? { cursor: 'pointer' } : undefined}
+              >
+                {boxRef && (
+                  <title>{`${boxRef.label} — Click to view catalog entry, pinout & where to buy`}</title>
+                )}
                 {/* IC / Module Body */}
                 <rect
                   x={x}
@@ -1557,33 +1707,58 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
                   width={w}
                   height={h}
                   rx="7"
-                  fill="#111827"
-                  stroke={box.accentColor}
-                  strokeWidth="1.4"
+                  fill={isInspected ? '#172554' : '#111827'}
+                  stroke={isInspected ? '#38bdf8' : box.accentColor}
+                  strokeWidth={isInspected ? '2.2' : '1.4'}
+                  strokeDasharray={box.isDiscreteSubstitute && !isInspected ? '4 2' : undefined}
                 />
                 {/* Header bar */}
                 <path
                   d={`M ${x} ${y + 7} Q ${x} ${y} ${x + 7} ${y} H ${x + w - 7} Q ${x + w} ${y} ${x + w} ${y + 7} V ${y + 29} H ${x} Z`}
-                  fill="rgba(30, 41, 59, 0.9)"
+                  fill={isInspected ? 'rgba(30, 58, 138, 0.85)' : 'rgba(30, 41, 59, 0.9)'}
                 />
                 <line x1={x} y1={y + 29} x2={x + w} y2={y + 29} stroke="rgba(148,163,184,0.28)" strokeWidth="1" />
                 <text
-                  x={centerX}
+                  x={boxRef ? centerX - 6 : centerX}
                   y={y + 13}
                   textAnchor="middle"
                   fill="#f8fafc"
-                  fontSize="8.8"
+                  fontSize="8.6"
                   fontWeight="700"
                   fontFamily="monospace"
                 >
-                  {box.title.slice(0, 26)}
+                  {box.title.slice(0, 23)}
                 </text>
+                {boxRef && (
+                  <g>
+                    <rect
+                      x={x + w - 18}
+                      y={y + 4}
+                      width="14"
+                      height="11"
+                      rx="3"
+                      fill={isInspected ? '#38bdf8' : 'rgba(56, 189, 248, 0.18)'}
+                      stroke="rgba(56, 189, 248, 0.6)"
+                      strokeWidth="0.7"
+                    />
+                    <text
+                      x={x + w - 11}
+                      y={y + 12}
+                      textAnchor="middle"
+                      fill={isInspected ? '#0f172a' : '#7dd3fc'}
+                      fontSize="7.4"
+                      fontWeight="700"
+                    >
+                      ↗
+                    </text>
+                  </g>
+                )}
                 {box.subtitle && (
                   <text
                     x={centerX}
                     y={y + 24}
                     textAnchor="middle"
-                    fill="#94a3b8"
+                    fill={box.isDiscreteSubstitute ? '#6ee7b7' : '#94a3b8'}
                     fontSize="7.2"
                     fontFamily="monospace"
                   >
@@ -2320,6 +2495,237 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
           </div>
         )}
       </div>
+
+      {/* Interactive Intermediate Boards & Parts Catalog Strip */}
+      {schematicParts.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            paddingTop: 4,
+            borderTop: '1px solid rgba(148, 163, 184, 0.16)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              flexWrap: 'wrap',
+              fontSize: 10.5,
+            }}
+          >
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                fontWeight: 700,
+                color: 'var(--text-secondary)',
+                marginRight: 2,
+              }}
+            >
+              <BookOpen size={11} color="var(--accent)" />
+              Parts in Diagram (Catalog &amp; Buy Links):
+            </span>
+            {schematicParts.map((part) => {
+              const active = inspectedRef?.catalogId === part.catalogId;
+              const isPrimary = part.role !== 'passive';
+              const isDiscrete = part.role === 'discrete';
+              return (
+                <button
+                  key={part.catalogId}
+                  type="button"
+                  onClick={() => void handleInspectPart(part)}
+                  title={`Inspect ${part.label} in the hardware catalog & view buy links`}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '2px 7px',
+                    borderRadius: 999,
+                    fontSize: 10.2,
+                    fontWeight: isPrimary ? 600 : 500,
+                    cursor: 'pointer',
+                    border: `1px solid ${
+                      active
+                        ? 'var(--accent)'
+                        : isDiscrete
+                          ? 'rgba(16, 185, 129, 0.5)'
+                          : isPrimary
+                            ? 'rgba(56, 189, 248, 0.42)'
+                            : 'var(--border)'
+                    }`,
+                    background: active
+                      ? 'rgba(56, 189, 248, 0.2)'
+                      : isDiscrete
+                        ? 'rgba(16, 185, 129, 0.1)'
+                        : isPrimary
+                          ? 'rgba(56, 189, 248, 0.08)'
+                          : 'var(--bg-subtle)',
+                    color: active
+                      ? '#e0f2fe'
+                      : isDiscrete
+                        ? '#6ee7b7'
+                        : isPrimary
+                          ? '#bae6fd'
+                          : 'var(--text-secondary)',
+                  }}
+                >
+                  {isDiscrete ? <Wrench size={9} /> : isPrimary ? <Cpu size={9} /> : null}
+                  <span>{part.label}</span>
+                  {part.approxCost && (
+                    <span className="mono" style={{ opacity: 0.72, fontSize: 9.4 }}>
+                      {part.approxCost}
+                    </span>
+                  )}
+                  <span style={{ opacity: 0.75, fontSize: 9.5 }}>↗</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Inline Catalog Part Quick-Inspector Drawer */}
+          {inspectedRef && (
+            <div
+              style={{
+                border: '1px solid var(--accent)',
+                borderRadius: 8,
+                background: 'var(--bg-panel)',
+                padding: '9px 11px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                fontSize: 11.5,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: 12.5, color: 'var(--text-primary)' }}>
+                      {inspectedItem?.name ?? inspectedRef.label}
+                    </strong>
+                    {inspectedItem?.part_number && (
+                      <span className="tag mono" style={{ fontSize: 9.8 }}>
+                        {inspectedItem.part_number}
+                      </span>
+                    )}
+                    {inspectedItem?.supply_voltage && (
+                      <span className="tag mono" style={{ fontSize: 9.8, color: 'var(--amber-text)' }}>
+                        {inspectedItem.supply_voltage}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                    {inspectedItem
+                      ? `${inspectedItem.manufacturer} · ${inspectedItem.category} · Catalog ID: ${inspectedItem.id}`
+                      : inspectLoading
+                        ? 'Loading catalog entry…'
+                        : `Catalog ID: ${inspectedRef.catalogId}`}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  {inspectedItem?.purchase_url ? (
+                    <a
+                      href={inspectedItem.purchase_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-sm btn-primary"
+                      style={{ textDecoration: 'none', padding: '3px 9px', fontSize: 11 }}
+                    >
+                      <ShoppingCart size={11} />
+                      Buy ({inspectedItem.vendor ?? 'Store'}) <ExternalLink size={10} />
+                    </a>
+                  ) : (
+                    <a
+                      href={`https://www.digikey.com/en/products/result?keywords=${encodeURIComponent(
+                        inspectedItem?.part_number || inspectedItem?.name || inspectedRef.label,
+                      )}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-sm btn-primary"
+                      style={{ textDecoration: 'none', padding: '3px 9px', fontSize: 11 }}
+                    >
+                      <ShoppingCart size={11} />
+                      Search DigiKey <ExternalLink size={10} />
+                    </a>
+                  )}
+                  {inspectedItem?.datasheet_url && (
+                    <a
+                      href={inspectedItem.datasheet_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-sm"
+                      style={{ textDecoration: 'none', padding: '3px 8px', fontSize: 11 }}
+                    >
+                      <FileText size={11} /> Datasheet
+                    </a>
+                  )}
+                  {onInspectCatalogPart && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ padding: '3px 8px', fontSize: 11 }}
+                      onClick={() =>
+                        onInspectCatalogPart(
+                          inspectedItem?.id ?? inspectedRef.catalogId,
+                          inspectedItem?.name ?? inspectedRef.label,
+                        )
+                      }
+                    >
+                      <BookOpen size={11} /> Open in Catalog ↗
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ padding: '3px 5px' }}
+                    onClick={() => {
+                      setInspectedRef(null);
+                      setInspectedItem(null);
+                    }}
+                    title="Close part inspector"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              </div>
+
+              {inspectedItem?.description && (
+                <div style={{ color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                  {inspectedItem.description}
+                </div>
+              )}
+              {inspectedItem?.wiring_notes && (
+                <div
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--text-secondary)',
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 6,
+                    padding: '5px 8px',
+                    lineHeight: 1.4,
+                  }}
+                >
+                  <strong style={{ color: 'var(--text-primary)' }}>Wiring Tip:</strong>{' '}
+                  {inspectedItem.wiring_notes}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

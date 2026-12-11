@@ -65,6 +65,7 @@ interface DevicePanelProps {
   onReplaceDevice: (device: Device) => void;
   onShareDeviceBuild?: (device: Device) => void;
   onDeviceUpdated?: (device: Device) => void;
+  onInspectCatalogPart?: (catalogId: string, label?: string) => void;
   onCollapse?: () => void;
   onMobileBack?: () => void;
 }
@@ -87,6 +88,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   onReplaceDevice,
   onShareDeviceBuild,
   onDeviceUpdated,
+  onInspectCatalogPart,
   onCollapse,
   onMobileBack,
 }) => {
@@ -1056,6 +1058,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                                 datasheetUrl={catItem.datasheet_url}
                                 boardType={device.board_type}
                                 compact={true}
+                                onInspectCatalogPart={onInspectCatalogPart}
                               />
                               <PinWiringGuide
                                 guide={catItem.pin_guide}
@@ -1085,17 +1088,29 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                                         {inl.name}
                                       </strong>
                                     </div>
-                                    {inl.purchase_url && (
-                                      <a
-                                        href={inl.purchase_url}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="buy-link"
-                                        style={{ fontSize: 10, padding: '1px 6px' }}
-                                      >
-                                        {inl.vendor ?? 'Buy'} <ExternalLink size={10} />
-                                      </a>
-                                    )}
+                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                                      {inl.catalog_id && onInspectCatalogPart && (
+                                        <button
+                                          type="button"
+                                          className="btn btn-sm"
+                                          style={{ fontSize: 10, padding: '1px 6px' }}
+                                          onClick={() => onInspectCatalogPart(inl.catalog_id!, inl.name)}
+                                        >
+                                          Catalog ↗
+                                        </button>
+                                      )}
+                                      {inl.purchase_url && (
+                                        <a
+                                          href={inl.purchase_url}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="buy-link"
+                                          style={{ fontSize: 10, padding: '1px 6px' }}
+                                        >
+                                          {inl.vendor ?? 'Buy'} <ExternalLink size={10} />
+                                        </a>
+                                      )}
+                                    </div>
                                   </div>
                                   {inl.notes && (
                                     <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
