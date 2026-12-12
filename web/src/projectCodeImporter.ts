@@ -1,7 +1,9 @@
 import {
   convertHandshakeCode,
   type CodeFramework,
+  type ExtractedPinInfo,
   type HandshakeImportResult,
+  type ParserHints,
 } from './handshakeCodeImporter';
 import {
   formatBoardGpioLabel,
@@ -58,6 +60,7 @@ export interface CompanionBoardDraft {
   filename: string;
   analysis: ProjectCodeAnalysis | null;
   parts: DetectedProjectPart[];
+  parserHints?: ParserHints;
 }
 
 export type ConsolidationVerdict =
@@ -101,6 +104,10 @@ export interface ProjectCodeAnalysis {
   handshake: HandshakeImportResult;
   detectedI2cAddresses: string[];
   detectedLibraries: string[];
+  /** Extracted pins & symbols so the UI can let users teach/correct pin roles */
+  detectedPins: ExtractedPinInfo[];
+  /** Plain-English summary of what the parser understood vs any ambiguities */
+  parserDiagnostics: string[];
 }
 
 function makePartId(prefix = 'pp'): string {
@@ -222,7 +229,7 @@ function makeNote(
  */
 export function analyzeBaseCodeProject(
   code: string,
-  opts?: { filename?: string; sourceBoardId?: string },
+  opts?: { filename?: string; sourceBoardId?: string; parserHints?: ParserHints },
 ): ProjectCodeAnalysis {
   const handshake = convertHandshakeCode(code, opts);
   const board = getBoardProfile(opts?.sourceBoardId || handshake.detectedBoardId);
@@ -230,6 +237,7 @@ export function analyzeBaseCodeProject(
   const annotations: ProjectAnnotation[] = [];
   const detectedLibraries: string[] = [];
   const detectedI2cAddrs = new Set<string>();
+  const parserDiagnostics: string[] = [...handshake.highlights];
 
   // 1. Collect explicit #include / Python import headers for UI visibility
   const incRe = /^\s*(?:#include\s*[<"]([^>"]+)[>"]|(?:from\s+([A-Za-z0-9_.]+)\s+import|import\s+([A-Za-z0-9_.]+)))/gm;
@@ -261,8 +269,10 @@ export function analyzeBaseCodeProject(
       });
     parts.push({
       id: makePartId('spis'),
-      name: 'SPI Slave Handshake Responder',
-      hardwareLabel: `SPI Slave Mode ${handshake.spiSlave.spi_mode} (${handshake.spiSlave.rules.length} rules)`,
+      name: handshake.spiSlave.miso_high_z
+        ? 'SPI Slave Handshake Responder (High-Z MISO)'
+        : 'SPI Slave Handshake Responder',
+      hardwareLabel: `SPI Slave Mode ${handshake.spiSlave.spi_mode} (${handshake.spiSlave.rules.length} rules${handshake.spiSlave.miso_high_z ? ' · High-Z MISO' : ''})`,
       kind: 'analog_sensor',
       catalogQuery: 'SPI Slave Handshake',
       bus: 'spi_slave',
@@ -282,7 +292,7 @@ export function analyzeBaseCodeProject(
       }),
       inlineComponents: [],
       confidence: 'high',
-      evidence: `Hardware SPI Slave (${handshake.spiSlave.rules.map((r) => `${r.name} ${r.command_hex}`).join(', ')})`,
+      evidence: `Hardware SPI Slave${handshake.spiSlave.miso_high_z ? ' w/ High-Z MISO' : ''} (${handshake.spiSlave.rules.map((r) => `${r.name} ${r.command_hex}`).join(', ') || 'custom command table'})`,
     });
   }
 
@@ -490,13 +500,26 @@ export function analyzeBaseCodeProject(
         claimedRoles.add(ep.role);
         return { role: ep.role, gpio: ep.sourceGpio, mode: ep.mode, ...(ep.pull ? { pull: ep.pull } : {}) };
       });
+    // Guarantee 2-pin UART TX/RX bindings when serial framing was detected (e.g. RPi /dev/serial0!)
+    if (handshake.serial) {
+      if (!hsPins.some((p) => p.mode === 'uart_tx')) {
+        hsPins.push({ role: 'uart_tx', gpio: board.default_uart_tx, mode: 'uart_tx' });
+        claimedRoles.add('uart_tx');
+      }
+      if (!hsPins.some((p) => p.mode === 'uart_rx')) {
+        hsPins.push({ role: 'uart_rx', gpio: board.default_uart_rx, mode: 'uart_rx' });
+        claimedRoles.add('uart_rx');
+      }
+    }
     if (hsPins.length > 0 || handshake.steps.length > 0) {
       parts.push({
         id: makePartId('hs'),
         name: handshake.serial
-          ? `Serial / Handshake Device (${handshake.serial.baud_rate} bps)`
+          ? `UART Serial Interface (${handshake.serial.baud_rate} bps)`
           : 'GPIO Handshake / Init Peripheral',
-        hardwareLabel: handshake.suggestedName,
+        hardwareLabel: handshake.serial
+          ? `UART ${handshake.serial.baud_rate} bps (${handshake.serial.data_bits ?? 8}${(handshake.serial.parity ?? 'none')[0].toUpperCase()}${handshake.serial.stop_bits ?? 1})`
+          : handshake.suggestedName,
         kind: 'analog_sensor',
         catalogQuery: handshake.serial ? 'UART Serial' : 'Relay',
         bus: handshake.serial ? 'uart' : 'gpio',
@@ -507,7 +530,7 @@ export function analyzeBaseCodeProject(
         }),
         inlineComponents: [],
         confidence: 'high',
-        evidence: `${handshake.steps.length} handshake step(s)${handshake.serial ? ` + UART ${handshake.serial.baud_rate} bps` : ''}`,
+        evidence: `${handshake.serial ? `2-pin UART ${handshake.serial.baud_rate} bps` : ''}${handshake.serial && handshake.steps.length > 0 ? ' + ' : ''}${handshake.steps.length > 0 ? `${handshake.steps.length} handshake step(s)` : ''}`,
       });
     }
   }
@@ -601,6 +624,12 @@ export function analyzeBaseCodeProject(
       ? `Imported from ${handshake.frameworkLabel} for ${board.name}. Includes ${parts.length} hardware module(s): ${parts.map((p) => p.name).join(', ')}.`
       : `Portable ${board.name} hardware project created with MCUHive Project Builder.`;
 
+  if (parts.length === 0) {
+    parserDiagnostics.push(
+      'No known libraries, SPI slave registers, UART ports, or GPIO handshake calls were recognized automatically — open "Guide Parser" below to specify the board role, High-Z MISO, or pin mappings.',
+    );
+  }
+
   return {
     framework: handshake.framework,
     frameworkLabel: handshake.frameworkLabel,
@@ -614,6 +643,8 @@ export function analyzeBaseCodeProject(
     handshake,
     detectedI2cAddresses: Array.from(detectedI2cAddrs),
     detectedLibraries,
+    detectedPins: handshake.extractedPins,
+    parserDiagnostics,
   };
 }
 
@@ -725,10 +756,12 @@ export function analyzeCompanionConsolidation(opts: {
     comp.analysis?.handshake.spiSlave?.enabled ||
       compParts.some((pt) => pt.config.spi_slave?.enabled),
   );
-  const spiRuleCount =
-    comp.analysis?.handshake.spiSlave?.rules.length ??
-    compParts.find((pt) => pt.config.spi_slave?.enabled)?.config.spi_slave?.rules.length ??
-    0;
+  const spiSlaveCfg =
+    comp.analysis?.handshake.spiSlave ??
+    compParts.find((pt) => pt.config.spi_slave?.enabled)?.config.spi_slave ??
+    null;
+  const spiRuleCount = spiSlaveCfg?.rules.length ?? 0;
+  const spiMisoHighZ = Boolean(spiSlaveCfg?.miso_high_z);
 
   // Empty companion (no code & no parts yet)
   if (!comp.code.trim() && compParts.length === 0) {
@@ -804,16 +837,16 @@ export function analyzeCompanionConsolidation(opts: {
     );
   }
 
-  // 1. Hardware SPI Slave compatibility check
+  // 1. Hardware SPI Slave (+ High-Z MISO) compatibility check
   if (hasSpiSlave) {
     if (!targetBoard.supports_hw_spi_slave) {
       blockers.push(
-        `${compBoard.short_name} runs a ${spiRuleCount}-rule Hardware SPI Slave responder, but ${targetBoard.short_name} does not support MCUHive hardware SPI Slave mode.`,
+        `${compBoard.short_name} runs a ${spiRuleCount}-rule SPI Slave responder${spiMisoHighZ ? ' with High-Z (tri-state) MISO' : ''}, but ${targetBoard.short_name} does not support MCUHive hardware SPI Slave mode.`,
       );
       suggestedBetterMainBoards.push('pico_w', 'pico_2_w', 'esp32_devkit');
     } else {
       reasons.push(
-        `${targetBoard.short_name} natively supports Hardware SPI Slave mode — the ${compBoard.short_name}'s ${spiRuleCount}-rule SPI responder can be ported directly onto ${targetBoard.short_name}.`,
+        `${targetBoard.short_name} natively supports Hardware SPI Slave (${targetBoard.family === 'pico' ? (spiMisoHighZ ? 'PL022 + Viper IRQ + hardware SSPCR1.SOD High-Z MISO' : 'PL022 + Viper IRQ') : 'hardware SPI peripheral'}) — the ${compBoard.short_name}'s ${spiRuleCount}-rule SPI responder${spiMisoHighZ ? ' + High-Z MISO' : ''} can run directly on ${targetBoard.short_name}.`,
       );
     }
   }

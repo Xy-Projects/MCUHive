@@ -398,14 +398,27 @@ export const SpiSlaveResponderPanel: React.FC<SpiSlaveResponderPanelProps> = ({
             </div>
           </div>
 
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--text-secondary)', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={cfg.reset_fifo_on_cs_high !== false}
-              onChange={(e) => patchCfg({ reset_fifo_on_cs_high: e.target.checked })}
-            />
-            Flush/reset PL022 hardware TX &amp; RX FIFOs when CS returns idle (prevents 1-byte shift if master stops clocking early)
-          </label>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={cfg.reset_fifo_on_cs_high !== false}
+                onChange={(e) => patchCfg({ reset_fifo_on_cs_high: e.target.checked })}
+              />
+              Flush/reset PL022 hardware TX &amp; RX FIFOs when CS returns idle (prevents 1-byte shift if master stops clocking early)
+            </label>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={Boolean(cfg.miso_high_z)}
+                onChange={(e) => patchCfg({ miso_high_z: e.target.checked })}
+              />
+              <span>
+                <strong>High-Z (Tri-State) MISO</strong> when CS is idle — floats MISO on shared SPI buses (hardware PL022{' '}
+                <code className="mono">SSPCR1.SOD</code> on Pico / <code className="mono">DDRB</code> tri-state on ATtiny &amp; AVR)
+              </span>
+            </label>
+          </div>
 
           {/* Command -> Response Rules */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>

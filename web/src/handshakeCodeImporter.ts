@@ -42,6 +42,58 @@ export type CodeFramework =
   | 'samd_sercom_c'
   | 'generic';
 
+export type ParserRoleHint =
+  | 'auto'
+  | 'spi_slave'
+  | 'uart_serial'
+  | 'i2c_device'
+  | 'gpio_handshake';
+
+export interface ParserHints {
+  /** Force or guide the primary hardware role when custom/bit-banged code is ambiguous */
+  roleHint?: ParserRoleHint;
+  /** Explicitly override whether SPI Slave MISO floats High-Z (tri-state) when CS is idle */
+  misoHighZ?: boolean | null;
+  /** Override SPI Mode (0..3) */
+  spiMode?: 0 | 1 | 2 | 3 | null;
+  /** Override UART baud rate */
+  uartBaud?: number | null;
+  /** Override CS active-low polarity */
+  csActiveLow?: boolean | null;
+  /** Explicit user pin role teaching map: symbol or GPIO string -> MCUHive role (e.g. "PB1" -> "spi_miso") */
+  pinRoleOverrides?: Record<string, string>;
+  /** Freeform plain-English note telling the parser what this code does (e.g. "ATtiny SPI slave with high-z miso") */
+  userDescription?: string;
+}
+
+export function parseNaturalLanguageHints(text?: string): Partial<ParserHints> {
+  const s = (text || '').trim();
+  if (!s) return {};
+  const out: Partial<ParserHints> = {};
+  if (/\bspi[\s_-]*slave\b|\bslave\s+spi\b|\bspi\s+peripheral\b|\bspi\s+responder\b|\busi\s+spi\b/i.test(s)) {
+    out.roleHint = 'spi_slave';
+  } else if (/\buart\b|\bserial\b|\brs[-_ ]?485\b|\brs[-_ ]?232\b|\bmodbus\b|\btty(?:AMA|S|USB)\b/i.test(s)) {
+    out.roleHint = 'uart_serial';
+  } else if (/\bi2c\b|\btwi\b|\bsmbus\b/i.test(s)) {
+    out.roleHint = 'i2c_device';
+  } else if (/\bhandshake\b|\bpulse\b|\btiming\b|\bbit[-_ ]?bang\b/i.test(s)) {
+    out.roleHint = 'gpio_handshake';
+  }
+  if (/\b(?:high[-_ ]?z|hi[-_ ]?z|tri[-_ ]?state|tristate|float(?:ing)?|open[-_ ]?drain)\b/i.test(s)) {
+    out.misoHighZ = true;
+    if (!out.roleHint && /\bmiso\b|\bspi\b|\bcs\b|\bsck\b|\bdo\b/i.test(s)) {
+      out.roleHint = 'spi_slave';
+    }
+  }
+  const mm = s.match(/\bmode\s*([0-3])\b/i);
+  if (mm) out.spiMode = Number(mm[1]) as 0 | 1 | 2 | 3;
+  const bm = s.match(/\b(300|1200|2400|4800|9600|14400|19200|38400|57600|115200|230400|250000|460800|921600)\s*(?:bps|baud)?\b/i);
+  if (bm) out.uartBaud = parseInt(bm[1], 10);
+  if (/\bcs\s*(?:active\s*)?high\b/i.test(s)) out.csActiveLow = false;
+  else if (/\bcs\s*(?:active\s*)?low\b/i.test(s)) out.csActiveLow = true;
+  return out;
+}
+
 export interface ExtractedPinInfo {
   role: string;
   mode: string;
@@ -127,12 +179,12 @@ function normalizeRoleName(sym: string): string {
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
   if (!r) r = 'sig';
-  if (/^(mosi|sdi|spi_mosi|spi0_mosi|spi_rx|data_in|din)$/.test(r)) return 'spi_mosi';
-  if (/^(miso|sdo|spi_miso|spi0_miso|spi_tx|data_out|dout)$/.test(r)) return 'spi_miso';
-  if (/^(sck|sclk|spi_sck|spi_clk|spi0_sck)$/.test(r)) return 'spi_sck';
-  if (/^(cs|csn|ss|nss|spi_cs|spi_ss|chip_select)$/.test(r)) return 'spi_cs';
-  if (/^(tx|txd|uart_tx|serial_tx)$/.test(r)) return 'uart_tx';
-  if (/^(rx|rxd|uart_rx|serial_rx)$/.test(r)) return 'uart_rx';
+  if (/^(mosi|sdi|spi_mosi|spi0_mosi|spi_rx|data_in|din|di|usi_di)$/.test(r)) return 'spi_mosi';
+  if (/^(miso|sdo|spi_miso|spi0_miso|spi_tx|data_out|dout|do|usi_do)$/.test(r)) return 'spi_miso';
+  if (/^(sck|sclk|spi_sck|spi_clk|spi0_sck|usck|usi_sck|usi_clk)$/.test(r)) return 'spi_sck';
+  if (/^(cs|csn|ncs|ss|nss|spi_cs|spi_ss|chip_select|slave_select)$/.test(r)) return 'spi_cs';
+  if (/^(tx|txd|uart_tx|uart0_tx|uart1_tx|serial_tx|ser_tx|tty_tx)$/.test(r)) return 'uart_tx';
+  if (/^(rx|rxd|uart_rx|uart0_rx|uart1_rx|serial_rx|ser_rx|tty_rx)$/.test(r)) return 'uart_rx';
   if (/^(sda|i2c_sda)$/.test(r)) return 'sda';
   if (/^(scl|i2c_scl)$/.test(r)) return 'scl';
   if (/^(rst|reset|nrst|xrst)$/.test(r)) return 'reset';
@@ -207,13 +259,13 @@ export function detectCodeFramework(code: string, filename?: string): {
       code,
     );
   const hasAvrBare =
-    /<avr\/io\.h>|<avr\/interrupt\.h>|<util\/delay\.h>|\bDDR[B-D]\b|\bPORT[B-D]\b|\bUSICR\b|\bUSIDR\b|\bSPCR\b|ISR\s*\(\s*(?:SPI_STC_vect|USI_OVF_vect)/i.test(
+    /<avr\/io\.h>|<avr\/interrupt\.h>|<util\/delay\.h>|\bDDR[A-D]\b|\bPORT[A-D]\b|\bPIN[A-D]\b|\bUSICR\b|\bUSIDR\b|\bUSISR\b|\bUSIBR\b|\bGIMSK\b|\bPCMSK\b|\bSPCR\b|ISR\s*\(\s*(?:SPI_STC_vect|USI_OVF_vect|PCINT0_vect|INT0_vect)/i.test(
       code,
     );
   const hasCircuitPy =
     /\bimport\s+board\b|\bdigitalio\b|\bbusio\b|\bboard\.(?:GP|D)\d+/i.test(code);
   const hasRpiPy =
-    /\bimport\s+RPi\.GPIO\b|\bgpiozero\b|\bsmbus2?\b/i.test(code);
+    /\bimport\s+RPi\.GPIO\b|\bgpiozero\b|\bsmbus2?\b|\bpigpio\b|\bgpiod\b|\bspidev\b|\/dev\/(?:ttyAMA\d|ttyS\d|serial\d|spidev\d|i2c-\d)|\bimport\s+serial\b/i.test(code);
   const hasMicroPy =
     /\bfrom\s+machine\s+import\b|\bmachine\.Pin\b|\bmachine\.UART\b|\bmachine\.SPI\b|\bmachine\.I2C\b|\btime\.sleep_ms\b|\bfrom\s+microbit\s+import\b/i.test(
       code,
@@ -298,7 +350,7 @@ export function detectCodeFramework(code: string, filename?: string): {
     };
   }
   if (hasAvrBare && !hasArduino) {
-    const isTiny85 = /attiny85|USICR|USIDR|USI_OVF_vect|digispark/i.test(code + fn);
+    const isTiny85 = /attiny(?:85|45|25|84|13)|USICR|USIDR|USISR|USIBR|USI_OVF_vect|GIMSK|PCMSK|digispark/i.test(code + fn);
     return {
       framework: 'avr_bare_c',
       label: isTiny85 ? 'ATtiny85 Bare-Metal AVR / USI (C)' : 'Classic AVR Bare-Metal (avr-gcc C)',
@@ -308,7 +360,7 @@ export function detectCodeFramework(code: string, filename?: string): {
   if (hasArduino || fn.endsWith('.ino')) {
     const isTeensy = /SPISlave_T4|IMXRT1062|teensy/i.test(code + fn);
     const isProMicro = /pro\s*micro|atmega32u4|leonardo|Keyboard\.h/i.test(code + fn);
-    const isTiny85 = /attiny85|TinyWire|USI_OVF_vect|digispark/i.test(code + fn);
+    const isTiny85 = /attiny(?:85|45|25|84|13)|TinyWire|USICR|USIDR|USI_OVF_vect|digispark/i.test(code + fn);
     const isEsp32S3 = /esp32[-_ ]?s3/i.test(code + fn);
     const isEsp32C6 = /esp32[-_ ]?c6/i.test(code + fn);
     const isEsp32 = /esp32|WiFi\.h|Serial2\.begin|HSPI|VSPI|spi_slave/i.test(code);
@@ -418,6 +470,46 @@ function extractConstants(code: string): Map<string, number> {
   return consts;
 }
 
+function detectMisoHighZ(rawCode: string, cleanCode: string, hints?: ParserHints): boolean {
+  if (typeof hints?.misoHighZ === 'boolean') return hints.misoHighZ;
+  // Explicit comments or symbol names mentioning High-Z / tri-state MISO
+  if (
+    /high[-_ ]?z\s*(?:miso|do\b|out|mode|when|idle)|hi[-_ ]?z\s*(?:miso|do\b|out)|tri[-_ ]?state\s*(?:miso|do\b|spi|out)|(?:miso|usido|pin_do)\b[^;\n]{0,36}(?:high[-_ ]?z|hi[-_ ]?z|tri[-_ ]?state|tristate|float|release|input)|(?:float|release|disable)\s*(?:the\s*)?(?:miso|do\b)/i.test(
+      rawCode,
+    )
+  ) {
+    return true;
+  }
+  // AVR / ATtiny DDR direction toggling on MISO / DO / PB1 (the classic ATtiny USI High-Z MISO idiom!)
+  const hasDdrSet = /\bDDR[A-F]\s*\|=\s*[^;\n]*(?:MISO|SDO|\bDO\b|PB1|1\s*<<\s*1|_BV\s*\(\s*(?:PB1|1|PIN_MISO|MISO|DO)\s*\))/i.test(cleanCode);
+  const hasDdrClr = /\bDDR[A-F]\s*&=\s*~\s*[^;\n]*(?:MISO|SDO|\bDO\b|PB1|1\s*<<\s*1|_BV\s*\(\s*(?:PB1|1|PIN_MISO|MISO|DO)\s*\))/i.test(cleanCode);
+  if (hasDdrSet && hasDdrClr) return true;
+  // Also catch general DDRB &= ~(...) inside CS-high / PCINT handler while DDRB |= (...) exists elsewhere
+  if (/\bDDR[A-F]\s*\|=/i.test(cleanCode) && /\bDDR[A-F]\s*&=\s*~/i.test(cleanCode) && /\b(?:USICR|USIDR|USISR|PCINT0_vect|INT0_vect|MISO|DO\b)\b/i.test(cleanCode)) {
+    return true;
+  }
+  // Arduino pinMode(MISO, INPUT) + pinMode(MISO, OUTPUT) toggling
+  if (
+    /pinMode\s*\([^,)]*(?:MISO|SDO|\bDO\b)[^,)]*,\s*INPUT\s*\)/i.test(cleanCode) &&
+    /pinMode\s*\([^,)]*(?:MISO|SDO|\bDO\b)[^,)]*,\s*OUTPUT\s*\)/i.test(cleanCode)
+  ) {
+    return true;
+  }
+  // Modern tinyAVR / AVR-Dx DIRSET + DIRCLR toggling
+  if (/\bPORT[A-F]\.DIRSET\b/i.test(cleanCode) && /\bPORT[A-F]\.DIRCLR\b/i.test(cleanCode)) {
+    return true;
+  }
+  // RP2040 / PL022 hardware SOD bit or Pico SDK gpio_set_dir toggling on MISO
+  if (
+    /SPI_SSPCR1_SOD_BITS|SSPCR1\b[^;\n]*(?:SOD|0x0E|0x08)/i.test(cleanCode) ||
+    (/gpio_set_dir\s*\([^,)]*MISO[^,)]*,\s*(?:GPIO_IN|false|0)\s*\)/i.test(cleanCode) &&
+      /gpio_set_dir\s*\([^,)]*MISO[^,)]*,\s*(?:GPIO_OUT|true|1)\s*\)/i.test(cleanCode))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function extractSpiSlaveFromCode(
   rawCode: string,
   cleanCode: string,
@@ -425,22 +517,55 @@ function extractSpiSlaveFromCode(
   arrays: Map<string, number[]>,
   highlights: string[],
   warnings: string[],
+  hints?: ParserHints,
 ): SpiSlaveConfig | null {
-  const isSpiSlave =
-    /spi_set_slave(?:_mode)?\s*\(\s*[^,]+,\s*(?:true|1)\s*\)|spi_slave_initialize|SPCR\s*(?:\|)?=\s*[^;\n]*\bSPE\b|ISR\s*\(\s*(?:SPI_STC_vect|USI_OVF_vect|SPI0_INT_vect)\s*\)|USICR\s*(?:\|)?=[\s\S]{0,60}USIWM0|SPI0\.CTRLA\s*(?:\|)?=[\s\S]{0,60}SPI_ENABLE_bm|SPI_MODE_SLAVE|SPI1->DATAR|SPI1_IRQHandler|SSPCON1\s*=\s*0x2[45]|SSPBUF|UCB0CTL0\s*=\s*[^;\n]*UCSYNC|UCB0TXBUF|SPI_IRQ_VECTOR|SPI_DR\s*=|nrfx_spis|nordic,nrf-spis|SPISlave_T4|SERCOM\d.*MODE.*0x2|SSPCR1.*MS|STATE_COMMAND/i.test(
+  const hasExplicitSpiSlaveHw =
+    /spi_set_slave(?:_mode)?\s*\(\s*[^,]+,\s*(?:true|1)\s*\)|spi_slave_initialize|SPCR\s*(?:\|)?=\s*[^;\n]*\bSPE\b|ISR\s*\(\s*(?:SPI_STC_vect|USI_OVF_vect|SPI0_INT_vect)\s*\)|\bUSICR\b|\bUSIDR\b|\bUSISR\b|\bUSIBR\b|\bUSIWM0\b|\bUSICS1\b|SPI0\.CTRLA\s*(?:\|)?=[\s\S]{0,80}SPI_ENABLE_bm|SPI_MODE_SLAVE|SPI1->DATAR|SPI1_IRQHandler|SSPCON1\s*=\s*0x2[45]|SSPBUF|UCB0CTL0\s*=\s*[^;\n]*UCSYNC|UCB0TXBUF|SPI_IRQ_VECTOR|SPI_DR\s*=|nrfx_spis|nordic,nrf-spis|SPISlave_T4|SERCOM\d.*MODE.*0x2|SSPCR1.*MS|STATE_COMMAND/i.test(
       cleanCode,
     );
+  const hasSpiPinSignals =
+    /(?:\bMISO\b|\bSDO\b|\bPIN_DO\b|\bUSI_DO\b)/i.test(rawCode) &&
+    /(?:\bSCK\b|\bSCLK\b|\bUSCK\b|\bCLK\b)/i.test(rawCode) &&
+    /(?:\bCS\b|\bSS\b|\bCSN\b|\bNCS\b|\bCHIP_SELECT\b)/i.test(rawCode);
+  const hasBitBangSlavePattern =
+    hasSpiPinSignals &&
+    (/\b(?:PCINT0_vect|INT0_vect|GIMSK|PCMSK|attachInterrupt)\b/i.test(cleanCode) ||
+      (/\bPIN[A-F]\b/i.test(cleanCode) && /\bDDR[A-F]\s*&=\s*~/i.test(cleanCode)) ||
+      /<<=\s*1|>>=\s*1|0x80/i.test(cleanCode));
+  const hasCommentSlaveCue =
+    /\bspi[\s_-]*slave\b|\bslave[\s_-]*spi\b|\bhigh[-_ ]?z\s*miso\b|\btri[-_ ]?state\s*miso\b/i.test(rawCode);
+
+  const forcedByUser = hints?.roleHint === 'spi_slave';
+  const suppressedByUser =
+    hints?.roleHint && hints.roleHint !== 'auto' && hints.roleHint !== 'spi_slave';
+  const isSpiSlave =
+    !suppressedByUser &&
+    (forcedByUser || hasExplicitSpiSlaveHw || hasBitBangSlavePattern || hasCommentSlaveCue);
   if (!isSpiSlave) return null;
 
-  // SPI Mode (CPOL/CPHA or SPI_MODE0..3)
+  const misoHighZ = detectMisoHighZ(rawCode, cleanCode, hints);
+  if (misoHighZ) {
+    highlights.push(
+      'Detected High-Z (Tri-State) MISO when CS is idle (maps to PL022 SSPCR1.SOD on Pico / DDRB tri-state on ATtiny & AVR)',
+    );
+  }
+  if (forcedByUser && !hasExplicitSpiSlaveHw) {
+    highlights.push('Applied user Parser Assist hint: treating this firmware as an SPI Slave Responder');
+  }
+
+  // SPI Mode (CPOL/CPHA or SPI_MODE0..3 or AVR USI USICS0)
   let spiMode: 0 | 1 | 2 | 3 = 0;
-  const cpol1 = /SPI_CPOL_1|polarity\s*=\s*1/i.test(cleanCode);
-  const cpha1 = /SPI_CPHA_1|phase\s*=\s*1/i.test(cleanCode);
-  if (cpol1 || cpha1) {
-    spiMode = (((cpol1 ? 2 : 0) | (cpha1 ? 1 : 0)) & 3) as 0 | 1 | 2 | 3;
+  if (hints?.spiMode !== undefined && hints?.spiMode !== null) {
+    spiMode = hints.spiMode;
   } else {
-    const mm = cleanCode.match(/SPI_MODE([0-3])/i);
-    if (mm) spiMode = Number(mm[1]) as 0 | 1 | 2 | 3;
+    const cpol1 = /SPI_CPOL_1|polarity\s*=\s*1|\bCPOL\b\s*=\s*1/i.test(cleanCode);
+    const cpha1 = /SPI_CPHA_1|phase\s*=\s*1|\bCPHA\b\s*=\s*1|\bUSICS0\b/i.test(cleanCode);
+    if (cpol1 || cpha1) {
+      spiMode = (((cpol1 ? 2 : 0) | (cpha1 ? 1 : 0)) & 3) as 0 | 1 | 2 | 3;
+    } else {
+      const mm = cleanCode.match(/SPI_MODE([0-3])/i);
+      if (mm) spiMode = Number(mm[1]) as 0 | 1 | 2 | 3;
+    }
   }
 
   // Baud rate hint
@@ -459,7 +584,9 @@ function extractSpiSlaveFromCode(
 
   // CS polarity
   let csActiveLow = true;
-  if (/while\s*\(\s*!\s*gpio_get\s*\(\s*PIN_CS|while\s*\(\s*digitalRead\s*\([^)]*CS[^)]*\)\s*==\s*LOW/i.test(cleanCode)) {
+  if (typeof hints?.csActiveLow === 'boolean') {
+    csActiveLow = hints.csActiveLow;
+  } else if (/while\s*\(\s*!\s*gpio_get\s*\(\s*PIN_CS|while\s*\(\s*digitalRead\s*\([^)]*CS[^)]*\)\s*==\s*LOW/i.test(cleanCode)) {
     csActiveLow = true;
   } else if (/while\s*\(\s*gpio_get\s*\(\s*PIN_CS\s*\)\s*\)\s*\{[\s\S]*spi_is_readable/i.test(cleanCode)) {
     csActiveLow = false;
@@ -561,11 +688,11 @@ function extractSpiSlaveFromCode(
     }
   }
 
-  // Collect all CMD_* constants
+  // Collect all CMD_* and *_CMD constants
   const cmdEntries: Array<{ sym: string; name: string; opcode: number }> = [];
   for (const [sym, val] of consts.entries()) {
-    if (/^CMD_/i.test(sym) && val >= 0 && val <= 255) {
-      cmdEntries.push({ sym, name: sym.replace(/^CMD_/i, ''), opcode: val });
+    if ((/^CMD_/i.test(sym) || /_CMD$/i.test(sym)) && val >= 0 && val <= 255) {
+      cmdEntries.push({ sym, name: sym.replace(/^CMD_|_CMD$/gi, ''), opcode: val });
     }
   }
 
@@ -704,16 +831,32 @@ function extractSpiSlaveFromCode(
     }
   }
 
-  // Also check literal `case 0x..:` when commands weren't #defined
-  const litCaseRe = /case\s+(0x[0-9a-fA-F]+)\s*:([\s\S]{0,240}?)(?:break\s*;|case\s+)/g;
+  // Also check literal `case 0x..:` and `if (rx/cmd/USIDR/SPDR == 0x..)` when commands weren't #defined
+  const litCaseRe = /(?:case\s+(0x[0-9a-fA-F]+)\s*:|if\s*\(\s*(?:cmd|command|rx|rx_byte|received|data|byte|b|USIDR|USIBR|SPDR)\s*==\s*(0x[0-9a-fA-F]+)\s*\)\s*\{?)([\s\S]{0,280}?)(?:break\s*;|case\s+|\belse\b|\n\s*\})/gi;
   let lcm: RegExpExecArray | null;
   while ((lcm = litCaseRe.exec(cleanCode)) !== null) {
-    const op = parseNumLiteral(lcm[1]);
-    if (op === null) continue;
+    const rawOp = lcm[1] ?? lcm[2];
+    const body = lcm[3] ?? '';
+    const op = parseNumLiteral(rawOp);
+    if (op === null || op < 0 || op > 255) continue;
     const hex = toHexByte(op);
     if (rules.some((r) => r.command_hex.toUpperCase() === hex.toUpperCase())) continue;
-    const litWrite = lcm[2].match(/(?:SPDR|USIDR|SPI0\.DATA|SPI1->DATAR|SPI1->DR|->dr|SSPBUF|UCB0TXBUF|SPI_DR|SPDAT)\s*=\s*(0x[0-9a-fA-F]+|\d+)/);
-    const rv = litWrite ? parseNumLiteral(litWrite[1]) : 0;
+    // Check if branch references a known byte array or direct register/tx assignment
+    let matchedArr: number[] | null = null;
+    for (const [aname, abytes] of arrays.entries()) {
+      if (new RegExp(`\\b${aname}\\b`).test(body)) {
+        matchedArr = abytes;
+        break;
+      }
+    }
+    const litWrite =
+      body.match(/(?:SPDR|USIDR|SPI0\.DATA|SPI1->DATAR|SPI1->DR|->dr|SSPBUF|UCB0TXBUF|SPI_DR|SPDAT|tx|tx_byte|out|resp|reply)\s*=\s*(0x[0-9a-fA-F]+|\d+)/i) ||
+      body.match(/(?:send_byte|spi_send|spi_write|shift_out)\s*\(\s*(0x[0-9a-fA-F]+|\d+)/i);
+    const rv = litWrite ? parseNumLiteral(litWrite[1]) : null;
+    const respHex =
+      matchedArr && matchedArr.length > 0
+        ? matchedArr.map((b) => toHexByte(b)).join(' ')
+        : toHexByte(rv ?? 0);
     rules.push({
       id: makeId('spis'),
       enabled: true,
@@ -722,13 +865,34 @@ function extractSpiSlaveFromCode(
       dummy_bytes: 0,
       dummy_fill_hex: null,
       response_mode: 'static',
-      response_hex: toHexByte(rv ?? 0),
-      notes: `Auto-converted from literal case ${hex}`,
+      response_hex: respHex,
+      notes: `Auto-converted from ${lcm[1] ? 'case' : 'if'} ${hex}`,
     });
+    highlights.push(`Converted SPI command ${hex} → ${matchedArr ? `${matchedArr.length}B array` : respHex}`);
+  }
+
+  // Fallback for fixed-response ATtiny/AVR SPI slaves that stream a single byte array on CS assert without command dispatch
+  if (rules.length === 0 && arrays.size > 0) {
+    const firstEntry = Array.from(arrays.entries()).find(([, b]) => b.length >= 1 && b.length <= 256);
+    if (firstEntry) {
+      const [aname, abytes] = firstEntry;
+      rules.push({
+        id: makeId('spis'),
+        enabled: true,
+        name: aname.toUpperCase().slice(0, 18),
+        command_hex: '0x00',
+        dummy_bytes: 0,
+        dummy_fill_hex: null,
+        response_mode: 'static',
+        response_hex: abytes.map((b) => toHexByte(b)).join(' '),
+        notes: `Imported static response table "${aname}" (${abytes.length}B) — verify command opcode if master sends a non-0x00 command byte`,
+      });
+      highlights.push(`Imported static SPI slave response array ${aname}[${abytes.length}]`);
+    }
   }
 
   if (rules.length === 0) {
-    warnings.push('Detected SPI Slave mode initialization, but could not identify specific command opcodes automatically — add your command rules below.');
+    warnings.push('Detected SPI Slave responder, but could not identify specific command opcodes automatically — add or edit command rules below.');
   } else if (rawCode.includes('spi_set_slave_mode')) {
     highlights.push('Normalized Pico SDK call spi_set_slave_mode() → standard hardware/spi.h spi_set_slave()');
   }
@@ -740,6 +904,7 @@ function extractSpiSlaveFromCode(
     bit_order: bitOrder,
     cs_active_low: csActiveLow,
     reset_fifo_on_cs_high: true,
+    miso_high_z: misoHighZ,
     idle_byte_hex: '0x00',
     max_transaction_ms: 50,
     rules,
@@ -785,8 +950,34 @@ function collapseConsecutivePulses(steps: HandshakeStep[]): HandshakeStep[] {
 
 export function convertHandshakeCode(
   code: string,
-  opts?: { filename?: string; sourceBoardId?: string },
+  opts?: { filename?: string; sourceBoardId?: string; parserHints?: ParserHints },
 ): HandshakeImportResult {
+  const nlHints = parseNaturalLanguageHints(opts?.parserHints?.userDescription);
+  const mergedHints: ParserHints = {
+    ...nlHints,
+    ...opts?.parserHints,
+    roleHint:
+      opts?.parserHints?.roleHint && opts.parserHints.roleHint !== 'auto'
+        ? opts.parserHints.roleHint
+        : nlHints.roleHint ?? 'auto',
+    misoHighZ:
+      typeof opts?.parserHints?.misoHighZ === 'boolean'
+        ? opts.parserHints.misoHighZ
+        : nlHints.misoHighZ ?? null,
+    spiMode:
+      opts?.parserHints?.spiMode !== undefined && opts.parserHints.spiMode !== null
+        ? opts.parserHints.spiMode
+        : nlHints.spiMode ?? null,
+    uartBaud:
+      opts?.parserHints?.uartBaud !== undefined && opts.parserHints.uartBaud !== null
+        ? opts.parserHints.uartBaud
+        : nlHints.uartBaud ?? null,
+    csActiveLow:
+      typeof opts?.parserHints?.csActiveLow === 'boolean'
+        ? opts.parserHints.csActiveLow
+        : nlHints.csActiveLow ?? null,
+    pinRoleOverrides: opts?.parserHints?.pinRoleOverrides,
+  };
   const det = detectCodeFramework(code, opts?.filename);
   const sourceBoardId = opts?.sourceBoardId || det.boardId;
   const sourceBoard = getBoardProfile(sourceBoardId);
@@ -796,7 +987,7 @@ export function convertHandshakeCode(
   const highlights: string[] = [];
   const warnings: string[] = [];
 
-  // 1. Extract pins from constants, pinMode, Pin(), gpio_init, etc.
+  // 1. Extract pins from constants, pinMode, Pin(), gpio_init, DDRB/PBx, etc.
   const pinByRole = new Map<string, ExtractedPinInfo>();
   const symbolToRole = new Map<string, string>();
 
@@ -810,7 +1001,8 @@ export function convertHandshakeCode(
     let role: string;
     let srcSym: string | undefined;
     if (gpio !== null) {
-      role = modeHint && modeHint.startsWith('spi_') ? modeHint : `pin_${gpio}`;
+      role = modeHint && (modeHint.startsWith('spi_') || modeHint.startsWith('uart_')) ? modeHint : `pin_${gpio}`;
+      if (/^P[A-F]\d$|^PB\d$/i.test(trimmed)) srcSym = trimmed.toUpperCase();
     } else if (consts.has(trimmed)) {
       gpio = consts.get(trimmed)!;
       role = normalizeRoleName(trimmed);
@@ -835,9 +1027,13 @@ export function convertHandshakeCode(
     return role;
   };
 
-  // Pre-scan PIN_* / *_PIN constants
+  // Pre-scan PIN_* / *_PIN / SPI / UART / ATtiny USI constants
   for (const [sym, val] of consts.entries()) {
-    if (/^(?:PIN_|GPIO_|.*_PIN$|.*_GPIO$|CS_PIN|SCK_PIN|MOSI_PIN|MISO_PIN|TX_PIN|RX_PIN|SDA_PIN|SCL_PIN|RST_PIN|RESET_PIN|EN_PIN|WAKE_PIN|RDY_PIN|DE_PIN)/i.test(sym)) {
+    if (
+      /^(?:PIN_|GPIO_|.*_PIN$|.*_GPIO$|CS_PIN|SCK_PIN|MOSI_PIN|MISO_PIN|TX_PIN|RX_PIN|SDA_PIN|SCL_PIN|RST_PIN|RESET_PIN|EN_PIN|WAKE_PIN|RDY_PIN|DE_PIN|MOSI|MISO|SCK|SCLK|USCK|CS|SS|CSN|NCS|DI|DO|TXD|RXD|UART_TX|UART_RX)$/i.test(
+        sym,
+      )
+    ) {
       if (val >= 0 && val <= 69) {
         const role = normalizeRoleName(sym);
         symbolToRole.set(sym, role);
@@ -847,6 +1043,29 @@ export function convertHandshakeCode(
           sourceGpio: val,
           sourceSymbol: sym,
         });
+      }
+    }
+  }
+
+  // Also scan ALL bare AVR (1 << PBx) / _BV(PBx) pin references when AVR port registers appear
+  if (/\b(?:DDR|PORT|PIN)[A-F]\b/i.test(cleanCode)) {
+    const avrBitPinRe = /(?:1\s*<<\s*(P[A-F]\d)|_BV\s*\(\s*(P[A-F]\d)\s*\))/gi;
+    let am: RegExpExecArray | null;
+    while ((am = avrBitPinRe.exec(cleanCode)) !== null) {
+      const portPin = (am[1] || am[2] || '').toUpperCase();
+      const g = parseNumLiteral(portPin);
+      if (g !== null) {
+        const bitNum =
+          sourceBoard.pin_naming === 'PB' && portPin.startsWith('PB') ? Number(portPin.slice(2)) : g;
+        const key = `pin_${bitNum}`;
+        if (!Array.from(pinByRole.values()).some((p) => p.sourceGpio === bitNum)) {
+          pinByRole.set(key, {
+            role: key,
+            mode: 'digital_out',
+            sourceGpio: bitNum,
+            sourceSymbol: portPin,
+          });
+        }
       }
     }
   }
@@ -901,24 +1120,33 @@ export function convertHandshakeCode(
     registerPin(pm[1], pm[2] === 'OUT' ? 'digital_out' : 'digital_in', pull);
   }
 
-  // 2. Detect Serial / UART config
+  // 2. Detect Serial / UART config (including RPi positional serial.Serial('/dev/serial0', 115200) & Linux termios)
   let serial: HandshakeSerialConfig | null = null;
   const baudMatch =
     cleanCode.match(/Serial\d?\.begin\s*\(\s*(\d+)(?:\s*,\s*SERIAL_([78])([NEO])([12]))?/i) ||
     cleanCode.match(/uart_init\s*\([^,]+,\s*(\d+)\s*\)/i) ||
     cleanCode.match(/huart\d*\.Init\.BaudRate\s*=\s*(\d+)/i) ||
     cleanCode.match(/UART\s*\([^)]*baudrate\s*=\s*(\d+)/i) ||
+    cleanCode.match(/UART\s*\(\s*\d+\s*,\s*(\d{3,7})/i) ||
     cleanCode.match(/serial\.Serial\s*\([^)]*baudrate\s*=\s*(\d+)/i) ||
+    cleanCode.match(/serial\.Serial\s*\(\s*['"][^'"]+['"]\s*,\s*(\d{3,7})/i) ||
+    cleanCode.match(/serialOpen\s*\(\s*['"][^'"]+['"]\s*,\s*(\d{3,7})/i) ||
     cleanCode.match(/\.baud_rate\s*=\s*(\d+)/i);
-  if (baudMatch) {
+  const hasLinuxTty = /\/dev\/(?:serial\d|ttyAMA\d|ttyS\d|ttyUSB\d)|bb_serial_read_open|\bimport\s+serial\b/i.test(cleanCode);
+  const termiosBaud = cleanCode.match(/\bB(4800|9600|19200|38400|57600|115200|230400|460800|921600)\b/);
+
+  if (baudMatch || mergedHints.uartBaud || mergedHints.roleHint === 'uart_serial' || hasLinuxTty || termiosBaud) {
+    const resolvedBaud =
+      mergedHints.uartBaud ??
+      (baudMatch ? parseInt(baudMatch[1], 10) : termiosBaud ? parseInt(termiosBaud[1], 10) : 115200);
     serial = {
-      baud_rate: parseInt(baudMatch[1], 10),
-      data_bits: baudMatch[2] === '7' ? 7 : 8,
-      parity: baudMatch[3] === 'E' ? 'even' : baudMatch[3] === 'O' ? 'odd' : 'none',
-      stop_bits: baudMatch[4] === '2' ? 2 : 1,
+      baud_rate: resolvedBaud,
+      data_bits: baudMatch?.[2] === '7' ? 7 : 8,
+      parity: baudMatch?.[3] === 'E' ? 'even' : baudMatch?.[3] === 'O' ? 'odd' : 'none',
+      stop_bits: baudMatch?.[4] === '2' ? 2 : 1,
     };
     highlights.push(
-      `Detected UART framing: ${serial.baud_rate} bps ${serial.data_bits}${(serial.parity ?? 'none')[0].toUpperCase()}${serial.stop_bits}`,
+      `Detected UART framing: ${serial.baud_rate} bps ${serial.data_bits}${(serial.parity ?? 'none')[0].toUpperCase()}${serial.stop_bits}${hasLinuxTty ? ' (2-pin Hardware UART TX/RX)' : ''}`,
     );
     if (!pinByRole.has('uart_tx')) {
       pinByRole.set('uart_tx', { role: 'uart_tx', mode: 'uart_tx', sourceGpio: sourceBoard.default_uart_tx });
@@ -939,6 +1167,7 @@ export function convertHandshakeCode(
 
   // 3. Detect I2C usage (add sda/scl if used without explicit PIN_SDA/PIN_SCL)
   const usesI2c =
+    mergedHints.roleHint === 'i2c_device' ||
     /Wire\.beginTransmission|i2c_write_blocking|i2c_read_blocking|writeto_mem|readfrom_mem|write_byte_data|read_i2c_block_data|HAL_I2C_Master_Transmit|HAL_I2C_Mem_Write|i2c_write_dt|TWI0\.MADDR|UCB0I2CSA/i.test(
       cleanCode,
     );
@@ -951,20 +1180,62 @@ export function convertHandshakeCode(
     }
   }
 
-  // 4. Detect Hardware SPI Slave Responder (like the user's Pico SDK C code!)
-  const spiSlave = extractSpiSlaveFromCode(code, cleanCode, consts, arrays, highlights, warnings);
+  // Apply explicit user pin-role teaching overrides BEFORE SPI Slave / step mapping
+  if (mergedHints.pinRoleOverrides) {
+    for (const [key, newRoleRaw] of Object.entries(mergedHints.pinRoleOverrides)) {
+      const newRole = newRoleRaw.trim();
+      if (!newRole) continue;
+      for (const [oldRole, info] of Array.from(pinByRole.entries())) {
+        const matchesKey =
+          oldRole === key ||
+          info.sourceSymbol === key ||
+          String(info.sourceGpio) === key;
+        if (!matchesKey) continue;
+        pinByRole.delete(oldRole);
+        if (newRole === 'ignore') break;
+        const mode = inferModeFromRole(newRole);
+        pinByRole.set(newRole, {
+          ...info,
+          role: newRole,
+          mode,
+        });
+        if (info.sourceSymbol) symbolToRole.set(info.sourceSymbol, newRole);
+        highlights.push(`Applied user pin mapping: ${info.sourceSymbol ?? `GPIO${info.sourceGpio}`} → ${newRole}`);
+        break;
+      }
+    }
+  }
+
+  // 4. Detect Hardware / USI / Bit-Banged SPI Slave Responder
+  const spiSlave = extractSpiSlaveFromCode(code, cleanCode, consts, arrays, highlights, warnings, mergedHints);
   if (spiSlave) {
+    const isTiny85Usi = sourceBoard.id === 'attiny85' || /\b(?:USICR|USIDR|USISR)\b/.test(cleanCode);
+    const defMosi = isTiny85Usi ? 0 : (sourceBoard.default_spi_mosi ?? 16);
+    const defMiso = isTiny85Usi ? 1 : (sourceBoard.default_spi_miso ?? 19);
+    const defSck = isTiny85Usi ? 2 : (sourceBoard.default_spi_sck ?? 18);
+    const defCs = isTiny85Usi ? 3 : (sourceBoard.default_spi_cs ?? 17);
     if (!pinByRole.has('spi_mosi')) {
-      pinByRole.set('spi_mosi', { role: 'spi_mosi', mode: 'spi_mosi', sourceGpio: sourceBoard.default_spi_mosi ?? 16 });
-    }
-    if (!pinByRole.has('spi_cs')) {
-      pinByRole.set('spi_cs', { role: 'spi_cs', mode: 'spi_cs', sourceGpio: sourceBoard.default_spi_cs ?? 17 });
-    }
-    if (!pinByRole.has('spi_sck')) {
-      pinByRole.set('spi_sck', { role: 'spi_sck', mode: 'spi_sck', sourceGpio: sourceBoard.default_spi_sck ?? 18 });
+      pinByRole.set('spi_mosi', { role: 'spi_mosi', mode: 'spi_mosi', sourceGpio: defMosi, sourceSymbol: isTiny85Usi ? 'PB0 (DI)' : undefined });
     }
     if (!pinByRole.has('spi_miso')) {
-      pinByRole.set('spi_miso', { role: 'spi_miso', mode: 'spi_miso', sourceGpio: sourceBoard.default_spi_miso ?? 19 });
+      pinByRole.set('spi_miso', { role: 'spi_miso', mode: 'spi_miso', sourceGpio: defMiso, sourceSymbol: isTiny85Usi ? 'PB1 (DO)' : undefined });
+    }
+    if (!pinByRole.has('spi_sck')) {
+      pinByRole.set('spi_sck', { role: 'spi_sck', mode: 'spi_sck', sourceGpio: defSck, sourceSymbol: isTiny85Usi ? 'PB2 (USCK)' : undefined });
+    }
+    if (!pinByRole.has('spi_cs')) {
+      pinByRole.set('spi_cs', { role: 'spi_cs', mode: 'spi_cs', sourceGpio: defCs, sourceSymbol: isTiny85Usi ? 'PB3 (CS)' : undefined });
+    }
+    // Remove generic `pin_0..3` duplicates if SPI slave defaults just claimed those exact GPIOs
+    const spiGpios = new Set(
+      ['spi_mosi', 'spi_miso', 'spi_sck', 'spi_cs']
+        .map((r) => pinByRole.get(r)?.sourceGpio)
+        .filter((g): g is number => typeof g === 'number'),
+    );
+    for (const [r, info] of Array.from(pinByRole.entries())) {
+      if (!r.startsWith('spi_') && /^pin_\d+$/.test(r) && spiGpios.has(info.sourceGpio)) {
+        pinByRole.delete(r);
+      }
     }
   }
 
@@ -1880,6 +2151,72 @@ export function generateTargetBoardSpiSlaveCode(
     return {
       filename: `spi_slave_${board.id}_hal.c`,
       languageLabel: `${board.short_name} · STM32 HAL / Direct SPI1 C`,
+      code,
+    };
+  }
+
+  if (board.id === 'attiny85') {
+    const csPin = pinCs <= 4 ? pinCs : 3;
+    const code = [
+      `// Auto-generated by MCUHive — ATtiny85 USI SPI Slave${cfg.miso_high_z ? ' with High-Z (Tri-State) MISO' : ''}`,
+      `// Wiring: Master MOSI -> PB0 (DI), Master MISO <- PB1 (DO${cfg.miso_high_z ? ', High-Z when CS idle' : ''}), Master SCK -> PB2 (USCK), Master CS -> PB${csPin}`,
+      '// Flash: avrdude -c usbasp -p t85 -U flash:w:firmware.hex:i',
+      '#include <avr/io.h>',
+      '#include <avr/interrupt.h>',
+      '#include <stdint.h>',
+      '#include <stddef.h>',
+      '',
+      `#define PIN_DI   PB0`,
+      `#define PIN_DO   PB1`,
+      `#define PIN_USCK PB2`,
+      `#define PIN_CS   PB${csPin}`,
+      `#define SPI_IDLE_BYTE ${toHexByte(idleByte)}`,
+      '',
+      ...built.decls,
+      'static volatile uint8_t state = 0;',
+      'static volatile const uint8_t *active_resp = NULL;',
+      'static volatile size_t active_len = 0, dummy_target = 0, tx_pos = 0;',
+      'static volatile uint8_t dummy_fill = SPI_IDLE_BYTE;',
+      '',
+      'ISR(USI_OVF_vect) {',
+      '  uint8_t received = USIDR;',
+      '  USISR = (1 << USIOIF);',
+      '  if (state == 0) {',
+      '    switch (received) {',
+      ...built.cases,
+      '      default: state = 2; break;',
+      '    }',
+      '  }',
+      '  if (state == 1) {',
+      '    if (tx_pos < dummy_target) { USIDR = dummy_fill; tx_pos++; }',
+      '    else if (tx_pos < dummy_target + active_len) { USIDR = active_resp[tx_pos - dummy_target]; tx_pos++; }',
+      '    else { state = 2; USIDR = SPI_IDLE_BYTE; }',
+      '  } else { USIDR = SPI_IDLE_BYTE; }',
+      '}',
+      '',
+      'int main(void) {',
+      `  DDRB &= ~((1 << PIN_DI) | (1 << PIN_USCK) | (1 << PIN_CS)${cfg.miso_high_z ? ' | (1 << PIN_DO)' : ''});`,
+      ...(cfg.miso_high_z ? ['  // Keep DO (MISO) as INPUT (High-Z) until CS asserts'] : ['  DDRB |= (1 << PIN_DO);']),
+      `  PORTB |= (1 << PIN_CS);`,
+      ...(anyDyn ? built.inits.map((s) => `  ${s}`) : []),
+      `  USICR = (1 << USIOIE) | (1 << USIWM0) | (1 << USICS1)${((cfg.spi_mode ?? 0) & 1) ? ' | (1 << USICS0)' : ''};`,
+      '  USIDR = SPI_IDLE_BYTE;',
+      '  sei();',
+      '  while (1) {',
+      `    if (${cfg.cs_active_low ? '!(PINB & (1 << PIN_CS))' : '(PINB & (1 << PIN_CS))'}) {`,
+      ...(cfg.miso_high_z ? ['      DDRB |= (1 << PIN_DO); // Drive MISO while selected'] : []),
+      '    } else {',
+      ...(cfg.miso_high_z ? ['      DDRB &= ~(1 << PIN_DO); // Float MISO High-Z when CS idle'] : []),
+      '      state = 0; tx_pos = 0; USIDR = SPI_IDLE_BYTE;',
+      '      USISR = (1 << USIOIF);',
+      ...built.perTxnInits.map((s) => `      ${s}`),
+      '    }',
+      '  }',
+      '}',
+    ].join('\n');
+    return {
+      filename: 'spi_slave_attiny85_usi.c',
+      languageLabel: `ATtiny85 · USI SPI Slave C${cfg.miso_high_z ? ' (High-Z MISO)' : ''}`,
       code,
     };
   }

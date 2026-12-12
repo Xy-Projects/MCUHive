@@ -261,6 +261,16 @@
 
 ## Fixes & Changelog
 
+### v0.10.3 — Hardware High-Z (Tri-State) MISO SPI Slave (`0.9.7-mpy`), Upgraded ATtiny/USI & RPi 2-Pin UART Parser + Interactive Parser Assist (2026-12-12)
+- **Feature (First-Class High-Z / Tri-State MISO Across Schema, UI, Exporters & Pico Firmware `0.9.7-mpy`)**:
+  - Added `miso_high_z` to `SpiSlaveConfig` in `server/src/models.rs`, `web/src/types.ts`, and `SpiSlaveResponderPanel.tsx`.
+  - Upgraded RP2040 / RP2350 Viper SPI Slave (`firmware/pico-micropython/drivers.py` `hs_spi_irq` / `hs_spi_slave`, bumped to **`0.9.7-mpy`** / **`0.9.7-sim`**) to drive PL022 hardware **`SSPCR1.SOD` (`0x0E`)** when CS is idle and clear `SOD` (`0x06`) in 1 cycle on CS assertion for true hardware High-Z MISO on shared SPI buses.
+  - Added High-Z MISO generation to `generatePicoSdkSpiSlaveC()` (`SPI_SSPCR1_SOD_BITS`) and added an **ATtiny85 USI SPI Slave C** exporter (`DDRB` tri-state MISO) in `web/src/handshakeCodeImporter.ts`.
+- **Feature (Smarter ATtiny/USI SPI Slave & RPi 2-Pin UART Parser — `handshakeCodeImporter.ts`, `projectCodeImporter.ts`)**:
+  - Upgraded automatic detection for ATtiny USI (`USICR`/`USIDR`/`USISR`/`USIBR`/`USI_OVF_vect`), PCINT/INT0 bit-banged SPI slaves, AVR `DDRB` / Arduino `pinMode` / tinyAVR `DIRCLR` High-Z MISO idioms, USI pin names (`DI`/`DO`/`USCK`/`CSN`), `if (rx == 0x..)` / `case 0x..:` / static `PROGMEM` array responses, and Raspberry Pi positional 2-pin UART (`serial.Serial('/dev/serial0', 115200)`, `/dev/ttyAMA0`, `termios`).
+- **Feature (Interactive "Guide Parser / Role & Pin Hints" Studio — `ProjectBuilderView.tsx`)**:
+  - Added collapsible **Parser Assist** controls on both the Main Controller and every Companion MCU code box: plain-English description hints (`parseNaturalLanguageHints`), protocol role override (`SPI Slave`, `2-Pin UART`, `I2C`, `GPIO Handshake`), **High-Z MISO**, SPI Mode / CS polarity / UART baud overrides, interactive **Detected Pin Role Teaching** dropdowns, live parser diagnostics log, and inline SPI Slave command rule editing right inside Step 2 cards.
+
 ### v0.10.2 — Multi-MCU Project Builder (Separate Companion Code Boxes & Consolidation Analyzer) + Topbar/Map Overlap & Scroll Fixes (`BUG-017`, `BUG-018`) (2026-12-12)
 - **Fix (`BUG-017`)**: Fixed **Project Builder** clipping off the bottom of the screen without scrolling by wrapping `web/src/components/ProjectBuilderView.tsx` in a `.builder-page` flex-scroll container (`flex: 1; min-height: 0; overflow-y: auto;`) inside `.workspace`.
 - **Fix (`BUG-018`)**: Fixed desktop navigation & map button overlaps:

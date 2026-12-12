@@ -201,7 +201,7 @@ export function generatePicoSdkSpiSlaveC(cfg: SpiSlaveConfig, pins: PinBinding[]
     `//   Master MOSI -> Pico GP${pinMosi} (${spiPort.toUpperCase()} RX)`,
     `//   Master CS   -> Pico GP${pinCs} (${spiPort.toUpperCase()} CSn, ${cfg.cs_active_low ? 'active LOW' : 'active HIGH'})`,
     `//   Master SCK  -> Pico GP${pinSck} (${spiPort.toUpperCase()} SCK)`,
-    `//   Master MISO <- Pico GP${pinMiso} (${spiPort.toUpperCase()} TX)`,
+    `//   Master MISO <- Pico GP${pinMiso} (${spiPort.toUpperCase()} TX${cfg.miso_high_z ? ', High-Z via SSPCR1.SOD when CS idle' : ''})`,
     '',
     '#include <stdint.h>',
     '#include <stdbool.h>',
@@ -351,9 +351,16 @@ export function generatePicoSdkSpiSlaveC(cfg: SpiSlaveConfig, pins: PinBinding[]
     }
   }
   lines.push('    spi_slave_init_hw();');
+  if (cfg.miso_high_z) {
+    lines.push('    // Keep MISO tri-stated (High-Z) via PL022 SOD bit while CS is idle');
+    lines.push('    spi_get_hw(SPI_PORT)->cr1 |= SPI_SSPCR1_SOD_BITS;');
+  }
   lines.push('');
   lines.push('    while (true) {');
   lines.push('        while (!cs_is_active()) { tight_loop_contents(); }');
+  if (cfg.miso_high_z) {
+    lines.push('        spi_get_hw(SPI_PORT)->cr1 &= ~SPI_SSPCR1_SOD_BITS; // Drive MISO while CS active');
+  }
   lines.push('');
   lines.push('        spi_state_t state = STATE_COMMAND;');
   lines.push('        const uint8_t *active_resp = NULL;');
@@ -403,7 +410,13 @@ export function generatePicoSdkSpiSlaveC(cfg: SpiSlaveConfig, pins: PinBinding[]
     lines.push(`        unreset_block_wait(${spiPort === 'spi1' ? 'RESETS_RESET_SPI1_BITS' : 'RESETS_RESET_SPI0_BITS'});`);
     lines.push('        spi_get_hw(SPI_PORT)->cr0 = cr0;');
     lines.push('        spi_get_hw(SPI_PORT)->cpsr = cpsr;');
-    lines.push('        spi_get_hw(SPI_PORT)->cr1 = SPI_SSPCR1_MS_BITS | SPI_SSPCR1_SSE_BITS;');
+    lines.push(
+      cfg.miso_high_z
+        ? '        spi_get_hw(SPI_PORT)->cr1 = SPI_SSPCR1_MS_BITS | SPI_SSPCR1_SSE_BITS | SPI_SSPCR1_SOD_BITS;'
+        : '        spi_get_hw(SPI_PORT)->cr1 = SPI_SSPCR1_MS_BITS | SPI_SSPCR1_SSE_BITS;',
+    );
+  } else if (cfg.miso_high_z) {
+    lines.push('        spi_get_hw(SPI_PORT)->cr1 |= SPI_SSPCR1_SOD_BITS; // Return MISO to High-Z');
   }
   lines.push('    }');
   lines.push('}');

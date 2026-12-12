@@ -431,6 +431,9 @@ pub struct SpiSlaveConfig {
     /// Reset PL022 hardware TX/RX FIFOs when CS deasserts so next transaction starts byte-aligned (default true)
     #[serde(default = "default_true")]
     pub reset_fifo_on_cs_high: bool,
+    /// Tri-state (High-Z) MISO when CS is inactive (PL022 SSPCR1.SOD on RP2040/RP2350, DDRB input on AVR/ATtiny)
+    #[serde(default)]
+    pub miso_high_z: bool,
     /// Default fill/idle byte shifted out during dummy cycles (e.g. "0x00" or "0xFF")
     #[serde(default)]
     pub idle_byte_hex: Option<String>,
@@ -451,6 +454,7 @@ impl Default for SpiSlaveConfig {
             bit_order: Some("msb".to_string()),
             cs_active_low: true,
             reset_fifo_on_cs_high: true,
+            miso_high_z: false,
             idle_byte_hex: Some("0x00".to_string()),
             max_transaction_ms: Some(50),
             rules: Vec::new(),

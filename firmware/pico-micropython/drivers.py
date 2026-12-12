@@ -1,4 +1,4 @@
-# MCUHive MicroPython Driver Suite (0.9.6-mpy)
+# MCUHive MicroPython Driver Suite (0.9.7-mpy)
 # Partitioned into <=4 KB `# ===DRV:<name>===` sections so RP2040 compiles ONLY
 # the active sensor's section (~8 KB peak RAM) instead of all 30+ KB after TLS!
 import math
@@ -1483,6 +1483,7 @@ def _spi_slave_service_py(cfg, rmeta, rblob, stats):
     cm, ce, nr, msp = cfg[5], cfg[6], cfg[7], cfg[8]
     if (m[sio_a] & cm) != ce:
         return
+    m[sb + 0x04] = 0x06
     st = dum = fl = off = bl = txp = rxc = sp = 0
     for k in range(6, 14):
         stats[k] = 0
@@ -1525,7 +1526,8 @@ def _spi_slave_service_py(cfg, rmeta, rblob, stats):
         m[rb + 0x3000] = rbit
         while (m[rb + 0x08] & rbit) == 0:
             pass
-        m[sb] = cfg[3]; m[sb + 0x10] = cfg[4]; m[sb + 0x04] = 0x06
+        m[sb] = cfg[3]; m[sb + 0x10] = cfg[4]
+    m[sb + 0x04] = cfg[10]
 
 
 def _mk_viper_spi_svc():
@@ -1538,6 +1540,7 @@ def _mk_viper_spi_svc():
             cm = uint(cfg[5]); ce = uint(cfg[6])
             if (sio[0] & cm) != ce:
                 return
+            spi[1] = 0x06
             nr = int(cfg[7]); msp = int(cfg[8])
             st = 0; dum = 0; fl = 0; off = 0; bl = 0; txp = 0; rxc = 0; sp = 0
             k = 6
@@ -1587,7 +1590,8 @@ def _mk_viper_spi_svc():
                 rdone = ptr32(rb + 0x08)
                 while (rdone[0] & rbit) == 0:
                     pass
-                spi[0] = cfg[3]; spi[4] = cfg[4]; spi[1] = 0x06
+                spi[0] = cfg[3]; spi[4] = cfg[4]
+            spi[1] = cfg[10]
         return _svc
     except Exception:
         return _spi_slave_service_py
@@ -1770,14 +1774,15 @@ def start_rp2_spi_slave(pins, slave_cfg):
     m[sbase + 0x04] = 0
     cr0 = m[sbase]
     cpsr = m[sbase + 0x10] or 2
+    idle_cr1 = 0x0E if slave_cfg.get("miso_high_z") else 0x06
     m[sbase + 0x10] = cpsr
     m[sbase + 0x04] = 0x04
-    m[sbase + 0x04] = 0x06
+    m[sbase + 0x04] = idle_cr1
     while m[sbase + 0x0C] & 4:
         _ = m[sbase + 0x08]
 
     cs_p = machine.Pin(cs, machine.Pin.IN, machine.Pin.PULL_UP if cs_al else getattr(machine.Pin, "PULL_DOWN", None))
-    cfg = array.array("I", [sbase, rbase, rbit, cr0, cpsr, 1 << cs, 0 if cs_al else (1 << cs), nr, max_ms * 12000, rst_fifo])
+    cfg = array.array("I", [sbase, rbase, rbit, cr0, cpsr, 1 << cs, 0 if cs_al else (1 << cs), nr, max_ms * 12000, rst_fifo, idle_cr1])
     svc = _mk_viper_spi_svc()
 
     def _irq(_p):

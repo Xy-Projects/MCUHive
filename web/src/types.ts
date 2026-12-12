@@ -269,6 +269,7 @@ export interface SpiSlaveConfig {
   bit_order?: 'msb' | 'lsb' | null;
   cs_active_low: boolean;
   reset_fifo_on_cs_high?: boolean;
+  miso_high_z?: boolean;
   idle_byte_hex?: string | null;
   max_transaction_ms?: number | null;
   rules: SpiSlaveRule[];

@@ -19,6 +19,7 @@ import {
   Search,
   Share2,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Usb,
@@ -40,7 +41,11 @@ import {
   UF2_FAMILY_IDS,
   type FlashLogEntry,
 } from '../browserFlashers';
-import { generateTargetBoardSpiSlaveCode } from '../handshakeCodeImporter';
+import {
+  generateTargetBoardSpiSlaveCode,
+  type ParserHints,
+  type ParserRoleHint,
+} from '../handshakeCodeImporter';
 import {
   ADOPTABLE_BOARDS,
   formatBoardGpioLabel,
@@ -132,48 +137,72 @@ void SPI1_IRQHandler(void) {
 `;
 
 const SAMPLE_RPI_MAIN = `import time
-import RPi.GPIO as GPIO
-import smbus2
-import bme280
+import serial
 
-# Main Raspberry Pi controller talking to BME280 + Relay + ATtiny85 helper
-PIN_RELAY = 17
-PIN_ATTINY_TRIG = 22
+# Main Raspberry Pi controller connected via 2-pin Hardware UART (GPIO14 TX / GPIO15 RX)
+ser = serial.Serial('/dev/serial0', 115200, timeout=1)
 
-GPIO.setmode(GPIO.BCM)
-GPIO.setup(PIN_RELAY, GPIO.OUT)
-GPIO.setup(PIN_ATTINY_TRIG, GPIO.OUT)
-
-bus = smbus2.SMBus(1)
-bus.write_byte_data(0x76, 0xF4, 0x27)
-GPIO.output(PIN_ATTINY_TRIG, GPIO.HIGH)
-time.sleep(0.05)
-GPIO.output(PIN_ATTINY_TRIG, GPIO.LOW)
+def poll_controller():
+    ser.write(b'STATUS\\r\\n')
+    line = ser.readline()
+    return line
 `;
 
 const SAMPLE_ATTINY85_HELPER = `#include <avr/io.h>
-#include <util/delay.h>
+#include <avr/interrupt.h>
 
-// ATtiny85 companion handshake helper (5V): wakes external appliance controller
-// PB0 = WAKE_OUT, PB1 = RDY_IN, PB2 = ACK_OUT
-#define PIN_WAKE PB0
-#define PIN_RDY  PB1
-#define PIN_ACK  PB2
+// ATtiny85 USI SPI Slave Handshake Helper with High-Z (Tri-State) MISO when CS is idle!
+// PB0 = DI (MOSI), PB1 = DO (MISO, floated High-Z when CS is HIGH), PB2 = USCK (SCK), PB3 = CS
+#define PIN_MOSI PB0
+#define PIN_MISO PB1
+#define PIN_SCK  PB2
+#define PIN_CS   PB3
+
+#define CMD_STATUS 0xD7
+#define RESPONSE_STATUS 0x8C
+
+ISR(USI_OVF_vect) {
+  uint8_t cmd = USIDR;
+  USISR = (1 << USIOIF);
+  if (cmd == CMD_STATUS) {
+    USIDR = RESPONSE_STATUS;
+  } else {
+    USIDR = 0x00;
+  }
+}
 
 int main(void) {
-  DDRB |= (1 << PB0) | (1 << PB2);
-  DDRB &= ~(1 << PB1);
-
-  // Pull WAKE low for 25 ms, release high, wait for RDY high, then pulse ACK
-  PORTB &= ~(1 << PB0);
-  _delay_ms(25);
-  PORTB |= (1 << PB0);
-  while (!(PINB & (1 << PB1))) {}
-  PORTB |= (1 << PB2);
-  _delay_ms(15);
-  PORTB &= ~(1 << PB2);
+  // MISO starts as INPUT (High-Z) so it does not contend on the shared SPI bus
+  DDRB &= ~((1 << PIN_MOSI) | (1 << PIN_MISO) | (1 << PIN_SCK) | (1 << PIN_CS));
+  PORTB |= (1 << PIN_CS);
+  USICR = (1 << USIOIE) | (1 << USIWM0) | (1 << USICS1);
+  sei();
+  while (1) {
+    if (!(PINB & (1 << PIN_CS))) {
+      DDRB |= (1 << PIN_MISO);   // Drive MISO only while CS is active LOW
+    } else {
+      DDRB &= ~(1 << PIN_MISO);  // Float MISO High-Z while CS is HIGH
+      USIDR = 0x00;
+    }
+  }
 }
 `;
+
+const PIN_ROLE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'spi_mosi', label: 'SPI MOSI (DI)' },
+  { value: 'spi_miso', label: 'SPI MISO (DO)' },
+  { value: 'spi_sck', label: 'SPI SCK (USCK)' },
+  { value: 'spi_cs', label: 'SPI CS / SS' },
+  { value: 'uart_tx', label: 'UART TX' },
+  { value: 'uart_rx', label: 'UART RX' },
+  { value: 'i2c_sda', label: 'I2C SDA' },
+  { value: 'i2c_scl', label: 'I2C SCL' },
+  { value: 'digital_out', label: 'Digital Output' },
+  { value: 'digital_in', label: 'Digital Input' },
+  { value: 'adc', label: 'Analog ADC' },
+  { value: 'pwm', label: 'PWM Output' },
+  { value: 'ignore', label: 'Ignore Pin' },
+];
 
 function makeCompanionId(): string {
   return `comp-${Math.random().toString(36).slice(2, 8)}`;
@@ -305,6 +334,9 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
   const [code, setCode] = useState<string>(init.code);
   const [filename, setFilename] = useState<string>(init.filename);
   const [analysis, setAnalysis] = useState<ProjectCodeAnalysis | null>(null);
+  const [primaryHints, setPrimaryHints] = useState<ParserHints>({ roleHint: 'auto' });
+  const [assistOpenIds, setAssistOpenIds] = useState<Record<string, boolean>>({});
+  const [newRuleDrafts, setNewRuleDrafts] = useState<Record<string, { cmd: string; resp: string; dummy: number }>>({});
 
   const [parts, setParts] = useState<DetectedProjectPart[]>(init.parts);
   const [companions, setCompanions] = useState<CompanionBoardDraft[]>(init.companions);
@@ -453,11 +485,13 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
     return generateTargetBoardSpiSlaveCode(spiPart.config.spi_slave, spiPart.pins ?? [], flashBoard.id);
   }, [activeFlashCompanion, remapped.remappedParts, flashBoard.id]);
 
-  const runCodeAnalysis = (srcCode: string, srcFile?: string, overrideBoard?: string) => {
+  const runCodeAnalysis = (srcCode: string, srcFile?: string, overrideBoard?: string, hintsOverride?: ParserHints) => {
     if (!srcCode.trim()) return;
+    const activeHints = hintsOverride ?? primaryHints;
     const res = analyzeBaseCodeProject(srcCode, {
       filename: srcFile,
       sourceBoardId: overrideBoard || undefined,
+      parserHints: activeHints,
     });
     const resolvedBoard = overrideBoard || res.detectedBoardId;
     const bProf = getBoardProfile(resolvedBoard);
@@ -474,6 +508,9 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
       })),
     );
     setAnnotations(res.annotations);
+    if (res.parts.length === 0) {
+      setAssistOpenIds((prev) => ({ ...prev, primary: true }));
+    }
     if (!title.trim()) setTitle(res.suggestedTitle);
     if (!summary.trim()) setSummary(res.suggestedSummary);
     setCategory(res.suggestedCategory);
@@ -517,20 +554,32 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
     if (flashTargetSelection === id) setFlashTargetSelection('primary');
   };
 
-  const analyzeCompanionCode = (compId: string, srcCode: string, srcFile?: string, overrideBoard?: string) => {
+  const analyzeCompanionCode = (
+    compId: string,
+    srcCode: string,
+    srcFile?: string,
+    overrideBoard?: string,
+    hintsOverride?: ParserHints,
+  ) => {
     if (!srcCode.trim()) return;
     const target = companions.find((c) => c.id === compId);
     const chosenBoard = overrideBoard || target?.boardId;
+    const activeHints = hintsOverride ?? target?.parserHints ?? { roleHint: 'auto' };
     const res = analyzeBaseCodeProject(srcCode, {
       filename: srcFile,
       sourceBoardId: chosenBoard || undefined,
+      parserHints: activeHints,
     });
     const resolvedBoard = overrideBoard || target?.boardId || res.detectedBoardId;
     const prof = getBoardProfile(resolvedBoard);
+    if (res.parts.length === 0 || (res.handshake.spiSlave?.enabled && res.handshake.spiSlave.rules.length === 0)) {
+      setAssistOpenIds((prev) => ({ ...prev, [compId]: true }));
+    }
     updateCompanion(compId, {
       boardId: resolvedBoard,
       code: srcCode,
       filename: srcFile ?? target?.filename ?? '',
+      parserHints: activeHints,
       analysis: res,
       parts: res.parts.map((pt) => ({
         ...pt,
@@ -606,11 +655,12 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
     });
     const tinyComp: CompanionBoardDraft = {
       id: makeCompanionId(),
-      label: 'ATtiny85 Handshake Helper',
+      label: 'ATtiny85 SPI Slave (High-Z MISO)',
       boardId: 'attiny85',
-      linkBus: 'gpio',
+      linkBus: 'spi',
       code: SAMPLE_ATTINY85_HELPER,
-      filename: 'attiny85_handshake.c',
+      filename: 'attiny85_spi_slave_hiz.c',
+      parserHints: { roleHint: 'auto' },
       analysis: tinyRes,
       parts: tinyRes.parts.map((pt) => ({
         ...pt,
@@ -619,10 +669,10 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
       })),
     };
     setCompanions([tinyComp]);
-    setTitle('Raspberry Pi + ATtiny85 Handshake Bridge');
-    setSummary('Raspberry Pi main controller paired with an ATtiny85 handshake helper — inspect whether the ATtiny85 can be eliminated using generalized handshake steps.');
+    setTitle('Raspberry Pi (2-Pin UART) + ATtiny85 SPI Slave (High-Z MISO)');
+    setSummary('Raspberry Pi communicating over 2 UART pins paired with an ATtiny85 USI SPI Slave using High-Z MISO — switch Target Board to Pico W to consolidate both onto one board using PL022 SSPCR1.SOD High-Z MISO!');
     setCategory('Consumer Appliances & Retrofits');
-    setTagsText('raspberry-pi, attiny85, multi-mcu, handshake');
+    setTagsText('raspberry-pi, uart, attiny85, spi-slave, high-z-miso');
   };
 
   const openCatalogLinker = async (scope: 'primary' | string, part: DetectedProjectPart) => {
@@ -932,6 +982,265 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
     }
   };
 
+  const renderParserAssist = (opts: {
+    scopeKey: string;
+    boardProf: ReturnType<typeof getBoardProfile>;
+    hints: ParserHints;
+    onChangeHints: (next: ParserHints) => void;
+    onReanalyze: (nextHints: ParserHints) => void;
+    codeAnalysis: ProjectCodeAnalysis | null;
+    hasCode: boolean;
+  }) => {
+    const isOpen = Boolean(assistOpenIds[opts.scopeKey]);
+    const h = opts.hints;
+    const isSpi =
+      h.roleHint === 'spi_slave' || Boolean(opts.codeAnalysis?.handshake.spiSlave?.enabled);
+    const isUart =
+      h.roleHint === 'uart_serial' || Boolean(opts.codeAnalysis?.handshake.serial);
+    const pinList = opts.codeAnalysis?.detectedPins ?? [];
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{
+              fontSize: 11,
+              borderColor: isOpen ? 'var(--accent)' : undefined,
+              color: isOpen ? 'var(--accent)' : undefined,
+            }}
+            onClick={() => setAssistOpenIds((p) => ({ ...p, [opts.scopeKey]: !p[opts.scopeKey] }))}
+          >
+            <SlidersHorizontal size={11} /> {isOpen ? 'Hide Parser Assist' : 'Guide Parser / Role & Pin Hints'}
+          </button>
+          {opts.codeAnalysis && opts.codeAnalysis.parserDiagnostics.length > 0 && (
+            <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+              {opts.codeAnalysis.parserDiagnostics[0]}
+            </span>
+          )}
+        </div>
+
+        {isOpen && (
+          <div
+            style={{
+              border: '1px solid var(--accent-border)',
+              borderRadius: 6,
+              padding: '9px 10px',
+              background: 'var(--bg-surface)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+              <strong>Help the parser understand custom/bit-banged firmware:</strong> describe what this board does,
+              force its protocol role (e.g. <em>SPI Slave + High-Z MISO</em> or <em>2-pin UART</em>), or teach it
+              which pins are MOSI/MISO/SCK/CS/TX/RX.
+            </div>
+
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <input
+                className="input"
+                style={{ flex: 1, minWidth: 230, fontSize: 11.5 }}
+                value={h.userDescription ?? ''}
+                onChange={(e) => opts.onChangeHints({ ...h, userDescription: e.target.value })}
+                placeholder='Plain-English hint (e.g. "ATtiny acts as SPI slave with high-z MISO" or "RPi 2-pin UART 115200")'
+              />
+              <select
+                className="select"
+                style={{ width: 'auto', fontSize: 11.5 }}
+                value={h.roleHint ?? 'auto'}
+                onChange={(e) => {
+                  const next = { ...h, roleHint: e.target.value as ParserRoleHint };
+                  opts.onChangeHints(next);
+                  if (opts.hasCode) opts.onReanalyze(next);
+                }}
+              >
+                <option value="auto">Role: Auto-detect</option>
+                <option value="spi_slave">Role: SPI Slave Responder</option>
+                <option value="uart_serial">Role: 2-Pin UART / Serial</option>
+                <option value="i2c_device">Role: I2C Controller / Device</option>
+                <option value="gpio_handshake">Role: GPIO Handshake Sequencer</option>
+              </select>
+            </div>
+
+            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', fontSize: 11.5 }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={h.misoHighZ === true || Boolean(h.misoHighZ === undefined && opts.codeAnalysis?.handshake.spiSlave?.miso_high_z)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    const next: ParserHints = {
+                      ...h,
+                      misoHighZ: checked,
+                      roleHint: checked && (!h.roleHint || h.roleHint === 'auto') ? 'spi_slave' : h.roleHint,
+                    };
+                    opts.onChangeHints(next);
+                    if (opts.hasCode) opts.onReanalyze(next);
+                  }}
+                />
+                <strong>High-Z (Tri-State) MISO</strong> when CS is idle
+              </label>
+
+              {isSpi && (
+                <>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    SPI Mode:
+                    <select
+                      className="select mono"
+                      style={{ width: 'auto', fontSize: 11, padding: '2px 6px' }}
+                      value={h.spiMode ?? ''}
+                      onChange={(e) => {
+                        const next: ParserHints = {
+                          ...h,
+                          spiMode: e.target.value === '' ? null : (Number(e.target.value) as 0 | 1 | 2 | 3),
+                        };
+                        opts.onChangeHints(next);
+                        if (opts.hasCode) opts.onReanalyze(next);
+                      }}
+                    >
+                      <option value="">Auto</option>
+                      <option value="0">Mode 0</option>
+                      <option value="1">Mode 1</option>
+                      <option value="2">Mode 2</option>
+                      <option value="3">Mode 3</option>
+                    </select>
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    CS:
+                    <select
+                      className="select"
+                      style={{ width: 'auto', fontSize: 11, padding: '2px 6px' }}
+                      value={h.csActiveLow === false ? 'high' : h.csActiveLow === true ? 'low' : 'auto'}
+                      onChange={(e) => {
+                        const next: ParserHints = {
+                          ...h,
+                          csActiveLow: e.target.value === 'auto' ? null : e.target.value === 'low',
+                        };
+                        opts.onChangeHints(next);
+                        if (opts.hasCode) opts.onReanalyze(next);
+                      }}
+                    >
+                      <option value="auto">Auto</option>
+                      <option value="low">Active LOW</option>
+                      <option value="high">Active HIGH</option>
+                    </select>
+                  </label>
+                </>
+              )}
+
+              {isUart && (
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  UART Baud:
+                  <input
+                    type="number"
+                    className="input mono"
+                    style={{ width: 86, fontSize: 11, padding: '2px 6px' }}
+                    placeholder={String(opts.codeAnalysis?.handshake.serial?.baud_rate ?? 115200)}
+                    value={h.uartBaud ?? ''}
+                    onChange={(e) =>
+                      opts.onChangeHints({
+                        ...h,
+                        uartBaud: e.target.value ? Number(e.target.value) : null,
+                      })
+                    }
+                  />
+                </label>
+              )}
+            </div>
+
+            {/* Teach Pin Roles */}
+            {pinList.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                  Detected Pins — click any dropdown to correct its MCUHive role:
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {pinList.map((ep, i) => {
+                    const key = ep.sourceSymbol || String(ep.sourceGpio);
+                    const curVal = h.pinRoleOverrides?.[key] ?? ep.role;
+                    return (
+                      <div
+                        key={`${key}-${i}`}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          padding: '3px 6px',
+                          borderRadius: 4,
+                          border: '1px solid var(--border)',
+                          background: 'var(--bg-panel)',
+                          fontSize: 10.5,
+                        }}
+                      >
+                        <span className="mono" style={{ fontWeight: 700 }}>
+                          {ep.sourceSymbol ? `${ep.sourceSymbol} (${formatBoardGpioLabel(opts.boardProf, ep.sourceGpio)})` : formatBoardGpioLabel(opts.boardProf, ep.sourceGpio)}
+                        </span>
+                        <select
+                          className="select mono"
+                          style={{ width: 'auto', fontSize: 10.5, padding: '1px 4px' }}
+                          value={curVal}
+                          onChange={(e) => {
+                            const next: ParserHints = {
+                              ...h,
+                              pinRoleOverrides: { ...(h.pinRoleOverrides ?? {}), [key]: e.target.value },
+                            };
+                            opts.onChangeHints(next);
+                            if (opts.hasCode) opts.onReanalyze(next);
+                          }}
+                        >
+                          {!PIN_ROLE_OPTIONS.some((o) => o.value === curVal) && (
+                            <option value={curVal}>{curVal}</option>
+                          )}
+                          {PIN_ROLE_OPTIONS.map((o) => (
+                            <option key={o.value} value={o.value}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {opts.codeAnalysis && opts.codeAnalysis.parserDiagnostics.length > 0 && (
+              <div style={{ fontSize: 10.5, color: 'var(--text-secondary)', borderTop: '1px solid var(--border)', paddingTop: 5 }}>
+                <strong>Parser Log:</strong>{' '}
+                {opts.codeAnalysis.parserDiagnostics.join(' · ')}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  const reset: ParserHints = { roleHint: 'auto' };
+                  opts.onChangeHints(reset);
+                  if (opts.hasCode) opts.onReanalyze(reset);
+                }}
+              >
+                Reset Hints
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={!opts.hasCode}
+                onClick={() => opts.onReanalyze(h)}
+              >
+                <Sparkles size={11} /> Apply Hints &amp; Re-Analyze
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const renderPartCard = (
     pt: DetectedProjectPart,
     scope: 'primary' | string,
@@ -995,7 +1304,8 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
           )}
           {pt.config.spi_slave?.enabled && (
             <span className="tag mono" style={{ fontSize: 10, color: 'var(--violet)', borderColor: 'var(--violet)' }}>
-              SPI Slave ({pt.config.spi_slave.rules.length} rules)
+              SPI Slave Mode {pt.config.spi_slave.spi_mode} ({pt.config.spi_slave.rules.length} rules
+              {pt.config.spi_slave.miso_high_z ? ' · High-Z MISO' : ''})
             </span>
           )}
           {pt.pins.map((p, idx) => (
@@ -1004,6 +1314,166 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
             </span>
           ))}
         </div>
+
+        {/* Inline SPI Slave Quick Controls (High-Z MISO toggle + Add/Inspect Command Rules) */}
+        {pt.config.spi_slave?.enabled && (() => {
+          const spiCfg = pt.config.spi_slave;
+          const draftKey = `${scope}:${pt.id}`;
+          const draft = newRuleDrafts[draftKey] ?? { cmd: '0xD7', resp: '0x8C', dummy: 0 };
+          return (
+            <div
+              style={{
+                border: '1px solid var(--border)',
+                borderRadius: 4,
+                padding: '7px 8px',
+                background: 'var(--bg-surface)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                fontSize: 11,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', fontWeight: 600 }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(spiCfg.miso_high_z)}
+                    onChange={(e) =>
+                      updatePartInScope(scope, pt.id, (x) => ({
+                        ...x,
+                        config: {
+                          ...x.config,
+                          spi_slave: x.config.spi_slave ? { ...x.config.spi_slave, miso_high_z: e.target.checked } : null,
+                        },
+                      }))
+                    }
+                  />
+                  High-Z (Tri-State) MISO when CS idle
+                </label>
+                <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                  CS {spiCfg.cs_active_low ? 'Active LOW' : 'Active HIGH'} · Mode {spiCfg.spi_mode}
+                </span>
+              </div>
+
+              {spiCfg.rules.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                  {spiCfg.rules.map((r) => (
+                    <div
+                      key={r.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '3px 6px',
+                        background: 'var(--bg-panel)',
+                        borderRadius: 4,
+                        fontSize: 10.5,
+                      }}
+                    >
+                      <span className="mono">
+                        <strong>{r.command_hex}</strong> ({r.name}) →{' '}
+                        {r.response_mode === 'lut_random'
+                          ? `LUT ${r.total_length ?? 128}B`
+                          : r.response_hex || '0x00'}
+                        {r.dummy_bytes > 0 ? ` (+${r.dummy_bytes} dummy)` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        style={{ padding: '1px 4px' }}
+                        title="Remove SPI rule"
+                        onClick={() =>
+                          updatePartInScope(scope, pt.id, (x) => ({
+                            ...x,
+                            config: {
+                              ...x.config,
+                              spi_slave: x.config.spi_slave
+                                ? { ...x.config.spi_slave, rules: x.config.spi_slave.rules.filter((rr) => rr.id !== r.id) }
+                                : null,
+                            },
+                          }))
+                        }
+                      >
+                        <Trash2 size={10} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ fontSize: 10.5, color: 'var(--amber-text)' }}>
+                  No command opcodes auto-detected — add your command → response rule below:
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input
+                  className="input mono"
+                  style={{ width: 64, padding: '2px 5px', fontSize: 10.5 }}
+                  value={draft.cmd}
+                  onChange={(e) => setNewRuleDrafts((p) => ({ ...p, [draftKey]: { ...draft, cmd: e.target.value } }))}
+                  placeholder="0xD7"
+                  title="Command opcode hex"
+                />
+                <span style={{ fontSize: 10.5 }}>→</span>
+                <input
+                  className="input mono"
+                  style={{ flex: 1, minWidth: 90, padding: '2px 5px', fontSize: 10.5 }}
+                  value={draft.resp}
+                  onChange={(e) => setNewRuleDrafts((p) => ({ ...p, [draftKey]: { ...draft, resp: e.target.value } }))}
+                  placeholder="0x8C (or space-separated bytes)"
+                  title="Response bytes hex"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  max={64}
+                  className="input mono"
+                  style={{ width: 52, padding: '2px 5px', fontSize: 10.5 }}
+                  value={draft.dummy}
+                  onChange={(e) => setNewRuleDrafts((p) => ({ ...p, [draftKey]: { ...draft, dummy: Number(e.target.value) || 0 } }))}
+                  title="Dummy lead-in bytes"
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ padding: '2px 7px', fontSize: 10.5 }}
+                  onClick={() => {
+                    const cmd = draft.cmd.trim() || '0x00';
+                    const resp = draft.resp.trim() || '0x00';
+                    updatePartInScope(scope, pt.id, (x) => ({
+                      ...x,
+                      config: {
+                        ...x.config,
+                        spi_slave: x.config.spi_slave
+                          ? {
+                              ...x.config.spi_slave,
+                              rules: [
+                                ...x.config.spi_slave.rules,
+                                {
+                                  id: `spis-${Date.now().toString(36)}`,
+                                  enabled: true,
+                                  name: `CMD_${cmd.replace(/^0x/i, '').toUpperCase()}`,
+                                  command_hex: cmd.startsWith('0x') ? cmd : `0x${cmd}`,
+                                  dummy_bytes: Math.max(0, draft.dummy),
+                                  dummy_fill_hex: null,
+                                  response_mode: 'static',
+                                  response_hex: resp,
+                                  notes: 'Added in Project Builder',
+                                },
+                              ],
+                            }
+                          : null,
+                      },
+                    }));
+                  }}
+                >
+                  <Plus size={10} /> Add Rule
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         {linked ? (
           <div
@@ -1148,7 +1618,7 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
             </strong>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button type="button" className="btn btn-sm" onClick={loadRpiAttinyPairSample}>
-                <Layers size={12} /> Load RPi + ATtiny85 Pair Sample
+                <Layers size={12} /> Load RPi (UART) + ATtiny85 (SPI High-Z) Sample
               </button>
               <button
                 type="button"
@@ -1263,6 +1733,17 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
                   ✓ {analysis.frameworkLabel}
                 </span>
                 <span className="tag mono">{parts.length} part(s)</span>
+                {analysis.handshake.serial && (
+                  <span className="tag mono" style={{ color: 'var(--accent)', borderColor: 'var(--accent-border)' }}>
+                    UART {analysis.handshake.serial.baud_rate} bps
+                  </span>
+                )}
+                {analysis.handshake.spiSlave?.enabled && (
+                  <span className="tag mono" style={{ color: 'var(--violet)', borderColor: 'var(--violet)' }}>
+                    SPI Slave ({analysis.handshake.spiSlave.rules.length} rules
+                    {analysis.handshake.spiSlave.miso_high_z ? ' · High-Z MISO' : ''})
+                  </span>
+                )}
                 {analysis.detectedI2cAddresses.length > 0 && (
                   <span className="tag mono">I2C: {analysis.detectedI2cAddresses.join(', ')}</span>
                 )}
@@ -1271,6 +1752,16 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
                 ))}
               </div>
             )}
+
+            {renderParserAssist({
+              scopeKey: 'primary',
+              boardProf: sourceBoard,
+              hints: primaryHints,
+              onChangeHints: setPrimaryHints,
+              onReanalyze: (nextH) => runCodeAnalysis(code, filename, sourceBoardId, nextH),
+              codeAnalysis: analysis,
+              hasCode: Boolean(code.trim()),
+            })}
           </div>
 
           {/* Undo Consolidation Banner (when a companion MCU was just absorbed into Main Controller!) */}
@@ -1448,11 +1939,22 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
                     )}
                     {comp.analysis.handshake.spiSlave?.enabled && (
                       <span className="tag mono" style={{ color: 'var(--violet)', borderColor: 'var(--violet)' }}>
-                        SPI Slave ({comp.analysis.handshake.spiSlave.rules.length} rules)
+                        SPI Slave ({comp.analysis.handshake.spiSlave.rules.length} rules
+                        {comp.analysis.handshake.spiSlave.miso_high_z ? ' · High-Z MISO' : ''})
                       </span>
                     )}
                   </div>
                 )}
+
+                {renderParserAssist({
+                  scopeKey: comp.id,
+                  boardProf: compBoard,
+                  hints: comp.parserHints ?? { roleHint: 'auto' },
+                  onChangeHints: (nextH) => updateCompanion(comp.id, { parserHints: nextH }),
+                  onReanalyze: (nextH) => analyzeCompanionCode(comp.id, comp.code, comp.filename, comp.boardId, nextH),
+                  codeAnalysis: comp.analysis,
+                  hasCode: Boolean(comp.code.trim()),
+                })}
 
                 {/* Live Multi-MCU Consolidation Advisor */}
                 {report && (
