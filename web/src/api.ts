@@ -271,6 +271,30 @@ export const api = {
       },
     ),
 
+  applyBlueprintToDevice: (
+    deviceId: string,
+    payload: {
+      blueprint: DeviceBlueprint;
+      mode?: 'replace' | 'append';
+      custom_parts?: CatalogHardware[];
+      auto_remap_pins?: boolean;
+      apply_notes?: boolean;
+      apply_safety?: boolean;
+    },
+  ) =>
+    request<{
+      ok: boolean;
+      device: Device;
+      applied_count: number;
+      replaced_count: number;
+      imported_custom_count: number;
+      remapped_notes: string[];
+      pushed_live: boolean;
+    }>(`/api/devices/${deviceId}/apply-blueprint`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   listCatalog: (params?: {
     q?: string;
     category?: string;
@@ -621,6 +645,14 @@ export const api = {
       items: CommunitySubmission[];
     }>(`/api/community/remote-feed${qs ? `?${qs}` : ''}`);
   },
+  listLocalProjects: (q?: string) => {
+    const sp = new URLSearchParams();
+    if (q?.trim()) sp.set('q', q.trim());
+    const qs = sp.toString();
+    return request<CommunitySubmission[]>(`/api/projects${qs ? `?${qs}` : ''}`);
+  },
+  deleteLocalProject: (id: string) =>
+    request<{ ok: boolean }>(`/api/projects/${id}`, { method: 'DELETE' }),
   submitCommunity: (payload: {
     submission_kind: 'project' | 'catalog_part' | 'board_profile';
     title?: string;
@@ -648,6 +680,7 @@ export const api = {
   }) =>
     request<{
       ok?: boolean;
+      local_only?: boolean;
       preview?: boolean;
       valid?: boolean;
       error_count?: number;

@@ -182,8 +182,12 @@ async fn main() {
             "/api/devices/{id}/components/{component_id}/command",
             post(routes::devices::send_component_command),
         )
-        // Device Export, Edge Safety, Hardware Diagnostics (I2C Scan, Pin Test) & OTA Push
+        // Device Export, Apply Blueprint, Edge Safety, Hardware Diagnostics (I2C Scan, Pin Test) & OTA Push
         .route("/api/devices/{id}/export", get(routes::transfer::export_device))
+        .route(
+            "/api/devices/{id}/apply-blueprint",
+            post(routes::transfer::apply_blueprint_to_device),
+        )
         .route("/api/devices/{id}/safety", patch(routes::devices::update_device_safety))
         .route("/api/devices/{id}/scan-i2c", post(routes::hw_tools::scan_i2c))
         .route("/api/devices/{id}/pin-test", post(routes::hw_tools::pin_test))
@@ -220,6 +224,12 @@ async fn main() {
         .route(
             "/api/catalog/{catalog_id}/recommend/{device_id}",
             get(routes::catalog::recommend_for_device),
+        )
+        // Local Saved Projects Library (private per-server projects & approved local builds)
+        .route("/api/projects", get(routes::community::list_local_projects))
+        .route(
+            "/api/projects/{id}",
+            axum::routing::delete(routes::community::delete_local_project),
         )
         // Phase 9: Community Crowdsourcing Hub (Self-Hosted Submission, Central Intake, Moderation & Sync)
         .route(

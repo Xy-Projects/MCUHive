@@ -261,6 +261,18 @@
 
 ## Fixes & Changelog
 
+### v0.10.6 — Private Local-Only Project Saves, Saved/Community Project Loader, Apply Blueprint to Adopted MCUs & Multi-Domain Deploy Separation (2026-12-12)
+- **Fix (Private Local-Only Project Saves — `server/src/routes/community.rs`, `server/src/db.rs`, `ProjectBuilderView.tsx`, `CommunityHubModal.tsx`)**:
+  - Fixed `mode: "local_only"` saves storing `status = "pending"` and showing a misleading *"Shared project ... Saved to local Community Hub"* notification + audit log. Local-only saves now store `status = "local"`, never contact `MCUHIVE_COMMUNITY_HUB_URL`, log `"Saved local project '...' (not uploaded to Community Hub)"`, return `local_only: true`, and display an unmistakable local-only confirmation banner (separating **Save Locally (This Server Only)** from **Share to Community Hub (mcuhive.net)**).
+  - Added authenticated `GET /api/projects` and `DELETE /api/projects/{id}` endpoints returning all locally saved projects (including legacy `builder_origin` local drafts) without leaking `"local"` drafts into public feeds or the moderation queue.
+- **Feature (Load Projects & Apply Directly to Already-Adopted MCUs — `server/src/routes/transfer.rs`, `web/src/components/ApplyProjectModal.tsx`, `DevicePanel.tsx`, `ProjectBuilderView.tsx`, `CommunityHubModal.tsx`, `App.tsx`)**:
+  - Added **`POST /api/devices/{id}/apply-blueprint`** (`replace` or `append` mode) to push any locally saved or Community Hub project directly onto an already-adopted MCU without losing its device ID, auth token, site, Wi-Fi/WebSocket link, or map position — automatically importing bundled custom parts, cross-board auto-slotting invalid/colliding pins onto the target MCU's board profile, and syncing hardware/handshakes/SPI Slave rules live over WebSocket (`push_config_to_device`).
+  - Built **`ApplyProjectModal.tsx`** and surfaced **Load Project** & **Apply to Adopted MCU** in all three workflows: **Project Builder** (hero Load Project drawer + Apply to Adopted MCU button), **Adopted MCU Inspector (`DevicePanel`)** (`Apply Project` header button + empty-state CTA), and **Community Hub Modal**.
+- **Fix & Infrastructure (Clean Domain Separation for `xy.mcuhive.net`, Self-Hosters & `mcuhive.net` Community Hub — `deploy/`, `docker-compose.yml`, `README.md`, `SiteSettingsModal.tsx`, `ProvisionModal.tsx`)**:
+  - Updated `deploy/nginx-mcuhive.net.conf` so `https://mcuhive.net` keeps serving the static public site while proxying ONLY `/api/community/feed` and `/api/community/intake` to `127.0.0.1:8080`, allowing community submissions from any self-hosted instance worldwide to be caught and moderated privately at `https://xy.mcuhive.net`.
+  - Added generic `deploy/nginx-selfhost.conf` (`hub.example.com`) and updated `deploy/setup-ubuntu.sh` so third-party self-hosters must pass their own `HUB_DOMAIN` (with `MCUHIVE_COMMUNITY_HUB_URL=https://mcuhive.net` and `MCUHIVE_COMMUNITY_ACCEPT_INTAKE=false`), while `--dual-domain` cleanly deploys the owner's `mcuhive.net` + `xy.mcuhive.net` setup.
+  - Updated `SiteSettingsModal.tsx` and `ProvisionModal.tsx` to derive default device WebSocket URLs dynamically from `window.location` (`wss://<current-host>/ws/device`) instead of hardcoded LAN/port defaults.
+
 ### v0.10.5 — Catalog Interfacing Option Switcher, Target Pin Renaming & Directly Editable Pin Connections in Project Builder (2026-12-12)
 - **Feature (Catalog Interfacing Option Switcher Inside Project Builder — `projectCodeImporter.ts`, `ProjectBuilderView.tsx`, `ProjectTopologyDiagram.tsx`)**:
   - Exposed both MCUHive catalog interfacing engines directly inside Step 2 part cards whenever a linked or added catalog device supports multiple modes (`getCatalogInterfaceKind`, `applyCatalogInterfaceOptionToPart`):

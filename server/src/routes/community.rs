@@ -918,6 +918,7 @@ pub async fn submit_community(
     let err_count = issues.iter().filter(|i| i.severity == "error").count();
     let warn_count = issues.iter().filter(|i| i.severity == "warning").count();
 
+    let is_local_only = mode == "local_only";
     let fingerprint = compute_fingerprint(&kind, &payload);
     let now = Utc::now().to_rfc3339();
     let sub = CommunitySubmission {
@@ -940,7 +941,11 @@ pub async fn submit_community(
             .take(12)
             .collect(),
         tested_on_hardware: tested_hw,
-        status: "pending".to_string(),
+        status: if is_local_only {
+            "local".to_string()
+        } else {
+            "pending".to_string()
+        },
         reviewer_notes: String::new(),
         validation_errors: err_count,
         validation_warnings: warn_count,
@@ -976,16 +981,21 @@ pub async fn submit_community(
         ));
     }
 
-    // Store locally so the server keeps a record / moderation copy
+    // Store locally so the server keeps a private saved project or hub submission record
     let stored_sub = {
         let db = state
             .db
             .lock()
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
-        if let Some(existing) = db
+        if let Some(mut existing) = db
             .find_community_submission_by_fingerprint(&fingerprint)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
         {
+            // If previously saved locally only and now explicitly shared to the Community Hub, promote status to pending
+            if !is_local_only && existing.status == "local" {
+                let _ = db.update_community_submission_status(&existing.id, "pending");
+                existing.status = "pending".to_string();
+            }
             existing
         } else {
             db.insert_community_submission(&sub)
@@ -1005,16 +1015,16 @@ pub async fn submit_community(
         }
     };
 
-    // Relay to central MCUHive Community Hub unless mode == "local_only"
+    // Relay to central MCUHive Community Hub ONLY when mode != "local_only"
     let hub_url = resolve_hub_url(&state);
     let mut hub_relay = json!({
         "attempted": false,
         "ok": false,
-        "hub_url": hub_url,
-        "message": "Saved locally only.",
+        "hub_url": if is_local_only { String::new() } else { hub_url.clone() },
+        "message": "Saved locally on this server only — not uploaded to the Community Hub.",
     });
 
-    if mode != "local_only" && !hub_url.is_empty() {
+    if !is_local_only && !hub_url.is_empty() {
         let intake_endpoint = format!("{}/api/community/intake", hub_url);
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
@@ -1067,24 +1077,107 @@ pub async fn submit_community(
         }
     }
 
-    state.record_audit(
-        None,
-        None,
-        Some(&user.id),
-        &user.display_name,
-        "community",
-        "community_submit",
-        &format!("Shared {} '{}' with MCUHive Community", stored_sub.submission_kind, stored_sub.title),
-        json!({ "submission_id": stored_sub.id, "hub_relay": hub_relay }),
-    );
+    if is_local_only {
+        state.record_audit(
+            None,
+            None,
+            Some(&user.id),
+            &user.display_name,
+            "project",
+            "save_local_project",
+            &format!(
+                "Saved local {} '{}' on this server (not uploaded to Community Hub)",
+                stored_sub.submission_kind, stored_sub.title
+            ),
+            json!({ "submission_id": stored_sub.id, "local_only": true }),
+        );
+    } else {
+        state.record_audit(
+            None,
+            None,
+            Some(&user.id),
+            &user.display_name,
+            "community",
+            "community_submit",
+            &format!("Shared {} '{}' with MCUHive Community Hub", stored_sub.submission_kind, stored_sub.title),
+            json!({ "submission_id": stored_sub.id, "hub_relay": hub_relay }),
+        );
+    }
 
     Ok(Json(json!({
         "ok": true,
+        "local_only": is_local_only,
         "submission": stored_sub,
         "issues": issues,
         "hub_relay": hub_relay,
         "github_issue_url": github_issue_url,
     })))
+}
+
+/// Lists all projects saved locally on this MCUHive server (private local projects + locally approved builds)
+/// so users can reload them in Project Builder or apply them directly to any adopted MCU.
+pub async fn list_local_projects(
+    State(state): State<Arc<AppState>>,
+    AuthUser(_user): AuthUser,
+    Query(query): Query<CommunityFeedQuery>,
+) -> Result<Json<Vec<CommunitySubmission>>, (StatusCode, Json<Value>)> {
+    let limit = query.limit.unwrap_or(150).clamp(1, 500);
+    let q_lower = query
+        .q
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let db = state
+        .db
+        .lock()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    let mut rows = db
+        .list_local_projects(limit)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    if let Some(ref q) = q_lower {
+        rows.retain(|s| {
+            let hay = format!(
+                "{} {} {} {} {} {}",
+                s.title,
+                s.summary,
+                s.contributor,
+                s.board_type,
+                s.category,
+                s.tags.join(" ")
+            )
+            .to_lowercase();
+            q.split_whitespace().all(|tok| hay.contains(tok))
+        });
+    }
+    Ok(Json(rows))
+}
+
+/// Deletes a locally saved project (owners can delete any saved project; non-owners can delete local-only drafts).
+pub async fn delete_local_project(
+    State(state): State<Arc<AppState>>,
+    AuthUser(user): AuthUser,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let db = state
+        .db
+        .lock()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    let Some(existing) = db
+        .get_community_submission(&id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
+    else {
+        return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "Saved project not found" }))));
+    };
+    if !user.is_owner && existing.status != "local" {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "error": "Only the server owner can delete shared/approved community items" })),
+        ));
+    }
+    db.delete_community_submission(&id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// Owner moderation queue: lists all pending/approved/rejected submissions on this instance.
@@ -1558,5 +1651,51 @@ mod tests {
         assert!(!scrubbed.contains("TopSecret123"));
         assert!(scrubbed.contains("<REDACTED>"));
         assert!(scrubbed.contains("CMD_STATUS = 0xD7"));
+    }
+
+    #[test]
+    fn local_only_projects_stay_private_and_loadable_while_hub_defaults_to_mcuhive_net() {
+        assert_eq!(DEFAULT_COMMUNITY_HUB_URL, "https://mcuhive.net");
+        let db = crate::db::Database::open(":memory:").expect("in-memory db");
+        let now = Utc::now().to_rfc3339();
+        let mk = |id: &str, status: &str, builder_origin: bool| CommunitySubmission {
+            id: id.to_string(),
+            submission_kind: "project".to_string(),
+            title: format!("Project {}", id),
+            summary: "Test build".to_string(),
+            contributor: "Xy".to_string(),
+            contributor_url: None,
+            board_type: "pico_w".to_string(),
+            category: "Community Builds".to_string(),
+            tags: vec![],
+            tested_on_hardware: true,
+            status: status.to_string(),
+            reviewer_notes: String::new(),
+            validation_errors: 0,
+            validation_warnings: 0,
+            fingerprint: format!("fp_{}", id),
+            payload: json!({
+                "builder_origin": builder_origin,
+                "device_blueprint": { "name": id, "board_type": "pico_w", "components": [] }
+            }),
+            source_instance_version: "0.6.0".to_string(),
+            created_at: now.clone(),
+            reviewed_at: None,
+        };
+        db.insert_community_submission(&mk("local1", "local", true)).unwrap();
+        db.insert_community_submission(&mk("legacy_pending", "pending", true)).unwrap();
+        db.insert_community_submission(&mk("remote_pending", "pending", false)).unwrap();
+
+        let locals = db.list_local_projects(50).unwrap();
+        let local_ids: Vec<&str> = locals.iter().map(|s| s.id.as_str()).collect();
+        assert!(local_ids.contains(&"local1"), "new local_only project must be loadable");
+        assert!(local_ids.contains(&"legacy_pending"), "previously saved builder project must be loadable");
+        assert!(!local_ids.contains(&"remote_pending"), "unrelated remote pending submission should not clutter local projects");
+
+        let public_approved = db.list_community_submissions(Some("approved"), Some("project"), 50).unwrap();
+        assert!(public_approved.is_empty(), "local projects must never leak into public approved feed");
+
+        let mod_pending = db.list_community_submissions(Some("pending"), Some("project"), 50).unwrap();
+        assert!(!mod_pending.iter().any(|s| s.id == "local1"), "local_only project must not enter moderation pending queue");
     }
 }

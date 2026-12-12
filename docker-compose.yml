@@ -11,8 +11,10 @@ services:
       - MCUHIVE_ADDR=0.0.0.0:8080
       - MCUHIVE_DB=/data/mcuhive.db
       - MCUHIVE_WEB_DIST=/app/web/dist
-      # Point to the central MCUHive Community Hub to share builds & sync parts
+      # Point to the central MCUHive Community Hub to share builds & sync approved parts
       - MCUHIVE_COMMUNITY_HUB_URL=https://mcuhive.net
+      # Self-hosted servers submit to mcuhive.net and keep public intake off by default
+      - MCUHIVE_COMMUNITY_ACCEPT_INTAKE=false
       # Optional: provide a stable base64 32-byte encryption key for Wi-Fi secrets
       # - MCUHIVE_SECRET_KEY=
 

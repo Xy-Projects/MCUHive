@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Fan,
   FileText,
+  FolderOpen,
   Gauge,
   Layers,
   Lock,
@@ -68,6 +69,7 @@ interface DevicePanelProps {
   onUpdateDeviceMeta: (deviceId: string, name: string, room: string) => void;
   onDeleteDevice: (deviceId: string) => void;
   onReplaceDevice: (device: Device) => void;
+  onApplyProject?: (device: Device) => void;
   onShareDeviceBuild?: (device: Device) => void;
   onDeviceUpdated?: (device: Device) => void;
   onInspectCatalogPart?: (catalogId: string, label?: string) => void;
@@ -91,6 +93,7 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
   onUpdateDeviceMeta,
   onDeleteDevice,
   onReplaceDevice,
+  onApplyProject,
   onShareDeviceBuild,
   onDeviceUpdated,
   onInspectCatalogPart,
@@ -443,6 +446,16 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                   <button className="btn btn-icon btn-ghost" title="Rename / Room" onClick={startEditMeta}>
                     <Edit3 size={14} />
                   </button>
+                  {onApplyProject && (
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => onApplyProject(device)}
+                      title="Load a locally saved or Community Hub project and apply it to this adopted MCU"
+                    >
+                      <FolderOpen size={13} />
+                      Apply Project
+                    </button>
+                  )}
                   <button
                     className="btn btn-sm btn-primary"
                     onClick={() => onAddComponent(device)}
@@ -616,10 +629,22 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
             )}
 
             {device.components.length === 0 ? (
-              <div className="callout">
-                <strong>No purposes configured yet.</strong> Click <strong>Add Hardware</strong> to
-                assign pins on this {boardLabel} to a fan controller (Noctua / EMC2101), temperature sensor
-                (BME280, MCP9808, TMP36, DS18B20), relay board, or custom GPIO.
+              <div className="callout" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div>
+                  <strong>No purposes configured yet.</strong> Click <strong>Add Hardware</strong> to
+                  assign pins on this {boardLabel}, or load a locally saved / community project directly onto this adopted MCU.
+                </div>
+                {canConfigure && onApplyProject && (
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => onApplyProject(device)}
+                    >
+                      <FolderOpen size={13} /> Load Saved / Community Project
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               device.components.map((comp) => {

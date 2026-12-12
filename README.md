@@ -45,10 +45,28 @@ python firmware/simulator/sim_pico.py --username owner --password yourpassword
 3. Flash the official MicroPython `.uf2` (or patch a single zero-touch `.uf2`), then click **Connect Pico via WebSerial & Deploy** to push `config.json`, `ws_client.py`, `drivers.py`, and `main.py` over USB and reboot.
 4. Power the Pico anywhere on Wi-Fi — it appears online on your site map automatically, and you can inspect live USB serial logs or push future firmware updates over Wi-Fi (OTA).
 
-## Self-Hosting on Linux (HTTPS / WSS)
+## Self-Hosting on Your Own Domain (HTTPS / WSS)
 
-MCUHive compiles to a single Rust binary with embedded SQLite and static assets, making it easy to self-host on a home server, Raspberry Pi, or cloud VPS behind any reverse proxy (Nginx, Caddy, Traefik) with WebSocket upgrade headers for `/ws/device` and `/ws/ui`:
+MCUHive compiles to a single Rust binary with embedded SQLite and static assets, making it easy to self-host on your own domain (`hub.yourdomain.com`), home server, Raspberry Pi, or cloud VPS behind any reverse proxy (Nginx, Caddy, Traefik) with WebSocket upgrade headers for `/ws/device` and `/ws/ui`.
 
+All device traffic, accounts, and locally saved projects stay 100% on your own domain, while optional Community Hub syncing and crowdsourced submissions default to **`https://mcuhive.net`** (configurable via `MCUHIVE_COMMUNITY_HUB_URL`).
+
+### Option A — Docker Compose (Fastest)
+```bash
+git clone https://github.com/Xy-Projects/MCUHive.git
+cd MCUHive
+docker compose up -d
+```
+Then reverse-proxy `https://hub.yourdomain.com` to `http://127.0.0.1:8080` (reference template in [`deploy/nginx-selfhost.conf`](deploy/nginx-selfhost.conf)).
+
+### Option B — Ubuntu Automated Installer
+```bash
+git clone https://github.com/Xy-Projects/MCUHive.git
+cd MCUHive
+sudo HUB_DOMAIN="hub.yourdomain.com" CERTBOT_EMAIL="you@yourdomain.com" bash deploy/setup-ubuntu.sh
+```
+
+### Option C — Manual Linux Build
 1. **Build the release binary and frontend:**
    ```bash
    cd web && npm ci && npm run build
@@ -60,9 +78,11 @@ MCUHive compiles to a single Rust binary with embedded SQLite and static assets,
    export MCUHIVE_DB="/var/lib/mcuhive/mcuhive.db"
    export MCUHIVE_WEB_DIST="/opt/mcuhive/web/dist"
    export MCUHIVE_SECRET_KEY="$(openssl rand -hex 32)"
+   export MCUHIVE_COMMUNITY_HUB_URL="https://mcuhive.net"
+   export MCUHIVE_COMMUNITY_ACCEPT_INTAKE="false"
    /opt/mcuhive/server/target/release/mcuhive-server
    ```
-3. **Terminate TLS at your reverse proxy** (`https://hub.example.com`) and forward `/ws/device` and `/ws/ui` with `Upgrade` and `Connection: upgrade` headers. Reference `systemd` and Nginx templates are provided in `deploy/`.
+3. **Terminate TLS at your reverse proxy** (`https://hub.yourdomain.com`) and forward `/ws/device` and `/ws/ui` with `Upgrade` and `Connection: upgrade` headers (see [`deploy/nginx-selfhost.conf`](deploy/nginx-selfhost.conf) and [`deploy/mcuhive.service`](deploy/mcuhive.service)).
 
 ## Community Hardware Catalog Packs
 

@@ -1463,6 +1463,14 @@ impl Database {
         Ok(rows > 0)
     }
 
+    pub fn delete_all_device_components(&self, device_id: &str) -> Result<usize, rusqlite::Error> {
+        let rows = self.conn.execute(
+            "DELETE FROM components WHERE device_id = ?1",
+            params![device_id],
+        )?;
+        Ok(rows)
+    }
+
     pub fn insert_telemetry(
         &self,
         device_id: &str,
@@ -3114,6 +3122,43 @@ impl Database {
              SET status = ?2, reviewer_notes = ?3, reviewed_at = ?4
              WHERE id = ?1",
             params![id, status, reviewer_notes, reviewed_at],
+        )?;
+        Ok(rows > 0)
+    }
+
+    pub fn list_local_projects(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<CommunitySubmission>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, submission_kind, title, summary, contributor, contributor_url, board_type,
+                    category, tags_json, tested_on_hardware, status, reviewer_notes,
+                    validation_errors, validation_warnings, fingerprint, payload_json,
+                    source_instance_version, created_at, reviewed_at
+             FROM community_submissions
+             WHERE submission_kind = 'project'
+               AND (
+                 status IN ('local', 'approved')
+                 OR (status = 'pending' AND payload_json LIKE '%\"builder_origin\":true%')
+               )
+             ORDER BY created_at DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], Self::map_community_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn update_community_submission_status(
+        &self,
+        id: &str,
+        status: &str,
+    ) -> Result<bool, rusqlite::Error> {
+        let rows = self.conn.execute(
+            "UPDATE community_submissions SET status = ?2 WHERE id = ?1",
+            params![id, status],
         )?;
         Ok(rows > 0)
     }

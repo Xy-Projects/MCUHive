@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -14,12 +14,17 @@ import {
   FileCode2,
   FileUp,
   Flame,
+  FolderOpen,
+  Globe,
+  HardDrive,
   Layers,
   Link2,
   MessageSquarePlus,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
+  Save,
   Search,
   Share2,
   ShieldCheck,
@@ -95,6 +100,7 @@ import {
 import type {
   CatalogHardware,
   CommunitySubmission,
+  Device,
   DeviceBlueprint,
   ModulePinGuide,
   ProjectAnnotation,
@@ -110,9 +116,16 @@ import { VisualWiringDiagram } from './VisualWiringDiagram';
 
 interface ProjectBuilderViewProps {
   validGpios: number[];
+  devices?: Device[];
   initialSubmission?: CommunitySubmission | null;
   onRefreshCatalog: () => void;
   onCloneToProvision?: (bp: DeviceBlueprint) => void;
+  onApplyToAdoptedMcu?: (opts: {
+    blueprint: DeviceBlueprint;
+    customParts: CatalogHardware[];
+    submission?: CommunitySubmission | null;
+  }) => void;
+  onLoadSubmission?: (sub: CommunitySubmission) => void;
   onInspectCatalogPart?: (catalogId: string, label?: string) => void;
 }
 
@@ -359,12 +372,70 @@ interface ConsolidationUndoSnapshot {
 
 export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
   validGpios,
+  devices = [],
   initialSubmission,
   onRefreshCatalog,
   onCloneToProvision,
+  onApplyToAdoptedMcu,
+  onLoadSubmission,
   onInspectCatalogPart,
 }) => {
   const init = useMemo(() => loadInitialSubmissionState(initialSubmission), [initialSubmission]);
+
+  // Saved Local & Community Projects Library drawer state
+  const [libraryOpen, setLibraryOpen] = useState<boolean>(false);
+  const [libraryTab, setLibraryTab] = useState<'local' | 'community'>('local');
+  const [librarySearch, setLibrarySearch] = useState<string>('');
+  const [localProjects, setLocalProjects] = useState<CommunitySubmission[]>([]);
+  const [communityProjects, setCommunityProjects] = useState<CommunitySubmission[]>([]);
+  const [libraryHubUrl, setLibraryHubUrl] = useState<string>('https://mcuhive.net');
+  const [libraryRemoteErr, setLibraryRemoteErr] = useState<string | null>(null);
+  const [loadingLibrary, setLoadingLibrary] = useState<boolean>(false);
+
+  const loadProjectLibrary = useCallback(async (qOverride?: string) => {
+    setLoadingLibrary(true);
+    setLibraryRemoteErr(null);
+    const q = (qOverride !== undefined ? qOverride : librarySearch).trim();
+    try {
+      const [locals, comm] = await Promise.all([
+        api.listLocalProjects(q || undefined).catch(() => [] as CommunitySubmission[]),
+        api
+          .browseCommunityFeed({ kind: 'project', q: q || undefined })
+          .catch((e) => ({
+            hub_url: 'https://mcuhive.net',
+            remote_ok: false,
+            remote_error: e instanceof Error ? e.message : 'Unable to reach community hub',
+            count: 0,
+            items: [] as CommunitySubmission[],
+          })),
+      ]);
+      setLocalProjects(locals);
+      setCommunityProjects(comm.items.filter((i) => i.submission_kind === 'project'));
+      setLibraryHubUrl(comm.hub_url || 'https://mcuhive.net');
+      if (!comm.remote_ok && comm.remote_error) {
+        setLibraryRemoteErr(comm.remote_error);
+      }
+    } finally {
+      setLoadingLibrary(false);
+    }
+  }, [librarySearch]);
+
+  useEffect(() => {
+    api
+      .listLocalProjects()
+      .then((rows) => setLocalProjects(rows))
+      .catch(() => {});
+  }, []);
+
+  const handleDeleteSavedProject = async (id: string) => {
+    if (!window.confirm('Delete this locally saved project from this server?')) return;
+    try {
+      await api.deleteLocalProject(id);
+      setLocalProjects((prev) => prev.filter((p) => p.id !== id));
+    } catch (e) {
+      setPublishBanner({ kind: 'err', text: e instanceof Error ? e.message : 'Failed to delete project' });
+    }
+  };
 
   const [sourceBoardId, setSourceBoardId] = useState<string>(init.boardId);
   const [previewBoardId, setPreviewBoardId] = useState<string>(init.boardId);
@@ -1348,15 +1419,26 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
         mode,
       });
       onRefreshCatalog();
-      const relayMsg = res.hub_relay?.attempted
-        ? res.hub_relay.ok
-          ? ` Relayed to ${res.hub_relay.hub_url}!`
-          : ` Saved locally (hub relay: ${res.hub_relay.message}).`
-        : ' Saved to local Community Hub.';
-      setPublishBanner({
-        kind: 'ok',
-        text: `Shared project "${res.submission.title}" (secrets scrubbed across all boards)! ${dedupCustom.length > 0 ? `${dedupCustom.length} custom part(s) added locally & queued for global catalog promotion.` : ''}${relayMsg}`,
-      });
+      api
+        .listLocalProjects()
+        .then((rows) => setLocalProjects(rows))
+        .catch(() => {});
+      if (mode === 'local_only' || res.local_only) {
+        setPublishBanner({
+          kind: 'ok',
+          text: `Saved "${res.submission.title}" locally on this server (NOT uploaded to the Community Hub).${dedupCustom.length > 0 ? ` ${dedupCustom.length} custom part(s) added to your local catalog.` : ''} Click "Load Project" above or "Apply to Adopted MCU" anytime to use it.`,
+        });
+      } else {
+        const relayMsg = res.hub_relay?.attempted
+          ? res.hub_relay.ok
+            ? ` Uploaded to Community Hub (${res.hub_relay.hub_url})!`
+            : ` Saved locally (hub relay to ${res.hub_relay.hub_url}: ${res.hub_relay.message}).`
+          : ' Saved locally (Community Hub relay skipped).';
+        setPublishBanner({
+          kind: 'ok',
+          text: `Shared project "${res.submission.title}" (secrets scrubbed across all boards)!${dedupCustom.length > 0 ? ` ${dedupCustom.length} custom part(s) bundled for global catalog promotion.` : ''}${relayMsg}`,
+        });
+      }
     } catch (err) {
       setPublishBanner({ kind: 'err', text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -2338,17 +2420,216 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
               </p>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`btn btn-sm ${libraryOpen ? 'btn-primary' : ''}`}
+                onClick={() => {
+                  const next = !libraryOpen;
+                  setLibraryOpen(next);
+                  if (next) loadProjectLibrary();
+                }}
+              >
+                <FolderOpen size={13} /> Load Project ({localProjects.length} Local)
+              </button>
+              {onApplyToAdoptedMcu && parts.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-emerald"
+                  onClick={() => {
+                    const allPartsEverywhere = [...parts, ...companions.flatMap((c) => c.parts)];
+                    const allCustom = [
+                      ...customParts,
+                      ...allPartsEverywhere
+                        .map((pt) => pt.customPart)
+                        .filter((c): c is CatalogHardware => Boolean(c)),
+                    ];
+                    const dedupCustom = Array.from(new Map(allCustom.map((c) => [c.id, c])).values());
+                    onApplyToAdoptedMcu({
+                      blueprint: buildCurrentBlueprint(),
+                      customParts: dedupCustom,
+                      submission: initialSubmission ?? null,
+                    });
+                  }}
+                >
+                  <Zap size={13} /> Apply to Adopted MCU{devices.length > 0 ? ` (${devices.length})` : ''}
+                </button>
+              )}
               {!isStandaloneBoard(previewBoard) && onCloneToProvision && parts.length > 0 && (
                 <button
                   type="button"
                   className="btn btn-sm btn-primary"
                   onClick={() => onCloneToProvision(buildCurrentBlueprint())}
                 >
-                  <Cpu size={13} /> Adopt &amp; Provision Live Device
+                  <Cpu size={13} /> Adopt &amp; Provision New MCU
                 </button>
               )}
             </div>
           </div>
+
+          {/* Saved Local & Community Projects Library Drawer */}
+          {libraryOpen && (
+            <div
+              style={{
+                borderTop: '1px solid var(--border)',
+                paddingTop: 10,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <div className="window-pills">
+                  <button
+                    type="button"
+                    className={`window-pill ${libraryTab === 'local' ? 'active' : ''}`}
+                    onClick={() => setLibraryTab('local')}
+                  >
+                    <HardDrive size={11} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                    Saved Local Projects ({localProjects.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`window-pill ${libraryTab === 'community' ? 'active' : ''}`}
+                    onClick={() => setLibraryTab('community')}
+                  >
+                    <Globe size={11} style={{ marginRight: 4, verticalAlign: 'middle' }} />
+                    Community Hub ({communityProjects.length})
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', gap: 6, flex: 1, minWidth: 200, maxWidth: 340 }}>
+                  <input
+                    className="input"
+                    style={{ flex: 1, fontSize: 11.5 }}
+                    placeholder="Filter saved or community projects..."
+                    value={librarySearch}
+                    onChange={(e) => setLibrarySearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') loadProjectLibrary(e.currentTarget.value);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={loadingLibrary}
+                    onClick={() => loadProjectLibrary()}
+                  >
+                    <RefreshCw size={12} />
+                  </button>
+                </div>
+              </div>
+
+              {libraryTab === 'community' && (
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  Community Registry: <code className="mono">{libraryHubUrl}</code>
+                  {libraryRemoteErr && (
+                    <span style={{ color: 'var(--amber-text)', marginLeft: 8 }}>
+                      ({libraryRemoteErr})
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {loadingLibrary ? (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '12px 0' }}>
+                  Loading projects…
+                </div>
+              ) : (libraryTab === 'local' ? localProjects : communityProjects).length === 0 ? (
+                <div className="callout" style={{ fontSize: 11.5 }}>
+                  {libraryTab === 'local'
+                    ? 'No locally saved projects yet. Build a project below and click "Save Locally (This Server Only)" in Step 5.'
+                    : 'No community projects matched your search yet.'}
+                </div>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 310px), 1fr))', gap: 8, maxHeight: 280, overflowY: 'auto' }}>
+                  {(libraryTab === 'local' ? localProjects : communityProjects).map((sub) => {
+                    const bp = sub.payload?.device_blueprint as DeviceBlueprint | undefined;
+                    const cParts = Array.isArray(sub.payload?.custom_parts)
+                      ? (sub.payload.custom_parts as CatalogHardware[])
+                      : [];
+                    return (
+                      <div
+                        key={sub.id}
+                        style={{
+                          border: '1px solid var(--border)',
+                          borderRadius: 'var(--radius-sm)',
+                          padding: 9,
+                          background: 'var(--bg-surface)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6,
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 12.5, fontWeight: 700 }}>{sub.title}</div>
+                            <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                              <span className="mono">{getBoardProfile(sub.board_type).short_name}</span> ·{' '}
+                              {bp?.components?.length ?? 0} part(s) · {sub.category}
+                            </div>
+                          </div>
+                          <span
+                            className="tag mono"
+                            style={{
+                              fontSize: 9.2,
+                              color: sub.status === 'local' ? 'var(--accent)' : 'var(--emerald)',
+                              borderColor: sub.status === 'local' ? 'var(--accent-border)' : 'var(--emerald)',
+                            }}
+                          >
+                            {sub.status === 'local' ? 'LOCAL ONLY' : sub.status.toUpperCase()}
+                          </span>
+                        </div>
+                        {sub.summary && (
+                          <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                            {sub.summary.slice(0, 120)}{sub.summary.length > 120 ? '…' : ''}
+                          </div>
+                        )}
+                        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 'auto' }}>
+                          {onLoadSubmission && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-primary"
+                              onClick={() => {
+                                onLoadSubmission(sub);
+                                setLibraryOpen(false);
+                              }}
+                            >
+                              <FolderOpen size={11} /> Open in Builder
+                            </button>
+                          )}
+                          {bp && onApplyToAdoptedMcu && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-emerald"
+                              onClick={() =>
+                                onApplyToAdoptedMcu({
+                                  blueprint: bp,
+                                  customParts: cParts,
+                                  submission: sub,
+                                })
+                              }
+                            >
+                              <Zap size={11} /> Apply to MCU
+                            </button>
+                          )}
+                          {libraryTab === 'local' && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              title="Delete locally saved project"
+                              onClick={() => handleDeleteSavedProject(sub.id)}
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Step 1: Pick Main Controller & Companion MCU(s) + Separate Code Import Boxes */}
@@ -3682,17 +3963,18 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
           </div>
         </div>
 
-        {/* Step 5: Share Finished Project & Promote Custom Parts to Global Catalog */}
+        {/* Step 5: Save Locally or Share Finished Project to Community Hub (mcuhive.net) */}
         <div className="comp-card" style={{ gap: 10 }}>
           <strong style={{ fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Share2 size={14} color="var(--accent)" /> 5. Share Finished Project &amp; Grow the Global Catalog
+            <Save size={14} color="var(--accent)" /> 5. Save Project Locally or Share to Community Hub (mcuhive.net)
           </strong>
 
           <div className="callout success" style={{ fontSize: 12 }}>
             <ShieldCheck size={14} style={{ verticalAlign: 'middle', marginRight: 6 }} />
-            <strong>Privacy-Safe &amp; Catalog-Expanding:</strong> Hardcoded Wi-Fi passwords, SSIDs, API keys, and tokens in
-            attached main &amp; companion code are automatically scrubbed before upload. Any <strong>custom parts</strong> you
-            authored are bundled and automatically promoted into the global Hardware Catalog when approved/synced!
+            <strong>Local vs. Community Sharing:</strong> Clicking <strong>Save Locally</strong> keeps your project strictly private
+            on this server so you can reload it or apply it to any adopted MCU (nothing is uploaded). Clicking{' '}
+            <strong>Share to Community Hub</strong> scrubs all Wi-Fi passwords, SSIDs, API keys, and tokens before submitting to{' '}
+            <code className="mono">mcuhive.net</code> and promoting bundled custom parts to the global catalog.
           </div>
 
           <div className="form-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
@@ -3763,17 +4045,43 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
                 type="button"
                 className="btn btn-sm"
                 disabled={publishing}
+                title="Save privately on this server only — does NOT upload to mcuhive.net"
                 onClick={() => handlePublishProject('local_only')}
               >
-                Save Locally Only
+                <Save size={12} /> {publishing ? 'Saving…' : 'Save Locally (This Server Only)'}
               </button>
+              {onApplyToAdoptedMcu && parts.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-emerald"
+                  disabled={publishing}
+                  onClick={() => {
+                    const allPartsEverywhere = [...parts, ...companions.flatMap((c) => c.parts)];
+                    const allCustom = [
+                      ...customParts,
+                      ...allPartsEverywhere
+                        .map((pt) => pt.customPart)
+                        .filter((c): c is CatalogHardware => Boolean(c)),
+                    ];
+                    const dedupCustom = Array.from(new Map(allCustom.map((c) => [c.id, c])).values());
+                    onApplyToAdoptedMcu({
+                      blueprint: buildCurrentBlueprint(),
+                      customParts: dedupCustom,
+                      submission: initialSubmission ?? null,
+                    });
+                  }}
+                >
+                  <Zap size={12} /> Apply to Adopted MCU
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-primary"
                 disabled={publishing}
+                title="Scrub secrets and submit to the central MCUHive Community Hub (mcuhive.net)"
                 onClick={() => handlePublishProject('local_and_hub')}
               >
-                <Share2 size={13} /> {publishing ? 'Sharing…' : 'Share Project & Promote Custom Parts'}
+                <Share2 size={13} /> {publishing ? 'Sharing…' : 'Share to Community Hub (mcuhive.net)'}
               </button>
             </div>
           </div>

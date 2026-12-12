@@ -28,6 +28,17 @@ interface SiteSettingsModalProps {
 
 type Mode = 'edit' | 'create' | 'import' | 'reflash_queue';
 
+function defaultHubWsUrl(): string {
+  if (typeof window === 'undefined') return 'ws://localhost:8080/ws/device';
+  if (window.location.protocol === 'https:') {
+    return `wss://${window.location.host}/ws/device`;
+  }
+  if (window.location.port === '5173') {
+    return `ws://${window.location.hostname}:8080/ws/device`;
+  }
+  return `ws://${window.location.host}/ws/device`;
+}
+
 export const SiteSettingsModal: React.FC<SiteSettingsModalProps> = ({
   sites,
   devices,
@@ -47,7 +58,7 @@ export const SiteSettingsModal: React.FC<SiteSettingsModalProps> = ({
   const [wifiSsid, setWifiSsid] = useState('');
   const [wifiPassword, setWifiPassword] = useState('');
   const [clearPassword, setClearPassword] = useState(false);
-  const [serverWsUrl, setServerWsUrl] = useState('ws://192.168.1.100:8080/ws/device');
+  const [serverWsUrl, setServerWsUrl] = useState<string>(() => defaultHubWsUrl());
   const [timezone, setTimezone] = useState('America/New_York');
   const [telemetryMs, setTelemetryMs] = useState(2000);
 
@@ -74,12 +85,7 @@ export const SiteSettingsModal: React.FC<SiteSettingsModalProps> = ({
       setWifiSsid('');
       setWifiPassword('');
       setClearPassword(false);
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const host =
-        window.location.protocol === 'https:'
-          ? window.location.host
-          : `${window.location.hostname}:8080`;
-      setServerWsUrl(`${proto}//${host}/ws/device`);
+      setServerWsUrl(defaultHubWsUrl());
       setTimezone('America/New_York');
       setTelemetryMs(2000);
       return;

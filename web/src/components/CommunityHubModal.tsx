@@ -15,6 +15,7 @@ import {
   UploadCloud,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { api } from '../api';
 import type {
@@ -36,6 +37,7 @@ interface CommunityHubModalProps {
   onClose: () => void;
   onCatalogSynced: () => void;
   onUseProjectBlueprint?: (bp: DeviceBlueprint) => void;
+  onApplyProjectToAdoptedMcu?: (sub: CommunitySubmission, bp: DeviceBlueprint) => void;
   onOpenInProjectBuilder?: (sub: CommunitySubmission) => void;
 }
 
@@ -49,6 +51,7 @@ export const CommunityHubModal: React.FC<CommunityHubModalProps> = ({
   onClose,
   onCatalogSynced,
   onUseProjectBlueprint,
+  onApplyProjectToAdoptedMcu,
   onOpenInProjectBuilder,
 }) => {
   const [tab, setTab] = useState<'browse' | 'submit' | 'moderate'>(initialTab);
@@ -524,6 +527,18 @@ export const CommunityHubModal: React.FC<CommunityHubModalProps> = ({
                               <Sparkles size={12} /> Open &amp; Remap
                             </button>
                           )}
+                          {bp && onApplyProjectToAdoptedMcu && devices.length > 0 && (
+                            <button
+                              className="btn btn-sm btn-emerald"
+                              onClick={() => {
+                                onApplyProjectToAdoptedMcu(sub, bp);
+                                onClose();
+                              }}
+                              title="Apply this project directly onto an already-adopted MCU on your server"
+                            >
+                              <Zap size={12} /> Apply to Adopted MCU
+                            </button>
+                          )}
                           {bp && onUseProjectBlueprint && (
                             <button
                               className="btn btn-sm btn-primary"
@@ -532,7 +547,7 @@ export const CommunityHubModal: React.FC<CommunityHubModalProps> = ({
                                 onClose();
                               }}
                             >
-                              <Cpu size={12} /> Clone &amp; Flash
+                              <Cpu size={12} /> Adopt New MCU
                             </button>
                           )}
                           <button className="btn btn-sm" onClick={() => handleDownloadPack(sub)}>
@@ -713,9 +728,9 @@ export const CommunityHubModal: React.FC<CommunityHubModalProps> = ({
                   className="btn btn-sm"
                   onClick={() => handleSubmit('local_only')}
                   disabled={submitting}
-                  title="Save to this server's local community queue without contacting the central hub"
+                  title="Save privately on this server only — does NOT upload to the Community Hub"
                 >
-                  Save to Local Queue Only
+                  Save Locally Only (Private)
                 </button>
               </div>
 
@@ -767,9 +782,13 @@ export const CommunityHubModal: React.FC<CommunityHubModalProps> = ({
               )}
 
               {submitResult && (
-                <div className={`callout ${submitResult.hub_relay?.ok ? 'success' : ''}`} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div className={`callout ${submitResult.hub_relay?.ok || submitResult.submission.status === 'local' ? 'success' : ''}`} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div>
-                    <strong>Submission Recorded ({submitResult.submission.id})</strong>
+                    <strong>
+                      {submitResult.submission.status === 'local'
+                        ? `Saved Locally (${submitResult.submission.id}) — Not Uploaded to Community Hub`
+                        : `Submission Recorded (${submitResult.submission.id})`}
+                    </strong>
                     <div style={{ fontSize: 12, marginTop: 3 }}>
                       {submitResult.hub_relay?.message}
                     </div>

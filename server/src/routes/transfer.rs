@@ -1,8 +1,10 @@
 use crate::auth::{AuthUser, OwnerUser};
+use crate::boards::get_board_profile;
+use crate::catalog::ensure_pin_guide;
 use crate::models::{
-    ComponentBlueprint, ComponentState, Device, DeviceBlueprint, DeviceComponent,
-    DeviceDiagnostics, DeviceSafetyConfig, EffectivePermissions, ImportSiteRequest, Site,
-    SiteBlueprint, SiteBlueprintMeta,
+    ApplyBlueprintRequest, ComponentBlueprint, ComponentState, Device, DeviceBlueprint,
+    DeviceComponent, DeviceDiagnostics, DeviceSafetyConfig, EffectivePermissions,
+    ImportSiteRequest, PinBinding, Site, SiteBlueprint, SiteBlueprintMeta,
 };
 use crate::protocol::ServerToUiMsg;
 use crate::routes::devices::slugify_id;
@@ -15,7 +17,7 @@ use axum::{
 };
 use chrono::Utc;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -278,4 +280,323 @@ pub async fn import_site(
             "imported_device_count": created_devices.len(),
         })),
     ))
+}
+
+/// Applies a saved local or community `DeviceBlueprint` directly onto an ALREADY-ADOPTED MCU
+/// without losing its device ID, auth token, site, Wi-Fi/WebSocket connection, or map position,
+/// auto-slotting pins onto the target MCU's real board profile and pushing config live over WebSocket!
+pub async fn apply_blueprint_to_device(
+    State(state): State<Arc<AppState>>,
+    AuthUser(user): AuthUser,
+    Path(device_id): Path<String>,
+    Json(req): Json<ApplyBlueprintRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if req.blueprint.components.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Project blueprint has no hardware components to apply." })),
+        ));
+    }
+    let apply_mode = if req.mode.eq_ignore_ascii_case("append") {
+        "append"
+    } else {
+        "replace"
+    };
+
+    let (perm, board_type, dev_name, site_id, existing_components) = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+        let Some(dev) = db
+            .get_device(&device_id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
+        else {
+            return Err((StatusCode::NOT_FOUND, Json(json!({ "error": "Adopted device not found" }))));
+        };
+        let perm = db
+            .effective_device_permissions(&user, &dev.id, &dev.site_id)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+        if !perm.can_configure {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "Configure permission required to apply a project to this MCU" })),
+            ));
+        }
+        (perm, dev.board_type, dev.name, dev.site_id, dev.components)
+    };
+
+    let board = get_board_profile(&board_type);
+    let board_changed = !req.blueprint.board_type.trim().is_empty()
+        && req.blueprint.board_type.trim() != board.id;
+
+    let mut occupied: HashSet<u8> = HashSet::new();
+    if apply_mode == "append" {
+        for ec in &existing_components {
+            for p in &ec.pins {
+                if !matches!(p.mode.as_str(), "i2c_sda" | "i2c_scl") {
+                    occupied.insert(p.gpio);
+                }
+            }
+        }
+    }
+
+    let mut new_components: Vec<DeviceComponent> = Vec::with_capacity(req.blueprint.components.len());
+    let mut remapped_notes: Vec<String> = Vec::new();
+
+    for c_bp in &req.blueprint.components {
+        let mut mapped_pins: Vec<PinBinding> = Vec::with_capacity(c_bp.pins.len());
+        let mut pin_remap_map: HashMap<u8, u8> = HashMap::new();
+
+        for p in &c_bp.pins {
+            let is_i2c = matches!(p.mode.as_str(), "i2c_sda" | "i2c_scl");
+            let is_adc = matches!(p.mode.as_str(), "adc" | "adc_ac_rms" | "adc_4_20ma");
+            let orig_gpio = p.gpio;
+
+            let valid_on_board = board.valid_gpios.contains(&orig_gpio)
+                && (!is_adc || board.adc_gpios.contains(&orig_gpio));
+            let needs_remap = if req.auto_remap_pins {
+                !valid_on_board
+                    || (!is_i2c && occupied.contains(&orig_gpio))
+                    || (board_changed
+                        && matches!(
+                            p.mode.as_str(),
+                            "i2c_sda"
+                                | "i2c_scl"
+                                | "uart_tx"
+                                | "uart_rx"
+                                | "spi_mosi"
+                                | "spi_miso"
+                                | "spi_sck"
+                                | "spi_cs"
+                        ))
+            } else {
+                false
+            };
+
+            let chosen_gpio = if !needs_remap {
+                if !valid_on_board {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": format!(
+                                "Pin GPIO {} ({}) on '{}' is not valid for {}",
+                                orig_gpio, p.mode, c_bp.name, board.name
+                            )
+                        })),
+                    ));
+                }
+                if !is_i2c && occupied.contains(&orig_gpio) {
+                    return Err((
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": format!(
+                                "Pin conflict on GPIO {} while applying '{}'",
+                                orig_gpio, c_bp.name
+                            )
+                        })),
+                    ));
+                }
+                orig_gpio
+            } else if is_i2c {
+                if p.mode == "i2c_sda" {
+                    board.default_i2c_sda
+                } else {
+                    board.default_i2c_scl
+                }
+            } else if is_adc {
+                board
+                    .adc_gpios
+                    .iter()
+                    .copied()
+                    .find(|g| !occupied.contains(g))
+                    .ok_or_else(|| {
+                        (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({
+                                "error": format!(
+                                    "{} does not have enough free ADC pins for '{}' (available ADC pins: {:?})",
+                                    board.name, c_bp.name, board.adc_gpios
+                                )
+                            })),
+                        )
+                    })?
+            } else {
+                let preferred = match p.mode.as_str() {
+                    "uart_tx" => Some(board.default_uart_tx),
+                    "uart_rx" => Some(board.default_uart_rx),
+                    "spi_mosi" => Some(board.default_spi_mosi),
+                    "spi_miso" => Some(board.default_spi_miso),
+                    "spi_sck" => Some(board.default_spi_sck),
+                    "spi_cs" => Some(board.default_spi_cs),
+                    _ => None,
+                };
+                if let Some(pref) = preferred.filter(|g| board.valid_gpios.contains(g) && !occupied.contains(g)) {
+                    pref
+                } else if valid_on_board && !occupied.contains(&orig_gpio) {
+                    orig_gpio
+                } else {
+                    board
+                        .valid_gpios
+                        .iter()
+                        .copied()
+                        .find(|g| !occupied.contains(g))
+                        .ok_or_else(|| {
+                            (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({
+                                    "error": format!(
+                                        "{} does not have enough free GPIO pins for '{}'",
+                                        board.name, c_bp.name
+                                    )
+                                })),
+                            )
+                        })?
+                }
+            };
+
+            if chosen_gpio != orig_gpio {
+                pin_remap_map.insert(orig_gpio, chosen_gpio);
+                remapped_notes.push(format!(
+                    "{} ({}): GPIO {} -> GPIO {}",
+                    c_bp.name, p.role, orig_gpio, chosen_gpio
+                ));
+            }
+            if !is_i2c {
+                occupied.insert(chosen_gpio);
+            }
+            let mut next_pin = p.clone();
+            next_pin.gpio = chosen_gpio;
+            mapped_pins.push(next_pin);
+        }
+
+        let mapped_inline = c_bp
+            .inline_components
+            .iter()
+            .cloned()
+            .map(|mut inl| {
+                if let Some(old_g) = inl.gpio {
+                    if let Some(&new_g) = pin_remap_map.get(&old_g) {
+                        inl.gpio = Some(new_g);
+                    }
+                }
+                inl
+            })
+            .collect();
+
+        new_components.push(DeviceComponent {
+            id: format!("cmp-{}", &Uuid::new_v4().simple().to_string()[..8]),
+            device_id: device_id.clone(),
+            catalog_id: c_bp.catalog_id.clone(),
+            name: c_bp.name.clone(),
+            hardware_label: c_bp.hardware_label.clone(),
+            kind: c_bp.kind.clone(),
+            pins: mapped_pins,
+            config: c_bp.config.clone(),
+            state: ComponentState {
+                value: c_bp.default_setpoint,
+                setpoint: c_bp.default_setpoint,
+                secondary_unit: c_bp.secondary_unit.clone(),
+                ..Default::default()
+            },
+            inline_components: mapped_inline,
+        });
+    }
+
+    let (replaced_count, imported_custom_count) = {
+        let db = state
+            .db
+            .lock()
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+
+        let mut custom_count = 0usize;
+        for mut cp in req.custom_parts {
+            ensure_pin_guide(&mut cp);
+            if db.upsert_custom_catalog_item(&cp).is_ok() {
+                custom_count += 1;
+            }
+        }
+
+        let replaced = if apply_mode == "replace" {
+            db.delete_all_device_components(&device_id)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?
+        } else {
+            0
+        };
+
+        for comp in &new_components {
+            db.upsert_component(comp)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+        }
+
+        if req.apply_notes && !req.blueprint.notes.trim().is_empty() {
+            let _ = db.update_device_meta(
+                &device_id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(req.blueprint.notes.trim()),
+                req.blueprint.telemetry_interval_ms,
+            );
+        }
+        if req.apply_safety {
+            if let Some(ref safety) = req.blueprint.safety {
+                let _ = db.update_device_safety(&device_id, safety);
+            }
+        }
+
+        (replaced, custom_count)
+    };
+
+    // Immediately push updated hardware, pin bindings, handshakes & SPI Slave rules to online MCU
+    state.push_config_to_device(&device_id).await;
+
+    let mut device = state
+        .get_enriched_device(&device_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))))?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({ "error": "Device not found" }))))?;
+    device.permissions = perm;
+
+    state.broadcast_ui(ServerToUiMsg::DeviceUpdated {
+        device: device.clone(),
+    });
+
+    state.record_audit(
+        Some(&site_id),
+        Some(&device.id),
+        Some(&user.id),
+        &user.display_name,
+        "hardware",
+        "apply_blueprint",
+        &format!(
+            "Applied project '{}' ({} component(s), mode={}) to adopted MCU {}",
+            req.blueprint.name,
+            new_components.len(),
+            apply_mode,
+            dev_name
+        ),
+        json!({
+            "blueprint_name": req.blueprint.name,
+            "mode": apply_mode,
+            "applied_count": new_components.len(),
+            "replaced_count": replaced_count,
+            "remapped_notes": remapped_notes,
+            "pushed_live": device.online,
+        }),
+    );
+
+    let pushed_live = device.online;
+    Ok(Json(json!({
+        "ok": true,
+        "device": device,
+        "applied_count": new_components.len(),
+        "replaced_count": replaced_count,
+        "imported_custom_count": imported_custom_count,
+        "remapped_notes": remapped_notes,
+        "pushed_live": pushed_live,
+    })))
 }

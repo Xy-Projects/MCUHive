@@ -1114,6 +1114,30 @@ pub struct ImportSiteRequest {
     pub server_ws_url: Option<String>,
 }
 
+fn default_apply_mode() -> String {
+    "replace".to_string()
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApplyBlueprintRequest {
+    pub blueprint: DeviceBlueprint,
+    /// "replace" replaces existing components on the target adopted MCU; "append" adds alongside them
+    #[serde(default = "default_apply_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub custom_parts: Vec<CatalogHardware>,
+    #[serde(default = "default_true_bool")]
+    pub auto_remap_pins: bool,
+    #[serde(default = "default_true_bool")]
+    pub apply_notes: bool,
+    #[serde(default)]
+    pub apply_safety: bool,
+}
+
 // ======================== PHASE 3 HARDWARE TOOLS DTOs ========================
 
 #[derive(Debug, Deserialize)]

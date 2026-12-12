@@ -91,7 +91,9 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
   const defaultServerWsUrl =
     window.location.protocol === 'https:'
       ? `wss://${window.location.host}/ws/device`
-      : `ws://${window.location.hostname}:8080/ws/device`;
+      : window.location.port === '5173'
+        ? `ws://${window.location.hostname}:8080/ws/device`
+        : `ws://${window.location.host}/ws/device`;
   const [serverWsUrl, setServerWsUrl] = useState(
     initialSite?.server_ws_url || defaultServerWsUrl,
   );

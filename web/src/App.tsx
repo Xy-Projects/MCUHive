@@ -20,6 +20,7 @@ import {
 import { api, connectUiWebSocket } from './api';
 import { AdminUsersModal } from './components/AdminUsersModal';
 import { AlertsAuditView } from './components/AlertsAuditView';
+import { ApplyProjectModal } from './components/ApplyProjectModal';
 import { AuthScreen } from './components/AuthScreen';
 import { AutomationView } from './components/AutomationView';
 import { CatalogView } from './components/CatalogView';
@@ -111,6 +112,12 @@ export default function App() {
   const [catalogRefreshSeq, setCatalogRefreshSeq] = useState(0);
   const [catalogFocus, setCatalogFocus] = useState<{ id: string; query: string; seq: number } | null>(null);
   const [builderSeed, setBuilderSeed] = useState<CommunitySubmission | null>(null);
+  const [applyProjectModal, setApplyProjectModal] = useState<{
+    deviceId?: string | null;
+    blueprint?: DeviceBlueprint | null;
+    submission?: CommunitySubmission | null;
+    customParts?: CatalogHardware[];
+  } | null>(null);
   const [validGpios, setValidGpios] = useState<number[]>([]);
 
   const handleInspectCatalogPart = useCallback((catalogId: string, label?: string) => {
@@ -865,6 +872,7 @@ export default function App() {
                     setReplaceTarget(dev);
                     setShowProvision(true);
                   }}
+                  onApplyProject={(dev) => setApplyProjectModal({ deviceId: dev.id })}
                   onShareDeviceBuild={(dev) =>
                     setCommunityModal({ tab: 'submit', deviceId: dev.id })
                   }
@@ -897,6 +905,7 @@ export default function App() {
                   setReplaceTarget(dev);
                   setShowProvision(true);
                 }}
+                onApplyProject={(dev) => setApplyProjectModal({ deviceId: dev.id })}
                 onShareDeviceBuild={(dev) =>
                   setCommunityModal({ tab: 'submit', deviceId: dev.id })
                 }
@@ -1033,9 +1042,19 @@ export default function App() {
           <ProjectBuilderView
             key={builderSeed?.id ?? 'default-builder'}
             validGpios={validGpios}
+            devices={devices}
             initialSubmission={builderSeed}
             onRefreshCatalog={refreshCatalog}
             onInspectCatalogPart={handleInspectCatalogPart}
+            onLoadSubmission={(sub) => setBuilderSeed(sub)}
+            onApplyToAdoptedMcu={(opts) =>
+              setApplyProjectModal({
+                deviceId: selectedDevice?.id ?? devices[0]?.id ?? null,
+                blueprint: opts.blueprint,
+                customParts: opts.customParts,
+                submission: opts.submission ?? null,
+              })
+            }
             onCloneToProvision={(bp) => {
               setReplaceTarget(null);
               setProvisionBlueprint(bp);
@@ -1194,9 +1213,49 @@ export default function App() {
             setProvisionBlueprint(bp);
             setShowProvision(true);
           }}
+          onApplyProjectToAdoptedMcu={(sub, bp) => {
+            setApplyProjectModal({
+              deviceId: selectedDevice?.id ?? devices[0]?.id ?? null,
+              blueprint: bp,
+              submission: sub,
+              customParts: Array.isArray(sub.payload?.custom_parts)
+                ? (sub.payload.custom_parts as CatalogHardware[])
+                : [],
+            });
+          }}
           onOpenInProjectBuilder={(sub) => {
             setBuilderSeed(sub);
             setTab('builder');
+          }}
+        />
+      )}
+
+      {applyProjectModal && (
+        <ApplyProjectModal
+          devices={devices}
+          initialDeviceId={applyProjectModal.deviceId ?? null}
+          initialBlueprint={applyProjectModal.blueprint ?? null}
+          initialSubmission={applyProjectModal.submission ?? null}
+          initialCustomParts={applyProjectModal.customParts ?? []}
+          onClose={() => setApplyProjectModal(null)}
+          onDeviceUpdated={(updated) => {
+            setDevices((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+            refreshCatalog();
+          }}
+          onOpenInProjectBuilder={(sub) => {
+            setBuilderSeed(sub);
+            setTab('builder');
+          }}
+          onAdoptNewMcu={(bp) => {
+            setReplaceTarget(null);
+            setProvisionBlueprint(bp);
+            setShowProvision(true);
+          }}
+          onViewDeviceOnMap={(dev) => {
+            setActiveSiteId(dev.site_id);
+            setSelectedId(dev.id);
+            setTab('map');
+            setSidebarCollapsed(false);
           }}
         />
       )}
