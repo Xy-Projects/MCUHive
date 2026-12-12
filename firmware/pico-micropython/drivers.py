@@ -1,4 +1,4 @@
-# MCUHive MicroPython Driver Suite (0.9.4-mpy)
+# MCUHive MicroPython Driver Suite (0.9.5-mpy)
 # Partitioned into <=4 KB `# ===DRV:<name>===` sections so RP2040 compiles ONLY
 # the active sensor's section (~8 KB peak RAM) instead of all 30+ KB after TLS!
 import math
@@ -1520,11 +1520,12 @@ def _spi_slave_service_py(cfg, rmeta, rblob, stats):
         else:
             sp += 1
     stats[0] += 1; stats[5] = rxc
-    m[rb + 0x2000] = rbit
-    m[rb + 0x3000] = rbit
-    while (m[rb + 0x08] & rbit) == 0:
-        pass
-    m[sb] = cfg[3]; m[sb + 0x10] = cfg[4]; m[sb + 0x04] = 0x06
+    if cfg[9]:
+        m[rb + 0x2000] = rbit
+        m[rb + 0x3000] = rbit
+        while (m[rb + 0x08] & rbit) == 0:
+            pass
+        m[sb] = cfg[3]; m[sb + 0x10] = cfg[4]; m[sb + 0x04] = 0x06
 
 
 def _mk_viper_spi_svc():
@@ -1579,19 +1580,20 @@ def _mk_viper_spi_svc():
                 else:
                     sp += 1
             stats[0] = stats[0] + 1; stats[5] = uint(rxc)
-            rb = uint(cfg[1]); rbit = uint(cfg[2])
-            ptr32(rb + 0x2000)[0] = rbit
-            ptr32(rb + 0x3000)[0] = rbit
-            rdone = ptr32(rb + 0x08)
-            while (rdone[0] & rbit) == 0:
-                pass
-            spi[0] = cfg[3]; spi[4] = cfg[4]; spi[1] = 0x06
+            if cfg[9] != 0:
+                rb = uint(cfg[1]); rbit = uint(cfg[2])
+                ptr32(rb + 0x2000)[0] = rbit
+                ptr32(rb + 0x3000)[0] = rbit
+                rdone = ptr32(rb + 0x08)
+                while (rdone[0] & rbit) == 0:
+                    pass
+                spi[0] = cfg[3]; spi[4] = cfg[4]; spi[1] = 0x06
         return _svc
     except Exception:
         return _spi_slave_service_py
 
 
-# ===DRV:hs_spi_slave===
+# ===DRV:hs_spi_gen===
 def _parse_spi_hex(s):
     if not s:
         return b""
@@ -1613,77 +1615,69 @@ def _parse_spi_hex(s):
     return bytes(out)
 
 
-def start_rp2_spi_slave(pins, slave_cfg):
-    import array, os
-    if not slave_cfg or not slave_cfg.get("enabled"):
-        return None
-    pm = {b.get("mode"): int(b["gpio"]) for b in (pins or [])}
-    sck, mosi, miso, cs = pm.get("spi_sck"), pm.get("spi_mosi"), pm.get("spi_miso"), pm.get("spi_cs")
-    if None in (sck, mosi, miso, cs):
-        return {"ok": False, "error": "Bind spi_sck, spi_mosi, spi_miso, and spi_cs pins for SPI Slave mode"}
-    s0 = ((0, 4, 16, 20), (1, 5, 17, 21), (2, 6, 18), (3, 7, 19))
-    s1 = ((8, 12), (9, 13), (10, 14), (11, 15))
-    if sck in s0[2] and mosi in s0[0] and miso in s0[3] and cs in s0[1]:
-        sid = 0
-    elif sck in s1[2] and mosi in s1[0] and miso in s1[3] and cs in s1[1]:
-        sid = 1
+def _build_lut_resp(r, rng_box=None, mix_override=None):
+    tlen = min(1024, max(1, int(r.get("total_length") or 128)))
+    buf = bytearray(tlen)
+    if rng_box is not None and rng_box[0]:
+        rng = rng_box[0]
     else:
-        return {"ok": False, "error": "RP2040/RP2350 SPI{} slave pins invalid (SPI0: MOSI=0/4/16/20 CS=1/5/17/21 SCK=2/6/18 MISO=3/7/19; SPI1: MOSI=8/12 CS=9/13 SCK=10/14 MISO=11/15)".format(0 if sck in s0[2] else 1)}
-    mstr = os.uname().machine.lower()
-    rp2350 = ("rp2350" in mstr) or ("pico 2" in mstr)
-    sbase = (0x40080000 + sid * 0x8000) if rp2350 else (0x4003C000 + sid * 0x4000)
-    rbase = 0x40020000 if rp2350 else 0x4000C000
-    rbit = 1 << ((18 if rp2350 else 16) + sid)
-    iobank = 0x40028000 if rp2350 else 0x40014000
+        try:
+            seed = int(str(r.get("rng_seed_hex") or "0xA53C91E7").strip(), 0) & 0xFFFFFFFF
+        except Exception:
+            seed = 0xA53C91E7
+        mix = bool(r.get("rng_mix_time", True)) if mix_override is None else bool(mix_override)
+        if mix:
+            t_us = time.ticks_us() if hasattr(time, "ticks_us") else int(time.time() * 1000000)
+            seed = (seed ^ (t_us & 0xFFFFFFFF)) & 0xFFFFFFFF
+        rng = seed or 0xA53C91E7
+    rs = max(0, min(tlen, int(r.get("random_start") if r.get("random_start") is not None else 64)))
+    re = max(rs, min(tlen, int(r.get("random_end") if r.get("random_end") is not None else tlen)))
+    for i in range(rs, re):
+        rng = (rng ^ ((rng << 13) & 0xFFFFFFFF)) & 0xFFFFFFFF
+        rng = (rng ^ (rng >> 17)) & 0xFFFFFFFF
+        rng = (rng ^ ((rng << 5) & 0xFFFFFFFF)) & 0xFFFFFFFF
+        buf[i] = rng & 0xFF
+    if rng_box is not None:
+        rng_box[0] = rng or 0xA53C91E7
+    lut = _parse_spi_hex(r.get("lut_hex"))
+    if lut:
+        ll = len(lut)
+        cs = max(0, min(tlen, int(r.get("calc_start") if r.get("calc_start") is not None else 3)))
+        ce = max(cs, min(tlen, int(r.get("calc_end") if r.get("calc_end") is not None else rs)))
+        soff = int(r.get("calc_source_offset") if r.get("calc_source_offset") is not None else 64)
+        op = (r.get("calc_index_op") or "add_i").lower()
+        for i in range(cs, ce):
+            si = i + soff
+            sv = buf[si] if 0 <= si < tlen else 0
+            if op == "xor_i":
+                idx = (sv ^ i) & 0xFF
+            elif op == "sub_i":
+                idx = (sv - i) & 0xFF
+            elif op == "direct":
+                idx = sv & 0xFF
+            else:
+                idx = (sv + i) & 0xFF
+            buf[i] = lut[idx % ll]
+    hdr = _parse_spi_hex(r.get("header_hex"))
+    hoff = max(0, min(tlen, int(r.get("header_offset") or 0)))
+    for k, hb in enumerate(hdr):
+        if hoff + k < tlen:
+            buf[hoff + k] = hb
+    return bytes(buf)
 
-    idle_b = (_parse_spi_hex(slave_cfg.get("idle_byte_hex") or "0x00") or b"\x00")[0]
-    mode = int(slave_cfg.get("spi_mode") or 0) & 3
-    cs_al = bool(slave_cfg.get("cs_active_low", True))
-    max_ms = min(500, max(5, int(slave_cfg.get("max_transaction_ms") or 50)))
 
-    rmeta_l, rblob = [], bytearray()
-    for r in (slave_cfg.get("rules") or []):
-        if r.get("enabled") is False: continue
-        cb = _parse_spi_hex(r.get("command_hex"))
-        if not cb: continue
-        rb = _parse_spi_hex(r.get("response_hex"))
-        df = (_parse_spi_hex(r.get("dummy_fill_hex")) or bytes([idle_b]))[0]
-        off = len(rblob)
-        rblob.extend(rb)
-        rmeta_l.extend((cb[0], min(65535, max(0, int(r.get("dummy_bytes") or 0))), df, off, len(rb)))
-    nr = len(rmeta_l) // 5
-    rmeta = array.array("H", rmeta_l or [0, 0, 0, 0, 0])
-    if not rblob: rblob.append(0)
-    stats = array.array("I", [0] * 14)
-
-    # In RP2040/RP2350 slave mode: SPIx TX = Slave MISO, SPIx RX = Slave MOSI
-    spi_obj = machine.SPI(sid, baudrate=1000000, polarity=(mode >> 1) & 1, phase=mode & 1, bits=8, sck=machine.Pin(sck), mosi=machine.Pin(miso), miso=machine.Pin(mosi))
-    m = machine.mem32
-    m[sbase + 0x04] = 0
-    cr0 = m[sbase]
-    cpsr = m[sbase + 0x10] or 2
-    m[sbase + 0x10] = cpsr
-    m[sbase + 0x04] = 0x04
-    m[sbase + 0x04] = 0x06
-    while m[sbase + 0x0C] & 4:
-        _ = m[sbase + 0x08]
-
-    cs_p = machine.Pin(cs, machine.Pin.IN, machine.Pin.PULL_UP if cs_al else getattr(machine.Pin, "PULL_DOWN", None))
-    cfg = array.array("I", [sbase, rbase, rbit, cr0, cpsr, 1 << cs, 0 if cs_al else (1 << cs), nr, max_ms * 12000])
-    svc = _mk_viper_spi_svc()
-
-    def _irq(_p):
-        svc(cfg, rmeta, rblob, stats)
-
-    trig = machine.Pin.IRQ_FALLING if cs_al else machine.Pin.IRQ_RISING
-    try:
-        cs_p.irq(trigger=trig, handler=_irq, hard=True)
-    except TypeError:
-        cs_p.irq(trigger=trig, handler=_irq)
-    # Route CSn pad to SPIx peripheral while keeping GPIO input & IRQ active
-    ctrl_a = iobank + (cs * 8) + 4
-    m[ctrl_a] = (m[ctrl_a] & ~0x1F) | 1
-    return {"ok": True, "spi_id": sid, "mode": mode, "rules": nr, "spi_obj": spi_obj, "cs_pin": cs_p, "stats": stats, "sck": sck, "mosi": mosi, "miso": miso, "cs": cs}
+def refresh_spi_slave(handle):
+    if not handle or not handle.get("ok") or not handle.get("regen"):
+        return
+    txns = int(handle["stats"][0])
+    if txns == handle.get("last_txn", 0):
+        return
+    handle["last_txn"] = txns
+    blob = handle["rblob"]
+    for off, blen, r, rbox in handle["regen"]:
+        nb = _build_lut_resp(r, rbox)
+        for k in range(min(blen, len(nb))):
+            blob[off + k] = nb[k]
 
 
 def read_spi_slave_status(handle):
@@ -1714,3 +1708,87 @@ def stop_rp2_spi_slave(handle):
     if so is not None and hasattr(so, "deinit"):
         try: so.deinit()
         except Exception: pass
+
+
+# ===DRV:hs_spi_slave===
+def start_rp2_spi_slave(pins, slave_cfg):
+    import array, os
+    if not slave_cfg or not slave_cfg.get("enabled"):
+        return None
+    pm = {b.get("mode"): int(b["gpio"]) for b in (pins or [])}
+    sck, mosi, miso, cs = pm.get("spi_sck"), pm.get("spi_mosi"), pm.get("spi_miso"), pm.get("spi_cs")
+    if None in (sck, mosi, miso, cs):
+        return {"ok": False, "error": "Bind spi_sck, spi_mosi, spi_miso, and spi_cs pins for SPI Slave mode"}
+    s0 = ((0, 4, 16, 20), (1, 5, 17, 21), (2, 6, 18), (3, 7, 19))
+    s1 = ((8, 12), (9, 13), (10, 14), (11, 15))
+    if sck in s0[2] and mosi in s0[0] and miso in s0[3] and cs in s0[1]:
+        sid = 0
+    elif sck in s1[2] and mosi in s1[0] and miso in s1[3] and cs in s1[1]:
+        sid = 1
+    else:
+        return {"ok": False, "error": "RP2040/RP2350 SPI{} slave pins invalid (SPI0: MOSI=0/4/16/20 CS=1/5/17/21 SCK=2/6/18 MISO=3/7/19; SPI1: MOSI=8/12 CS=9/13 SCK=10/14 MISO=11/15)".format(0 if sck in s0[2] else 1)}
+    mstr = os.uname().machine.lower()
+    rp2350 = ("rp2350" in mstr) or ("pico 2" in mstr)
+    sbase = (0x40080000 + sid * 0x8000) if rp2350 else (0x4003C000 + sid * 0x4000)
+    rbase = 0x40020000 if rp2350 else 0x4000C000
+    rbit = 1 << ((18 if rp2350 else 16) + sid)
+    iobank = 0x40028000 if rp2350 else 0x40014000
+
+    idle_b = (_parse_spi_hex(slave_cfg.get("idle_byte_hex") or "0x00") or b"\x00")[0]
+    mode = int(slave_cfg.get("spi_mode") or 0) & 3
+    baud = min(10000000, max(10000, int(slave_cfg.get("spi_baud_hz") or 1000000)))
+    fb = machine.SPI.LSB if (slave_cfg.get("bit_order") or "msb").lower() == "lsb" else machine.SPI.MSB
+    cs_al = bool(slave_cfg.get("cs_active_low", True))
+    rst_fifo = 1 if slave_cfg.get("reset_fifo_on_cs_high", True) else 0
+    max_ms = min(500, max(5, int(slave_cfg.get("max_transaction_ms") or 50)))
+
+    rmeta_l, rblob, regen = [], bytearray(), []
+    for r in (slave_cfg.get("rules") or []):
+        if r.get("enabled") is False: continue
+        cb = _parse_spi_hex(r.get("command_hex"))
+        if not cb: continue
+        if (r.get("response_mode") or "static").lower() == "lut_random":
+            rbox = [0]
+            rb = _build_lut_resp(r, rbox)
+        else:
+            rbox = None
+            rb = _parse_spi_hex(r.get("response_hex"))
+        df = (_parse_spi_hex(r.get("dummy_fill_hex")) or bytes([idle_b]))[0]
+        off = len(rblob)
+        rblob.extend(rb)
+        if rbox is not None and (r.get("rng_regen_policy") or "on_init").lower() == "per_transaction":
+            regen.append((off, len(rb), r, rbox))
+        rmeta_l.extend((cb[0], min(65535, max(0, int(r.get("dummy_bytes") or 0))), df, off, len(rb)))
+    nr = len(rmeta_l) // 5
+    rmeta = array.array("H", rmeta_l or [0, 0, 0, 0, 0])
+    if not rblob: rblob.append(0)
+    stats = array.array("I", [0] * 14)
+
+    # In RP2040/RP2350 slave mode: SPIx TX = Slave MISO, SPIx RX = Slave MOSI
+    spi_obj = machine.SPI(sid, baudrate=baud, polarity=(mode >> 1) & 1, phase=mode & 1, bits=8, firstbit=fb, sck=machine.Pin(sck), mosi=machine.Pin(miso), miso=machine.Pin(mosi))
+    m = machine.mem32
+    m[sbase + 0x04] = 0
+    cr0 = m[sbase]
+    cpsr = m[sbase + 0x10] or 2
+    m[sbase + 0x10] = cpsr
+    m[sbase + 0x04] = 0x04
+    m[sbase + 0x04] = 0x06
+    while m[sbase + 0x0C] & 4:
+        _ = m[sbase + 0x08]
+
+    cs_p = machine.Pin(cs, machine.Pin.IN, machine.Pin.PULL_UP if cs_al else getattr(machine.Pin, "PULL_DOWN", None))
+    cfg = array.array("I", [sbase, rbase, rbit, cr0, cpsr, 1 << cs, 0 if cs_al else (1 << cs), nr, max_ms * 12000, rst_fifo])
+    svc = _mk_viper_spi_svc()
+
+    def _irq(_p):
+        svc(cfg, rmeta, rblob, stats)
+
+    trig = machine.Pin.IRQ_FALLING if cs_al else machine.Pin.IRQ_RISING
+    try:
+        cs_p.irq(trigger=trig, handler=_irq, hard=True)
+    except TypeError:
+        cs_p.irq(trigger=trig, handler=_irq)
+    # Route CSn pad to SPIx peripheral while keeping GPIO input & IRQ active
+    ctrl_a = iobank + (cs * 8) + 4
+    m[ctrl_a] = (m[ctrl_a] & ~0x1F) | 1
+    return {"ok": True, "spi_id": sid, "mode": mode, "rules": nr, "spi_obj": spi_obj, "cs_pin": cs_p, "stats": stats, "rblob": rblob, "regen": regen, "last_txn": 0, "sck": sck, "mosi": mosi, "miso": miso, "cs": cs}

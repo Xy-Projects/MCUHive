@@ -355,17 +355,59 @@ pub struct SpiSlaveRule {
     /// Friendly rule name (e.g. "Status Query", "Security Auth")
     #[serde(default)]
     pub name: String,
-    /// Incoming command opcode byte(s) from the SPI master (e.g. "0x05" or "hex:A1")
+    /// Incoming command opcode byte(s) from the SPI master (e.g. "0xD7" or "0x77")
     pub command_hex: String,
-    /// Number of dummy fill bytes shifted out after receiving the command before response_hex starts
+    /// Number of dummy fill bytes shifted out after receiving the command before response starts
     #[serde(default)]
     pub dummy_bytes: u16,
-    /// Optional fill byte for dummy lead-in cycles (defaults to SpiSlaveConfig.idle_byte, usually 0x00)
+    /// Optional fill byte for dummy lead-in cycles (defaults to SpiSlaveConfig.idle_byte_hex, usually 0x00)
     #[serde(default)]
     pub dummy_fill_hex: Option<String>,
-    /// Response payload bytes shifted out on MISO (supports hex bytes or C-style 0x.. lists)
+    /// "static" (default fixed response_hex) | "lut_random" (xorshift32 PRNG + LUT computed buffer + header overlay)
+    #[serde(default)]
+    pub response_mode: Option<String>,
+    /// Response payload bytes shifted out on MISO when response_mode="static"
     #[serde(default)]
     pub response_hex: String,
+    /// Total generated response buffer size in bytes when response_mode="lut_random" (e.g. 128)
+    #[serde(default)]
+    pub total_length: Option<u16>,
+    /// Fixed header bytes overlaid onto the generated buffer (e.g. "9A 2F 21")
+    #[serde(default)]
+    pub header_hex: Option<String>,
+    /// Byte offset where header_hex is placed (default 0)
+    #[serde(default)]
+    pub header_offset: Option<u16>,
+    /// Start index (inclusive) of xorshift32 PRNG bytes (e.g. 64)
+    #[serde(default)]
+    pub random_start: Option<u16>,
+    /// End index (exclusive) of xorshift32 PRNG bytes (e.g. 128)
+    #[serde(default)]
+    pub random_end: Option<u16>,
+    /// 32-bit xorshift32 initial seed in hex (e.g. "0xA53C91E7")
+    #[serde(default)]
+    pub rng_seed_hex: Option<String>,
+    /// XOR rng_seed with hardware microsecond timer (time_us_32 / ticks_us) on init
+    #[serde(default = "default_true")]
+    pub rng_mix_time: bool,
+    /// When to generate/re-seed dynamic buffer: "on_init" (default) | "per_transaction"
+    #[serde(default)]
+    pub rng_regen_policy: Option<String>,
+    /// Start index (inclusive) of LUT-computed bytes (e.g. 3)
+    #[serde(default)]
+    pub calc_start: Option<u16>,
+    /// End index (exclusive) of LUT-computed bytes (e.g. 64)
+    #[serde(default)]
+    pub calc_end: Option<u16>,
+    /// Offset added to i when reading source byte from Response[i + offset] (e.g. 64)
+    #[serde(default)]
+    pub calc_source_offset: Option<i16>,
+    /// Formula mapping (Response[i + offset], i) -> LUT index: "add_i" | "xor_i" | "sub_i" | "direct"
+    #[serde(default)]
+    pub calc_index_op: Option<String>,
+    /// Lookup table / S-box bytes (e.g. 256-byte C array MY_DATA)
+    #[serde(default)]
+    pub lut_hex: Option<String>,
     #[serde(default)]
     pub notes: String,
 }
@@ -377,9 +419,18 @@ pub struct SpiSlaveConfig {
     /// SPI mode 0..=3 (CPOL/CPHA, default 0)
     #[serde(default)]
     pub spi_mode: u8,
+    /// SPI peripheral clock hint in Hz (default 1_000_000)
+    #[serde(default)]
+    pub spi_baud_hz: Option<u32>,
+    /// Bit order: "msb" (default SPI_MSB_FIRST) | "lsb" (SPI_LSB_FIRST)
+    #[serde(default)]
+    pub bit_order: Option<String>,
     /// Chip-select polarity: true = active LOW (standard), false = active HIGH
     #[serde(default = "default_true")]
     pub cs_active_low: bool,
+    /// Reset PL022 hardware TX/RX FIFOs when CS deasserts so next transaction starts byte-aligned (default true)
+    #[serde(default = "default_true")]
+    pub reset_fifo_on_cs_high: bool,
     /// Default fill/idle byte shifted out during dummy cycles (e.g. "0x00" or "0xFF")
     #[serde(default)]
     pub idle_byte_hex: Option<String>,
@@ -396,7 +447,10 @@ impl Default for SpiSlaveConfig {
         Self {
             enabled: false,
             spi_mode: 0,
+            spi_baud_hz: Some(1_000_000),
+            bit_order: Some("msb".to_string()),
             cs_active_low: true,
+            reset_fifo_on_cs_high: true,
             idle_byte_hex: Some("0x00".to_string()),
             max_transaction_ms: Some(50),
             rules: Vec::new(),
@@ -1526,22 +1580,39 @@ mod tests {
             "spi_slave": {
                 "enabled": true,
                 "spi_mode": 0,
+                "spi_baud_hz": 1000000,
+                "bit_order": "msb",
                 "cs_active_low": true,
+                "reset_fifo_on_cs_high": true,
                 "idle_byte_hex": "0x00",
                 "rules": [
                     {
                         "id": "r1",
                         "name": "STATUS",
-                        "command_hex": "0x05",
+                        "command_hex": "0xD7",
                         "dummy_bytes": 0,
-                        "response_hex": "0x01"
+                        "response_hex": "0x8C"
                     },
                     {
                         "id": "r2",
                         "name": "SECURITY",
-                        "command_hex": "0xA0",
+                        "command_hex": "0x77",
                         "dummy_bytes": 3,
-                        "response_hex": "01 02 03 04"
+                        "response_mode": "lut_random",
+                        "response_hex": "",
+                        "total_length": 128,
+                        "header_offset": 0,
+                        "header_hex": "9A 2F 21",
+                        "random_start": 64,
+                        "random_end": 128,
+                        "rng_seed_hex": "0xA53C91E7",
+                        "rng_mix_time": true,
+                        "rng_regen_policy": "on_init",
+                        "calc_start": 3,
+                        "calc_end": 64,
+                        "calc_source_offset": 64,
+                        "calc_index_op": "add_i",
+                        "lut_hex": "00 04 08 0C"
                     }
                 ]
             }
@@ -1549,7 +1620,10 @@ mod tests {
         let slv_cfg: ComponentConfig = serde_json::from_str(slave_json).expect("spi slave config");
         let slv = slv_cfg.spi_slave.expect("spi_slave present");
         assert!(slv.enabled);
+        assert_eq!(slv.spi_baud_hz, Some(1_000_000));
         assert_eq!(slv.rules.len(), 2);
         assert_eq!(slv.rules[1].dummy_bytes, 3);
+        assert_eq!(slv.rules[1].response_mode.as_deref(), Some("lut_random"));
+        assert_eq!(slv.rules[1].calc_source_offset, Some(64));
     }
 }

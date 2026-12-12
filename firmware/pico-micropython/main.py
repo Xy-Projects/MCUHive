@@ -1,4 +1,4 @@
-# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython 0.9.4-mpy)
+# MCUHive Base Agent for Raspberry Pi Pico W / Pico 2 W (MicroPython 0.9.5-mpy)
 # Ultra-low RAM: compiles ONLY the active sensor's <=4 KB section from drivers.py on demand!
 import gc
 import json
@@ -13,7 +13,7 @@ gc.collect()
 from ws_client import WebSocketClient, WebSocketClosed
 gc.collect()
 
-FIRMWARE_VERSION = "0.9.4-mpy"
+FIRMWARE_VERSION = "0.9.5-mpy"
 CONFIG_PATH = "config.json"
 FAILSAFE_PATH = "failsafe.json"
 BOOT_STATE_PATH = "boot_state.json"
@@ -510,8 +510,8 @@ class HardwareManager:
     def _start_spi_slave(self, pins, slv_cfg):
         if not slv_cfg or not slv_cfg.get("enabled"):
             return None
-        if _load_drv("hs_spi_irq") is None:
-            return {"ok": False, "error": "hs_spi_irq load failed"}
+        if _load_drv("hs_spi_irq") is None or _load_drv("hs_spi_gen") is None:
+            return {"ok": False, "error": "hs_spi_irq/gen load failed"}
         fn = _drv_fn("hs_spi_slave", "start_rp2_spi_slave")
         if fn is None:
             return {"ok": False, "error": "hs_spi_slave load failed"}
@@ -526,7 +526,7 @@ class HardwareManager:
         trig = req.get("trigger") or "all"
         grp = req.get("group") or None
         if trig == "spi_slave" or (slv_cfg and slv_cfg.get("enabled") and not steps):
-            st_fn = _drv_fn("hs_spi_slave", "read_spi_slave_status")
+            st_fn = _drv_fn("hs_spi_gen", "read_spi_slave_status")
             hex_fn = _drv_fn("hs_util", "_hs_hex")
             handle = self.spi_slaves.get(cid) if cid else None
             tmp = False
@@ -972,6 +972,13 @@ class HardwareManager:
         if self.hs_periodic_cids:
             for cid in list(self.hs_periodic_cids):
                 self._run_comp_hs(cid, "periodic", wdt=wdt)
+
+        if self.spi_slaves:
+            rfn = _drv_ns.get("refresh_spi_slave")
+            if rfn:
+                for sl in self.spi_slaves.values():
+                    try: rfn(sl)
+                    except Exception: pass
 
         gyro_fn = _drv_ns.get("read_l3g_gyro")
         if gyro_fn is None or not self.i2c_buses:

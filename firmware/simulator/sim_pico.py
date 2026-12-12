@@ -217,6 +217,49 @@ class VirtualPico:
                     out.append(int(tl[k : k + 2], 16) & 0xFF)
         return bytes(out)
 
+    def _build_sim_lut_resp(self, r: dict) -> bytes:
+        tlen = min(1024, max(1, int(r.get("total_length") or 128)))
+        buf = bytearray(tlen)
+        try:
+            seed = int(str(r.get("rng_seed_hex") or "0xA53C91E7").strip(), 0) & 0xFFFFFFFF
+        except Exception:
+            seed = 0xA53C91E7
+        if r.get("rng_mix_time", True):
+            seed = (seed ^ (int(time.monotonic() * 1_000_000) & 0xFFFFFFFF)) & 0xFFFFFFFF
+        rng = seed or 0xA53C91E7
+        rs = max(0, min(tlen, int(r.get("random_start") if r.get("random_start") is not None else 64)))
+        re = max(rs, min(tlen, int(r.get("random_end") if r.get("random_end") is not None else tlen)))
+        for i in range(rs, re):
+            rng = (rng ^ ((rng << 13) & 0xFFFFFFFF)) & 0xFFFFFFFF
+            rng = (rng ^ (rng >> 17)) & 0xFFFFFFFF
+            rng = (rng ^ ((rng << 5) & 0xFFFFFFFF)) & 0xFFFFFFFF
+            buf[i] = rng & 0xFF
+        lut = self._parse_spi_hex(r.get("lut_hex"))
+        if lut:
+            ll = len(lut)
+            cs = max(0, min(tlen, int(r.get("calc_start") if r.get("calc_start") is not None else 3)))
+            ce = max(cs, min(tlen, int(r.get("calc_end") if r.get("calc_end") is not None else rs)))
+            soff = int(r.get("calc_source_offset") if r.get("calc_source_offset") is not None else 64)
+            op = (r.get("calc_index_op") or "add_i").lower()
+            for i in range(cs, ce):
+                si = i + soff
+                sv = buf[si] if 0 <= si < tlen else 0
+                if op == "xor_i":
+                    idx = (sv ^ i) & 0xFF
+                elif op == "sub_i":
+                    idx = (sv - i) & 0xFF
+                elif op == "direct":
+                    idx = sv & 0xFF
+                else:
+                    idx = (sv + i) & 0xFF
+                buf[i] = lut[idx % ll]
+        hdr = self._parse_spi_hex(r.get("header_hex"))
+        hoff = max(0, min(tlen, int(r.get("header_offset") or 0)))
+        for k, hb in enumerate(hdr):
+            if hoff + k < tlen:
+                buf[hoff + k] = hb
+        return bytes(buf)
+
     def _run_sim_spi_slave(self, slv_cfg: dict, pins: list[dict]) -> dict:
         t0 = time.monotonic()
         pm = {p.get("mode"): int(p["gpio"]) for p in (pins or [])}
@@ -231,7 +274,8 @@ class VirtualPico:
                 steps_out.append({"step_id": r.get("id") or f"r-{idx}", "index": idx, "action": "spi_slave_rule", "status": "skipped", "duration_ms": 0, "attempts": 0, "detail": "rule disabled"})
                 continue
             cb = self._parse_spi_hex(r.get("command_hex"))
-            rb = self._parse_spi_hex(r.get("response_hex"))
+            is_lut = (r.get("response_mode") or "static").lower() == "lut_random"
+            rb = self._build_sim_lut_resp(r) if is_lut else self._parse_spi_hex(r.get("response_hex"))
             dum = max(0, int(r.get("dummy_bytes") or 0))
             df = (self._parse_spi_hex(r.get("dummy_fill_hex")) or bytes([idle_b]))[0]
             if not cb:
@@ -245,7 +289,7 @@ class VirtualPico:
                 "status": "ok",
                 "duration_ms": 1,
                 "attempts": 1,
-                "detail": f"CMD 0x{cb[0]:02X} -> {dum} dummy (0x{df:02X}) + {len(rb)}B payload ({len(out_bytes)}B MISO total, sim)",
+                "detail": f"CMD 0x{cb[0]:02X} -> {dum} dummy (0x{df:02X}) + {len(rb)}B {'LUT+PRNG' if is_lut else 'static'} ({len(out_bytes)}B MISO total, sim)",
                 "rx_hex": self._hs_hex(out_bytes),
                 "rx_ascii": self._hs_asc(out_bytes),
             })
@@ -656,7 +700,7 @@ class VirtualPico:
                     "device_id": self.device_id,
                     "token": self.token,
                     "board_type": self.board_type,
-                    "firmware_version": "0.9.4-sim",
+                    "firmware_version": "0.9.5-sim",
                     "ip_address": self.ip,
                     "rssi": -54,
                     "uptime_s": int(time.time() - boot_ts),

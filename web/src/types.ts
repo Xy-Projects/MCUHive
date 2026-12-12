@@ -233,6 +233,10 @@ export interface HandshakeStep {
   notes?: string;
 }
 
+export type SpiSlaveResponseMode = 'static' | 'lut_random';
+export type SpiSlaveIndexOp = 'add_i' | 'xor_i' | 'sub_i' | 'direct';
+export type SpiSlaveRegenPolicy = 'on_init' | 'per_transaction';
+
 export interface SpiSlaveRule {
   id: string;
   enabled?: boolean;
@@ -240,14 +244,31 @@ export interface SpiSlaveRule {
   command_hex: string;
   dummy_bytes: number;
   dummy_fill_hex?: string | null;
+  response_mode?: SpiSlaveResponseMode | null;
   response_hex: string;
+  total_length?: number | null;
+  header_hex?: string | null;
+  header_offset?: number | null;
+  random_start?: number | null;
+  random_end?: number | null;
+  rng_seed_hex?: string | null;
+  rng_mix_time?: boolean;
+  rng_regen_policy?: SpiSlaveRegenPolicy | null;
+  calc_start?: number | null;
+  calc_end?: number | null;
+  calc_source_offset?: number | null;
+  calc_index_op?: SpiSlaveIndexOp | null;
+  lut_hex?: string | null;
   notes?: string;
 }
 
 export interface SpiSlaveConfig {
   enabled: boolean;
   spi_mode: 0 | 1 | 2 | 3;
+  spi_baud_hz?: number | null;
+  bit_order?: 'msb' | 'lsb' | null;
   cs_active_low: boolean;
+  reset_fifo_on_cs_high?: boolean;
   idle_byte_hex?: string | null;
   max_transaction_ms?: number | null;
   rules: SpiSlaveRule[];
