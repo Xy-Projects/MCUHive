@@ -2153,6 +2153,8 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                 pins={pins}
                 serial={config.handshake_serial ?? null}
                 spiSlave={config.spi_slave ?? null}
+                boardType={device.board_type}
+                occupiedGpios={new Set(occupiedGpios.keys())}
                 onChangeSteps={(nextSteps: HandshakeStep[]) =>
                   setConfig((c) => ({ ...c, handshake_steps: nextSteps }))
                 }
@@ -2163,6 +2165,20 @@ export const ComponentWizard: React.FC<ComponentWizardProps> = ({
                   setConfig((c) => ({ ...c, spi_slave: nextSlave }))
                 }
                 onEnsurePins={ensureHandshakePins}
+                onApplyImportedCode={({ pins: nextPins, steps: nextSteps, serial: nextSer, spiSlave: nextSlv }) => {
+                  setPins((prev) => {
+                    const roles = new Set(nextPins.map((p) => p.role));
+                    const gpios = new Set(nextPins.map((p) => p.gpio));
+                    const keep = prev.filter((p) => !roles.has(p.role) && !gpios.has(p.gpio));
+                    return [...nextPins, ...keep];
+                  });
+                  setConfig((c) => ({
+                    ...c,
+                    handshake_steps: nextSteps,
+                    handshake_serial: nextSer ?? c.handshake_serial,
+                    spi_slave: nextSlv ?? c.spi_slave,
+                  }));
+                }}
                 canRunTest={true}
                 deviceOnline={device.online}
                 onRunTest={({ trigger, group }) =>

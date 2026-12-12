@@ -714,29 +714,130 @@ export interface PersonalApiKey {
   created_at: string;
 }
 
+export type BoardAdoptionMode = 'adoptable_wifi' | 'adoptable_bridge' | 'standalone_flashable';
+
+export type BoardFlashMethod =
+  | 'uf2'
+  | 'webserial_mpy'
+  | 'webserial_stk500'
+  | 'webserial_avr109'
+  | 'webserial_updi'
+  | 'webserial_stm32_uart'
+  | 'webserial_esptool'
+  | 'webserial_stcgal'
+  | 'webusb_dfu'
+  | 'webhid_halfkay'
+  | 'daplink_hex'
+  | 'cli_avrdude'
+  | 'cli_pymcuprog'
+  | 'cli_minichlink'
+  | 'cli_wchisp'
+  | 'cli_probe_rs'
+  | 'cli_stm8flash'
+  | 'cli_ipecmd'
+  | 'cli_mspdebug'
+  | 'cli_teensy'
+  | 'linux_script'
+  | string;
+
+export type BoardPinNaming =
+  | 'GP'
+  | 'GPIO'
+  | 'D'
+  | 'PB'
+  | 'PA_PB_PC'
+  | 'RA_RB_RC'
+  | 'P1_P2'
+  | 'P'
+  | 'BCM'
+  | string;
+
 export interface McuBoardProfile {
   id: string;
   name: string;
   short_name: string;
-  family: 'pico' | 'esp32' | 'esp8266' | 'arduino' | 'linux_rpi' | string;
+  family:
+    | 'pico'
+    | 'esp32'
+    | 'esp8266'
+    | 'arduino'
+    | 'linux_rpi'
+    | 'attiny'
+    | 'stm32'
+    | 'ch32v'
+    | 'samd'
+    | 'teensy'
+    | 'nrf52'
+    | 'avr_dx'
+    | 'pic'
+    | 'msp430'
+    | 'stm8'
+    | 'mcs51'
+    | string;
   chip: string;
   logic_voltage_v: number;
   adc_max_v: number;
   adc_bits: number;
   gpio_max_ma: number;
   five_volt_tolerant: boolean;
+  five_volt_tolerant_pins?: number[];
   has_wifi: boolean;
   has_native_dac: boolean;
-  transport: 'wifi_ws' | 'serial_bridge' | 'linux_daemon' | string;
-  firmware_kind: 'pico_mpy' | 'esp_mpy' | 'arduino_wifi' | 'arduino_serial' | 'pico_serial' | 'linux_py' | string;
+  adoption_mode?: BoardAdoptionMode;
+  flash_methods?: BoardFlashMethod[];
+  supports_hw_spi_slave?: boolean;
+  pin_naming?: BoardPinNaming;
+  transport: 'wifi_ws' | 'serial_bridge' | 'linux_daemon' | 'standalone' | string;
+  firmware_kind:
+    | 'pico_mpy'
+    | 'esp_mpy'
+    | 'arduino_wifi'
+    | 'arduino_serial'
+    | 'pico_serial'
+    | 'linux_py'
+    | 'standalone_c'
+    | 'standalone_mpy'
+    | 'standalone_cpy'
+    | string;
   valid_gpios: number[];
   adc_gpios: number[];
   default_i2c_sda: number;
   default_i2c_scl: number;
   default_uart_tx: number;
   default_uart_rx: number;
+  default_spi_mosi?: number;
+  default_spi_miso?: number;
+  default_spi_sck?: number;
+  default_spi_cs?: number;
   power_rails: string[];
   notes: string;
+}
+
+export type ProjectAnnotationKind = 'warning' | 'caution' | 'tip' | 'wiring_note' | 'comment';
+
+export interface ProjectAnnotation {
+  id: string;
+  kind: ProjectAnnotationKind;
+  title: string;
+  body: string;
+  /** Optional component/part name or pin label this annotation applies to */
+  target_ref?: string | null;
+}
+
+export interface ProjectBuilderBundle {
+  schema_version: string;
+  title: string;
+  summary: string;
+  category: string;
+  tags: string[];
+  board_type: string;
+  source_framework?: string | null;
+  source_filename?: string | null;
+  source_code?: string | null;
+  annotations: ProjectAnnotation[];
+  companion_mcu_id?: string | null;
+  device_blueprint: DeviceBlueprint;
+  custom_parts: CatalogHardware[];
 }
 
 export type UiWsMessage =

@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import { getBoardProfile, MCU_BOARDS } from '../mcuBoards';
+import { ADOPTABLE_BOARDS, getBoardProfile, isStandaloneBoard, STANDALONE_BOARDS } from '../mcuBoards';
 import type {
   Device,
   DeviceBlueprint,
@@ -1071,35 +1071,42 @@ export const ProvisionModal: React.FC<ProvisionModalProps> = ({
                   </select>
                 </div>
                 <div className="field">
-                  <label>Board Model (Pico, ESP32, Arduino, Linux RPi)</label>
+                  <label>Board Model (Adoptable Hub Boards — Pico, ESP32, Arduino, Teensy, Linux RPi)</label>
                   <select
                     className="select"
                     value={boardType}
                     onChange={(e) => setBoardType(e.target.value)}
                   >
                     <optgroup label="Raspberry Pi Pico Family (3.3V MicroPython)">
-                      {MCU_BOARDS.filter((b) => b.family === 'pico').map((b) => (
+                      {ADOPTABLE_BOARDS.filter((b) => b.family === 'pico').map((b) => (
                         <option key={b.id} value={b.id}>{b.name}</option>
                       ))}
                     </optgroup>
                     <optgroup label="ESP32 & ESP8266 Family (3.3V MicroPython)">
-                      {MCU_BOARDS.filter((b) => b.family === 'esp32' || b.family === 'esp8266').map((b) => (
+                      {ADOPTABLE_BOARDS.filter((b) => b.family === 'esp32' || b.family === 'esp8266').map((b) => (
                         <option key={b.id} value={b.id}>{b.name}</option>
                       ))}
                     </optgroup>
-                    <optgroup label="Arduino Family (5.0V Native Logic)">
-                      {MCU_BOARDS.filter((b) => b.family === 'arduino').map((b) => (
+                    <optgroup label="Arduino & Teensy Family (Wi-Fi / USB Bridge)">
+                      {ADOPTABLE_BOARDS.filter((b) => b.family === 'arduino' || b.family === 'teensy').map((b) => (
                         <option key={b.id} value={b.id}>{b.name}</option>
                       ))}
                     </optgroup>
                     <optgroup label="Linux Single-Board Computers">
-                      {MCU_BOARDS.filter((b) => b.family === 'linux_rpi').map((b) => (
+                      {ADOPTABLE_BOARDS.filter((b) => b.family === 'linux_rpi').map((b) => (
                         <option key={b.id} value={b.id}>{b.name}</option>
                       ))}
                     </optgroup>
+                    {isStandaloneBoard(boardType) && (
+                      <optgroup label='Standalone ("Flash-and-Forget") MCU'>
+                        {STANDALONE_BOARDS.filter((b) => b.id === boardType).map((b) => (
+                          <option key={b.id} value={b.id}>{b.name}</option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                   <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3 }}>
-                    {getBoardProfile(boardType).notes}
+                    {getBoardProfile(boardType).notes} Looking for a non-adopted &ldquo;flash-and-forget&rdquo; MCU (ATtiny, CH32V003, STM32 Blue/Black Pill, RP2040-Zero, nRF52840, SAMD21, PIC)? Use the <strong>Builder</strong> tab!
                   </div>
                 </div>
               </div>

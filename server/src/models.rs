@@ -1445,6 +1445,25 @@ pub struct CommunitySubmitRequest {
     /// For "project": ID of an existing device on this server to export & scrub.
     #[serde(default)]
     pub device_id: Option<String>,
+    /// For "project" (Project Builder): direct DeviceBlueprint payload without needing a live adopted device.
+    #[serde(default)]
+    pub project_blueprint: Option<DeviceBlueprint>,
+    /// For "project" (Project Builder): inline custom CatalogHardware parts to bundle & promote into global catalog.
+    #[serde(default)]
+    pub custom_parts: Vec<CatalogHardware>,
+    /// For "project" (Project Builder): author comments, pin notes, tips, and safety warnings.
+    #[serde(default)]
+    pub annotations: Vec<serde_json::Value>,
+    /// Optional base firmware/sketch source attached to a Project Builder submission (scrubbed before storing).
+    #[serde(default)]
+    pub source_code: Option<String>,
+    #[serde(default)]
+    pub source_framework: Option<String>,
+    #[serde(default)]
+    pub source_filename: Option<String>,
+    /// Optional standalone companion MCU ID (e.g. "ch32v003", "attiny85", "rp2040_zero").
+    #[serde(default)]
+    pub companion_mcu_id: Option<String>,
     /// For "catalog_part": ID of an existing catalog/custom part, or an inline CatalogHardware item.
     #[serde(default)]
     pub catalog_item_id: Option<String>,

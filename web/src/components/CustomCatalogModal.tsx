@@ -1,13 +1,23 @@
 import React, { useState } from 'react';
 import { BookOpen, Plus, Save, Trash2, X } from 'lucide-react';
 import { api } from '../api';
-import type { CatalogHardware, CompanionHardware, ComponentKind, PinRequirement } from '../types';
+import type {
+  CatalogHardware,
+  CompanionHardware,
+  ComponentKind,
+  HandshakeSerialConfig,
+  HandshakeStep,
+  PinBinding,
+  PinRequirement,
+  SpiSlaveConfig,
+} from '../types';
+import { HandshakeSequenceEditor } from './HandshakeSequenceEditor';
 
 interface CustomCatalogModalProps {
   validGpios: number[];
   initialItem?: CatalogHardware | null;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (saved?: CatalogHardware) => void;
 }
 
 export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
@@ -57,8 +67,53 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
   const [companions, setCompanions] = useState<CompanionHardware[]>(
     initialItem?.companion_hardware ?? [],
   );
+  const [handshakeSteps, setHandshakeSteps] = useState<HandshakeStep[]>(
+    initialItem?.default_config?.handshake_steps ?? [],
+  );
+  const [handshakeSerial, setHandshakeSerial] = useState<HandshakeSerialConfig | null>(
+    initialItem?.default_config?.handshake_serial ?? null,
+  );
+  const [spiSlave, setSpiSlave] = useState<SpiSlaveConfig | null>(
+    initialItem?.default_config?.spi_slave ?? null,
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const ensureCatalogHandshakePins = (
+    reqs: Array<{ role: string; mode: string; pull?: PinBinding['pull']; preferredGpio?: number }>,
+  ) => {
+    setPins((prev) => {
+      const next = [...prev];
+      const used = new Set(next.map((p) => p.recommended_gpio));
+      for (const req of reqs) {
+        const idx = next.findIndex((p) => p.role === req.role || (req.mode.startsWith('spi_') && p.mode === req.mode));
+        if (idx >= 0) {
+          if (req.preferredGpio != null && validGpios.includes(req.preferredGpio)) {
+            used.delete(next[idx].recommended_gpio);
+            next[idx] = { ...next[idx], recommended_gpio: req.preferredGpio };
+            used.add(req.preferredGpio);
+          }
+          continue;
+        }
+        const isAdc = req.mode === 'adc' || req.mode === 'adc_ac_rms' || req.mode === 'adc_4_20ma';
+        const pool = isAdc ? [26, 27, 28] : validGpios;
+        const chosen =
+          req.preferredGpio != null && pool.includes(req.preferredGpio) && !used.has(req.preferredGpio)
+            ? req.preferredGpio
+            : pool.find((g) => !used.has(g)) ?? pool[0] ?? 14;
+        used.add(chosen);
+        next.push({
+          role: req.role,
+          label: req.role.toUpperCase(),
+          mode: req.mode,
+          recommended_gpio: chosen,
+          allowed_gpios: pool,
+          required: true,
+        });
+      }
+      return next;
+    });
+  };
 
   const addPin = () => {
     setPins((prev) => [
@@ -120,11 +175,33 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
         verification: 'verified',
         form_factor: initialItem?.form_factor ?? (isInlinePart ? 'passive' : 'breakout'),
         driver_support: initialItem?.driver_support ?? 'generic_io',
-        pin_guide: [],
+        pin_guide:
+          initialItem?.pin_guide && initialItem.pin_guide.length > 0
+            ? initialItem.pin_guide
+            : pins.length > 0
+              ? [
+                  {
+                    pin: 'GND',
+                    target: 'Pico GND (Pin 38)',
+                    category: 'ground',
+                    notes: 'Common logic ground between MCU and hardware.',
+                  },
+                  ...pins.map((p) => ({
+                    pin: (p.label || p.role).toUpperCase(),
+                    target: `Pico GP${p.recommended_gpio}`,
+                    category: 'gpio',
+                    pin_role: p.role,
+                    notes: `${p.mode} — auto-slotted per target MCU board`,
+                  })),
+                ]
+              : [],
         default_inline_components: initialItem?.default_inline_components ?? [],
         pin_requirements: pins.map((p) => ({
           ...p,
-          allowed_gpios: p.mode === 'adc' || p.mode === 'adc_ac_rms' ? [26, 27, 28] : validGpios,
+          allowed_gpios:
+            p.mode === 'adc' || p.mode === 'adc_ac_rms' || p.mode === 'adc_4_20ma'
+              ? [26, 27, 28]
+              : validGpios,
         })),
         companion_hardware: companions
           .filter((c) => c.name.trim())
@@ -148,15 +225,15 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
           calibration: initialItem?.default_config?.calibration ?? null,
           bus_protocol: initialItem?.default_config?.bus_protocol ?? null,
           bus_channels: initialItem?.default_config?.bus_channels ?? [],
-          handshake_steps: initialItem?.default_config?.handshake_steps ?? [],
-          handshake_serial: initialItem?.default_config?.handshake_serial ?? null,
-          spi_slave: initialItem?.default_config?.spi_slave ?? null,
+          handshake_steps: handshakeSteps,
+          handshake_serial: handshakeSerial,
+          spi_slave: spiSlave,
         },
         secondary_unit: kind === 'fan_controller' ? 'RPM' : null,
         custom: true,
       };
-      await api.upsertCustomCatalogItem(item);
-      onSaved();
+      const saved = await api.upsertCustomCatalogItem(item);
+      onSaved(saved);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save custom hardware');
@@ -366,12 +443,20 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
                   >
                     <option value="adc">adc</option>
                     <option value="adc_ac_rms">adc_ac_rms</option>
+                    <option value="adc_4_20ma">adc_4_20ma</option>
                     <option value="pwm">pwm</option>
                     <option value="digital_out">digital_out</option>
                     <option value="digital_in">digital_in</option>
                     <option value="pulse_in">pulse_in</option>
+                    <option value="pulse_counter">pulse_counter</option>
+                    <option value="uart_tx">uart_tx</option>
+                    <option value="uart_rx">uart_rx</option>
                     <option value="i2c_sda">i2c_sda</option>
                     <option value="i2c_scl">i2c_scl</option>
+                    <option value="spi_sck">spi_sck</option>
+                    <option value="spi_mosi">spi_mosi</option>
+                    <option value="spi_miso">spi_miso</option>
+                    <option value="spi_cs">spi_cs</option>
                     <option value="onewire">onewire</option>
                     <option value="ultrasonic_1pin">ultrasonic_1pin</option>
                     <option value="ultrasonic_echo">ultrasonic_echo</option>
@@ -387,6 +472,34 @@ export const CustomCatalogModal: React.FC<CustomCatalogModalProps> = ({
                 </div>
               ))}
             </div>
+
+            {/* Portable Hardware Handshake / SPI Slave / Code Import */}
+            <HandshakeSequenceEditor
+              steps={handshakeSteps}
+              pins={pins.map((p) => ({ role: p.role, gpio: p.recommended_gpio, mode: p.mode }))}
+              serial={handshakeSerial}
+              spiSlave={spiSlave}
+              boardType="pico_w"
+              onChangeSteps={setHandshakeSteps}
+              onChangeSerial={setHandshakeSerial}
+              onChangeSpiSlave={setSpiSlave}
+              onEnsurePins={ensureCatalogHandshakePins}
+              onApplyImportedCode={({ pins: nextPins, steps: nextSteps, serial: nextSer, spiSlave: nextSlv }) => {
+                setPins(
+                  nextPins.map((p) => ({
+                    role: p.role,
+                    label: p.role.toUpperCase(),
+                    mode: p.mode,
+                    recommended_gpio: p.gpio,
+                    allowed_gpios: p.mode.startsWith('adc') ? [26, 27, 28] : validGpios,
+                    required: true,
+                  })),
+                );
+                setHandshakeSteps(nextSteps);
+                setHandshakeSerial(nextSer);
+                setSpiSlave(nextSlv);
+              }}
+            />
 
             {/* Secondary / Companion Boards */}
             <div className="comp-card">

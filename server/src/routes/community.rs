@@ -77,6 +77,52 @@ pub fn scrub_secrets_json(val: &mut Value) {
     }
 }
 
+/// Scrubs common hardcoded Wi-Fi / API-key / password literals inside pasted C/C++/Python firmware snippets
+/// so users cannot accidentally publish personal credentials when sharing a Project Builder sketch.
+pub fn scrub_source_code_secrets(code: &str) -> String {
+    let mut out_lines = Vec::new();
+    for line in code.lines() {
+        let lower = line.to_lowercase();
+        let sensitive = (lower.contains("wifi_pass")
+            || lower.contains("wifi_pwd")
+            || lower.contains("wifi_ssid")
+            || lower.contains("ssid")
+            || lower.contains("password")
+            || lower.contains("api_key")
+            || lower.contains("auth_token")
+            || lower.contains("secret_key")
+            || lower.contains("mqtt_pass"))
+            && (line.contains('"') || line.contains('\''));
+        if sensitive {
+            // Redact any quoted string literal on the sensitive assignment/#define line
+            let mut redacted = String::with_capacity(line.len());
+            let mut chars = line.chars().peekable();
+            while let Some(ch) = chars.next() {
+                if ch == '"' || ch == '\'' {
+                    redacted.push(ch);
+                    redacted.push_str("<REDACTED>");
+                    while let Some(c2) = chars.next() {
+                        if c2 == '\\' {
+                            let _ = chars.next();
+                            continue;
+                        }
+                        if c2 == ch {
+                            redacted.push(ch);
+                            break;
+                        }
+                    }
+                } else {
+                    redacted.push(ch);
+                }
+            }
+            out_lines.push(redacted);
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+    out_lines.join("\n")
+}
+
 /// Deterministic 128-bit double FNV-1a fingerprint over `(kind, payload)` for deduplication.
 fn compute_fingerprint(kind: &str, payload: &Value) -> String {
     let serialized = format!(
@@ -531,10 +577,105 @@ pub async fn submit_community(
 
     let (title, summary, board_type, category, mut tested_hw, mut payload) = match kind.as_str() {
         "project" => {
+            if let Some(mut bp) = req.project_blueprint {
+                bp.source_device_id = None;
+                let db = state
+                    .db
+                    .lock()
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+                let custom_all = db.list_custom_catalog().unwrap_or_default();
+                let custom_map: HashMap<String, CatalogHardware> =
+                    custom_all.into_iter().map(|c| (c.id.clone(), c)).collect();
+
+                let mut bundled_custom: Vec<CatalogHardware> = Vec::new();
+                let mut seen_ids = HashSet::new();
+                for mut cp in req.custom_parts {
+                    if cp.id.trim().is_empty() {
+                        cp.id = format!("community_{}", slugify_id(&cp.name));
+                    }
+                    ensure_pin_guide(&mut cp);
+                    if seen_ids.insert(cp.id.clone()) {
+                        bundled_custom.push(cp);
+                    }
+                }
+                for comp in &bp.components {
+                    if let Some(ref cid) = comp.catalog_id {
+                        if let Some(citem) = custom_map.get(cid) {
+                            if seen_ids.insert(citem.id.clone()) {
+                                bundled_custom.push(citem.clone());
+                            }
+                        }
+                    }
+                }
+
+                let board = if bp.board_type.trim().is_empty() {
+                    "pico_w".to_string()
+                } else {
+                    bp.board_type.clone()
+                };
+                let derived_title = if req.title.trim().is_empty() {
+                    if !bp.name.trim().is_empty() {
+                        bp.name.clone()
+                    } else {
+                        format!("{} Project ({} Parts)", board, bp.components.len())
+                    }
+                } else {
+                    req.title.trim().to_string()
+                };
+                let derived_summary = if req.summary.trim().is_empty() {
+                    format!(
+                        "Portable {} project using: {}",
+                        board,
+                        bp.components
+                            .iter()
+                            .map(|c| c.hardware_label.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                } else {
+                    req.summary.trim().to_string()
+                };
+                let derived_cat = if req.category.trim().is_empty() {
+                    "Community Builds".to_string()
+                } else {
+                    req.category.trim().to_string()
+                };
+
+                let scrubbed_code = req
+                    .source_code
+                    .as_deref()
+                    .map(|c| {
+                        let clipped = if c.len() > 64 * 1024 { &c[..64 * 1024] } else { c };
+                        scrub_source_code_secrets(clipped)
+                    })
+                    .filter(|s| !s.trim().is_empty());
+
+                let pl = json!({
+                    "device_blueprint": bp,
+                    "custom_parts": bundled_custom,
+                    "annotations": req.annotations,
+                    "source_code": scrubbed_code,
+                    "source_framework": req.source_framework,
+                    "source_filename": req.source_filename,
+                    "companion_mcu_id": req.companion_mcu_id,
+                    "automation_rules": [],
+                    "hardware_notes": req.hardware_notes.trim(),
+                    "verified_telemetry_logged": false,
+                    "builder_origin": true,
+                });
+                (
+                    derived_title,
+                    derived_summary,
+                    board,
+                    derived_cat,
+                    req.tested_on_hardware,
+                    pl,
+                )
+            } else {
             let Some(ref dev_id) = req.device_id else {
                 return Err((
                     StatusCode::BAD_REQUEST,
-                    Json(json!({ "error": "Select a device to share as a working project." })),
+                    Json(json!({ "error": "Select a device or provide a project_blueprint to share as a project." })),
                 ));
             };
             let db = state
@@ -629,6 +770,7 @@ pub async fn submit_community(
             let pl = json!({
                 "device_blueprint": bp,
                 "custom_parts": bundled_custom,
+                "annotations": req.annotations,
                 "automation_rules": sanitized_rules,
                 "hardware_notes": req.hardware_notes.trim(),
                 "verified_telemetry_logged": has_telemetry,
@@ -641,6 +783,7 @@ pub async fn submit_community(
                 req.tested_on_hardware || has_telemetry,
                 pl,
             )
+            }
         }
         "catalog_part" => {
             let mut item = if let Some(inline) = req.catalog_item {
@@ -821,6 +964,17 @@ pub async fn submit_community(
         } else {
             db.insert_community_submission(&sub)
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+            // Also promote validated custom_parts from Project Builder submissions into this server's local catalog immediately
+            if sub.submission_kind == "project" {
+                if let Some(arr) = sub.payload.get("custom_parts").and_then(|v| v.as_array()) {
+                    for iv in arr {
+                        if let Ok(mut item) = serde_json::from_value::<CatalogHardware>(iv.clone()) {
+                            ensure_pin_guide(&mut item);
+                            let _ = db.upsert_custom_catalog_item(&item);
+                        }
+                    }
+                }
+            }
             sub.clone()
         }
     };
@@ -1328,7 +1482,7 @@ mod tests {
     #[test]
     fn board_profiles_cover_pico_esp_arduino_and_linux_rpi() {
         let boards = crate::boards::all_board_profiles();
-        assert!(boards.len() >= 11);
+        assert!(boards.len() >= 30, "Expected >= 30 boards including Phase 10 standalone MCUs, got {}", boards.len());
         for id in [
             "pico_w",
             "pico_2_w",
@@ -1340,6 +1494,20 @@ mod tests {
             "arduino_uno_r3",
             "arduino_mega_2560",
             "linux_rpi",
+            "rp2040_zero",
+            "xiao_rp2040",
+            "attiny85",
+            "attiny1616",
+            "arduino_pro_micro",
+            "stm32f103_bluepill",
+            "stm32f411_blackpill",
+            "ch32v003",
+            "teensy_40",
+            "xiao_nrf52840",
+            "avr128db28",
+            "pic16f18446",
+            "msp430g2553",
+            "stm8s103f3",
         ] {
             let b = crate::boards::get_board_profile(id);
             assert_eq!(b.id, id);
@@ -1348,5 +1516,21 @@ mod tests {
         let r4 = crate::boards::get_board_profile("arduino_uno_r4_wifi");
         assert_eq!(r4.logic_voltage_v, 5.0);
         assert_eq!(r4.gpio_max_ma, 8);
+        let ch32 = crate::boards::get_board_profile("ch32v003");
+        assert_eq!(ch32.adoption_mode, "standalone_flashable");
+        assert!(ch32.five_volt_tolerant);
+        let f411 = crate::boards::get_board_profile("stm32f411_blackpill");
+        assert!(f411.flash_methods.iter().any(|m| m == "webusb_dfu"));
+        assert!(!f411.five_volt_tolerant_pins.is_empty());
+    }
+
+    #[test]
+    fn source_code_secret_scrubber_redacts_wifi_and_tokens() {
+        let raw = "#define WIFI_SSID \"MyHomeNet\"\nconst char* WIFI_PASSWORD = \"TopSecret123\";\nconst uint8_t CMD_STATUS = 0xD7;\n";
+        let scrubbed = scrub_source_code_secrets(raw);
+        assert!(!scrubbed.contains("MyHomeNet"));
+        assert!(!scrubbed.contains("TopSecret123"));
+        assert!(scrubbed.contains("<REDACTED>"));
+        assert!(scrubbed.contains("CMD_STATUS = 0xD7"));
     }
 }

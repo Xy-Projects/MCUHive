@@ -21,11 +21,14 @@ import {
   type CatalogPartRef,
 } from '../intermediateParts';
 import {
+  ADOPTABLE_BOARDS,
   adaptSchematicResistorLabel,
   computeBoardScaling,
   formatBoardGpioLabel,
   getBoardProfile,
-  MCU_BOARDS,
+  isBoardPin5vTolerant,
+  isStandaloneBoard,
+  STANDALONE_BOARDS,
 } from '../mcuBoards';
 import {
   buildSchematicGraph,
@@ -41,6 +44,7 @@ import type {
   McuBoardProfile,
   ModulePinGuide,
   PinBinding,
+  ProjectAnnotation,
   SpiSlaveConfig,
 } from '../types';
 
@@ -59,22 +63,36 @@ interface VisualWiringDiagramProps {
   imageUrl?: string | null;
   datasheetUrl?: string | null;
   boardType?: string | null;
+  companionMcuId?: string | null;
+  projectAnnotations?: ProjectAnnotation[];
   compact?: boolean;
   onInspectCatalogPart?: (catalogId: string, label?: string) => void;
 }
 
+function isFullSizePico(board: McuBoardProfile): boolean {
+  return board.id === 'pico_w' || board.id === 'pico_2_w' || board.id === 'pico_usb';
+}
+
 function remapPinTagForBoard(picoTag: string, phys: number, board: McuBoardProfile): string {
-  if (board.family === 'pico') return `${picoTag}·P${phys}`;
+  if (isFullSizePico(board)) return `${picoTag}·P${phys}`;
   if (phys === 38 || phys === 33) return phys === 33 ? 'AGND' : 'GND';
   if (phys === 36) return board.logic_voltage_v >= 4.5 ? '5V' : '3V3';
   if (phys === 40) return '5V';
   const m = picoTag.match(/GP(\d+)/i);
   if (!m) return picoTag;
   const gp = parseInt(m[1], 10);
-  if (gp === 4) return formatBoardGpioLabel(board, board.default_i2c_sda);
-  if (gp === 5) return formatBoardGpioLabel(board, board.default_i2c_scl);
-  if (gp === 0) return formatBoardGpioLabel(board, board.default_uart_tx);
-  if (gp === 1) return formatBoardGpioLabel(board, board.default_uart_rx);
+  const fmt = (g: number) => {
+    const lbl = formatBoardGpioLabel(board, g);
+    return !board.five_volt_tolerant && isBoardPin5vTolerant(board, g) ? `${lbl}·FT` : lbl;
+  };
+  if (gp === 4) return fmt(board.default_i2c_sda);
+  if (gp === 5) return fmt(board.default_i2c_scl);
+  if (gp === 0) return fmt(board.default_uart_tx);
+  if (gp === 1) return fmt(board.default_uart_rx);
+  if (gp === 16 && board.default_spi_mosi !== undefined) return fmt(board.default_spi_mosi);
+  if (gp === 17 && board.default_spi_cs !== undefined) return fmt(board.default_spi_cs);
+  if (gp === 18 && board.default_spi_sck !== undefined) return fmt(board.default_spi_sck);
+  if (gp === 19 && board.default_spi_miso !== undefined) return fmt(board.default_spi_miso);
   if (gp >= 26 && gp <= 28) {
     const adcIdx = gp - 26;
     const mapped = board.adc_gpios[adcIdx] ?? board.adc_gpios[0];
@@ -83,12 +101,12 @@ function remapPinTagForBoard(picoTag: string, phys: number, board: McuBoardProfi
   }
   const safeIdx = gp % Math.max(1, board.valid_gpios.length);
   const mappedGpio = board.valid_gpios.includes(gp) ? gp : board.valid_gpios[safeIdx];
-  return formatBoardGpioLabel(board, mappedGpio);
+  return fmt(mappedGpio);
 }
 
 function adaptGraphForBoard(raw: SchematicGraph, boardType: string): SchematicGraph {
   const scaling = computeBoardScaling(boardType);
-  if (scaling.board.family === 'pico') return raw;
+  if (isFullSizePico(scaling.board)) return raw;
   const is5v = scaling.board.logic_voltage_v >= 4.5;
 
   const adaptSeries = (parts?: SeriesPart[]): SeriesPart[] | undefined =>
@@ -400,6 +418,8 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
   imageUrl,
   datasheetUrl,
   boardType,
+  companionMcuId,
+  projectAnnotations,
   compact = false,
   onInspectCatalogPart,
 }) => {
@@ -1049,11 +1069,20 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
                 borderColor: 'var(--accent)',
               }}
             >
-              {MCU_BOARDS.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.short_name} ({b.logic_voltage_v}V)
-                </option>
-              ))}
+              <optgroup label="Adoptable Hub Boards (Wi-Fi / USB Bridge)">
+                {ADOPTABLE_BOARDS.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.short_name} ({b.logic_voltage_v}V)
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label='Standalone ("Flash-and-Forget") MCUs'>
+                {STANDALONE_BOARDS.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.short_name} ({b.logic_voltage_v}V · Standalone)
+                  </option>
+                ))}
+              </optgroup>
             </select>
           ) : (
             <span className="tag mono" style={{ fontSize: 10, padding: '1px 6px' }}>
@@ -1152,7 +1181,57 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
         </div>
       </div>
 
-      {/* Board-Aware Electrical Scaling Callout (5V Arduino / ESP32 / Linux Pi) */}
+      {/* Board-Aware Electrical Scaling Callout (5V Arduino / ESP32 / Linux Pi / Standalone MCUs) */}
+      {companionMcuId && (() => {
+        const compBoard = getBoardProfile(companionMcuId);
+        return (
+          <div
+            className="callout"
+            style={{
+              fontSize: 11,
+              padding: '6px 9px',
+              borderColor: 'var(--accent)',
+              background: 'rgba(56, 189, 248, 0.08)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div>
+              <strong>Standalone Companion MCU Bridge:</strong>{' '}
+              <span className="mono">{compBoard.name}</span> ({compBoard.logic_voltage_v}V · Flash:{' '}
+              <span className="mono">{(compBoard.flash_methods ?? []).join(', ') || 'standalone'}</span>) — handles inline
+              handshake/protocol translation between target hardware and main controller.
+            </div>
+            <span className="tag mono" style={{ fontSize: 10 }}>
+              SPI: {formatBoardGpioLabel(compBoard, compBoard.default_spi_mosi ?? 0)}/
+              {formatBoardGpioLabel(compBoard, compBoard.default_spi_miso ?? 0)}/
+              {formatBoardGpioLabel(compBoard, compBoard.default_spi_sck ?? 0)}
+            </span>
+          </div>
+        );
+      })()}
+
+      {projectAnnotations && projectAnnotations.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          {projectAnnotations.slice(0, 4).map((ann) => (
+            <div
+              key={ann.id}
+              className={ann.kind === 'warning' || ann.kind === 'caution' ? 'callout warn' : 'callout'}
+              style={{ fontSize: 11, padding: '5px 8px' }}
+            >
+              <strong>
+                [{ann.kind.toUpperCase()}] {ann.title}
+                {ann.target_ref ? ` (${ann.target_ref})` : ''}:
+              </strong>{' '}
+              {ann.body}
+            </div>
+          ))}
+        </div>
+      )}
+
       {boardScaling.adaptations.length > 0 && (
         <div
           style={{
@@ -1331,55 +1410,127 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
               fill={
                 boardProfile.family === 'arduino'
                   ? '#0c3b4a'
-                  : boardProfile.family === 'esp32' || boardProfile.family === 'esp8266'
-                    ? '#141b2d'
-                    : boardProfile.family === 'linux_rpi'
-                      ? '#133a27'
-                      : '#0f3d2e'
+                  : boardProfile.family === 'stm32'
+                    ? boardProfile.id.includes('f411')
+                      ? '#111827'
+                      : '#172554'
+                    : boardProfile.family === 'ch32v' || boardProfile.family === 'attiny' || boardProfile.family === 'avr_dx'
+                      ? '#271a3d'
+                      : boardProfile.family === 'pic' || boardProfile.family === 'msp430' || boardProfile.family === 'stm8' || boardProfile.family === 'mcs51'
+                        ? '#2b1d12'
+                        : boardProfile.family === 'esp32' || boardProfile.family === 'esp8266'
+                          ? '#141b2d'
+                          : boardProfile.family === 'linux_rpi' || boardProfile.family === 'teensy'
+                            ? '#133a27'
+                            : '#0f3d2e'
               }
               stroke={
                 boardProfile.family === 'arduino'
                   ? '#06b6d4'
-                  : boardProfile.family === 'esp32' || boardProfile.family === 'esp8266'
-                    ? '#38bdf8'
-                    : boardProfile.family === 'linux_rpi'
-                      ? '#22c55e'
-                      : '#10b981'
+                  : boardProfile.family === 'stm32'
+                    ? '#60a5fa'
+                    : boardProfile.family === 'ch32v' || boardProfile.family === 'attiny' || boardProfile.family === 'avr_dx'
+                      ? '#a78bfa'
+                      : boardProfile.family === 'pic' || boardProfile.family === 'msp430' || boardProfile.family === 'stm8' || boardProfile.family === 'mcs51'
+                        ? '#f59e0b'
+                        : boardProfile.family === 'esp32' || boardProfile.family === 'esp8266'
+                          ? '#38bdf8'
+                          : boardProfile.family === 'linux_rpi' || boardProfile.family === 'teensy'
+                            ? '#22c55e'
+                            : '#10b981'
               }
               strokeWidth="1.4"
             />
             <rect x={PICO_X + 30} y={PICO_Y - 4} width="32" height="14" rx="2" fill="#94a3b8" stroke="#cbd5e1" strokeWidth="1" />
-            <text x={PICO_X + 46} y={PICO_Y + 6} textAnchor="middle" fill="#0f172a" fontSize="6.6" fontWeight="700">
-              {boardProfile.family === 'linux_rpi' ? '40-PIN' : boardProfile.family === 'esp32' ? 'USB-C' : 'USB'}
+            <text x={PICO_X + 46} y={PICO_Y + 6} textAnchor="middle" fill="#0f172a" fontSize="6.4" fontWeight="700">
+              {boardProfile.family === 'linux_rpi'
+                ? '40-PIN'
+                : boardProfile.id === 'microbit_v2'
+                  ? 'EDGE'
+                  : boardProfile.family === 'ch32v'
+                    ? 'SWIO'
+                    : boardProfile.family === 'attiny' || boardProfile.family === 'avr_dx'
+                      ? boardProfile.flash_methods?.includes('webserial_updi')
+                        ? 'UPDI'
+                        : 'ISP'
+                      : boardProfile.family === 'pic'
+                        ? 'ICSP'
+                        : boardProfile.family === 'esp32' || boardProfile.id === 'stm32f411_blackpill' || boardProfile.id === 'rp2040_zero' || boardProfile.id.startsWith('xiao_')
+                          ? 'USB-C'
+                          : 'USB'}
             </text>
             <rect x={PICO_X + 24} y={PICO_Y + 68} width="44" height="36" rx="3" fill="#1e293b" stroke="#475569" strokeWidth="1" />
-            <text x={PICO_X + 46} y={PICO_Y + 85} textAnchor="middle" fill="#cbd5e1" fontSize="6.2" fontFamily="monospace" fontWeight="700">
+            <text x={PICO_X + 46} y={PICO_Y + 85} textAnchor="middle" fill="#cbd5e1" fontSize="6.0" fontFamily="monospace" fontWeight="700">
               {boardProfile.id === 'pico_2_w'
                 ? 'RP2350'
                 : boardProfile.family === 'pico'
                   ? 'RP2040'
-                  : boardProfile.id === 'esp32_s3'
-                    ? 'ESP32-S3'
-                    : boardProfile.id === 'esp32_c3'
-                      ? 'ESP32-C3'
-                      : boardProfile.family === 'esp32'
-                        ? 'ESP32'
-                        : boardProfile.family === 'esp8266'
-                          ? 'ESP8266'
-                          : boardProfile.id === 'arduino_uno_r4_wifi'
-                            ? 'RA4M1'
-                            : boardProfile.id === 'arduino_mega_2560'
-                              ? 'ATm2560'
-                              : boardProfile.family === 'arduino'
-                                ? 'ATm328P'
-                                : 'BCM271x'}
+                  : boardProfile.id === 'ch32v003'
+                    ? 'CH32V003'
+                    : boardProfile.id === 'ch32v203'
+                      ? 'CH32V203'
+                      : boardProfile.id === 'stm32f411_blackpill'
+                        ? 'STM32F4'
+                        : boardProfile.family === 'stm32'
+                          ? 'STM32F1'
+                          : boardProfile.id === 'attiny85'
+                            ? 'ATtiny85'
+                            : boardProfile.id === 'attiny1616'
+                              ? 'tiny1616'
+                              : boardProfile.id === 'avr128db28'
+                                ? 'AVR128DB'
+                                : boardProfile.id === 'arduino_pro_micro'
+                                  ? 'ATm32U4'
+                                  : boardProfile.id === 'teensy_40'
+                                    ? 'RT1062'
+                                    : boardProfile.id === 'xiao_samd21'
+                                      ? 'SAMD21'
+                                      : boardProfile.id === 'feather_m4_samd51'
+                                        ? 'SAMD51'
+                                        : boardProfile.family === 'nrf52'
+                                          ? 'nRF528x'
+                                          : boardProfile.family === 'pic'
+                                            ? 'PIC16/18'
+                                            : boardProfile.family === 'msp430'
+                                              ? 'MSP430'
+                                              : boardProfile.family === 'stm8'
+                                                ? 'STM8S'
+                                                : boardProfile.family === 'mcs51'
+                                                  ? '8051/STC'
+                                                  : boardProfile.id === 'esp32_s3'
+                                                    ? 'ESP32-S3'
+                                                    : boardProfile.id === 'esp32_c6'
+                                                      ? 'ESP32-C6'
+                                                      : boardProfile.id === 'esp32_h2'
+                                                        ? 'ESP32-H2'
+                                                        : boardProfile.id === 'esp32_s2'
+                                                          ? 'ESP32-S2'
+                                                          : boardProfile.id === 'esp32_c3'
+                                                            ? 'ESP32-C3'
+                                                            : boardProfile.family === 'esp32'
+                                                              ? 'ESP32'
+                                                              : boardProfile.family === 'esp8266'
+                                                                ? 'ESP8266'
+                                                                : boardProfile.id === 'arduino_uno_r4_wifi'
+                                                                  ? 'RA4M1'
+                                                                  : boardProfile.id === 'arduino_mega_2560'
+                                                                    ? 'ATm2560'
+                                                                    : boardProfile.family === 'arduino'
+                                                                      ? 'ATm328P'
+                                                                      : 'BCM271x'}
             </text>
             <text x={PICO_X + 46} y={PICO_Y + 96} textAnchor="middle" fill={boardProfile.logic_voltage_v >= 4.5 ? '#22d3ee' : '#34d399'} fontSize="5.8" fontFamily="monospace" fontWeight="700">
               {boardProfile.logic_voltage_v}V · {boardProfile.gpio_max_ma}mA
             </text>
             <rect x={PICO_X + 24} y={PICO_Y + 184} width="44" height="44" rx="3" fill="#64748b" stroke="#cbd5e1" strokeWidth="1" />
-            <text x={PICO_X + 46} y={PICO_Y + 209} textAnchor="middle" fill="#0f172a" fontSize="7" fontWeight="700">
-              {boardProfile.has_wifi ? 'Wi-Fi' : 'Bridge'}
+            <text x={PICO_X + 46} y={PICO_Y + 209} textAnchor="middle" fill="#0f172a" fontSize="6.4" fontWeight="700">
+              {boardProfile.has_wifi
+                ? 'Wi-Fi'
+                : boardProfile.family === 'nrf52' || boardProfile.id === 'esp32_h2'
+                  ? 'BLE / RF'
+                  : isStandaloneBoard(boardProfile)
+                    ? 'Flash-Only'
+                    : 'Bridge'}
             </text>
 
             {/* Left Header Pins (1..20) */}
@@ -1433,7 +1584,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
                       <line x1={RIGHT_PAD_X + 3.5} y1={y} x2={RIGHT_PILL_X} y2={y} stroke={hi.color} strokeWidth="1.4" />
                       <rect x={RIGHT_PILL_X} y={y - 5.5} width={RIGHT_PILL_W} height="11" rx="3" fill="#0f172a" stroke={hi.color} strokeWidth="0.9" />
                       <text x={RIGHT_PILL_X + RIGHT_PILL_W / 2} y={y + 2.5} textAnchor="middle" fill={hi.color} fontSize="7.0" fontWeight="700" fontFamily="monospace">
-                        {boardProfile.family === 'pico' ? `P${p.phys}·${hi.tag}` : remapPinTagForBoard(hi.tag, p.phys, boardProfile)}
+                        {isFullSizePico(boardProfile) ? `P${p.phys}·${hi.tag}` : remapPinTagForBoard(hi.tag, p.phys, boardProfile)}
                       </text>
                     </g>
                   )}

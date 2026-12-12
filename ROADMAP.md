@@ -187,7 +187,44 @@
 - [x] Production packaging: multi-stage multi-arch `Dockerfile` (`linux/amd64` + `linux/arm64`), `docker-compose.yml`, and `.dockerignore`
 - [x] Responsive mobile-first PWA view for walking around each site while wiring boards (`v0.8.4`)
 
-### Phase 10 — Unknown Device Reverse-Engineering Pipeline & MCUHive Bench Probe Kit
+### Phase 10 — Standalone ("Flash-and-Forget") MCU Ecosystem, Code-to-Project Builder, Multi-Architecture Importer & Browser Flashers *(Completed)*
+- [x] **Two-Mode Board Lifecycle Architecture (`Adoptable` vs. `Standalone Flash-and-Forget`)**
+  - [x] Extend `McuBoardProfile` (`server/src/boards.rs`, `web/src/mcuBoards.ts`, `GET /api/boards`) with `adoption_mode` (`adoptable_wifi` | `adoptable_bridge` | `standalone_flashable`), `flash_methods` (`uf2`, `webserial_mpy`, `webserial_stk500`, `webserial_avr109`, `webserial_updi`, `webserial_stm32_uart`, `webusb_dfu`, `webhid_halfkay`, `daplink_hex`, `cli_minichlink`, `cli_avrdude`, `cli_probe_rs`, `cli_stm8flash`, `cli_ipecmd`, `cli_mspdebug`), `supports_hw_spi_slave`, `pin_naming` (`GP`, `GPIO`, `D`, `PB`, `PA_PB_PC`, `RA_RB_RC`, `P1_P2`, `P`, `BCM`), and per-pin `five_volt_tolerant_pins` (for STM32 `FT` pins & AVR-DB MVIO)
+  - [x] Allow `standalone_flashable` MCUs to appear in the Hardware Catalog, Visual Wiring Diagrams, Project Builder, Handshake Code Importer/Exporter, and Standalone Flasher without cluttering live Wi-Fi hub adoption workflows (`ADOPTABLE_BOARDS` vs `STANDALONE_BOARDS`)
+  - [x] **Standalone Companion MCU Schematic Box**: Support placing a low-cost standalone chip (e.g., `$0.10 CH32V003`, `ATtiny85`, or `RP2040-Zero`) directly inside a component wiring diagram as an inline protocol/handshake translator alongside or instead of a hub MCU
+- [x] **Interactive Code-to-Project Builder & Community Project Sharing Pipeline (`web/src/components/ProjectBuilderView.tsx`, `web/src/projectCodeImporter.ts`)**
+  - [x] **Board Picker & Full Base-Code Import**: Dedicated **Builder** workspace where users pick any of 34 target boards (`adoptable_*` or `standalone_flashable`) and upload or paste full working firmware/sketches (`.c`, `.cpp`, `.ino`, `.py`, `.h`) — generalizing `handshakeCodeImporter.ts` beyond handshakes to parse general board I/O (GPIO inputs/outputs, PWM/servo/fan timers, ADC channels w/ ESP32 Wi-Fi/ADC2 conflict checks, 30+ driver libraries & I2C address auto-detection, SPI sensors/displays, UART/RS-485/Modbus buses, 1-Wire `DS18B20`, NeoPixel/WS2812B strips, plus init/handshake sequences & SPI Slave responders)
+  - [x] **Catalog Part Linking & Inline Missing-Part Authoring**: Automatically suggest matching parts from the 20,000+ part catalog via detected I2C addresses, `#include`/`import` driver names, or pin signatures; let users wire each detected pin group to existing catalog items or author missing **Custom Catalog Parts** inline via `<CustomCatalogModal />` without leaving the Project Builder
+  - [x] **Author Comments, Pin Notes & Safety Warnings**: Support structured project-level and per-pin/per-part annotations (`warning`, `caution`, `tip`, `wiring_note`, `comment`), live cross-board pin remapping, and live **Visual Wiring Schematic** previews across all 34 boards
+  - [x] **Share Finished Projects & Global Catalog Auto-Promotion**: Package finished projects into secret-scrubbed community bundles (`device_blueprint` + scrubbed `source_code` + author `annotations` + `companion_mcu_id` + bundled `custom_parts`) and publish directly to the **MCUHive Community Hub** (`POST /api/community/submit`); automatically promotes validated bundled `custom_parts` locally and into the global Hardware Catalog on hub approval/sync while letting other users 1-click **Open & Remap** or **Clone & Flash** onto their own board
+- [x] **Wave 1 — High-Impact Maker & Standalone Implant Board Profiles + PCB SVGs**
+  - [x] **Compact RP2040 Implants**: `RP2040-Zero` (Waveshare) & `Seeed XIAO RP2040` / `Adafruit QT Py RP2040` (browser UF2 drag-and-drop; native PL022 hardware SPI Slave & PIO parity with Pico)
+  - [x] **Classic & Modern ATtiny**: `ATtiny85` / `Digispark` (8-pin 5V/3.3V AVR, USI 3-wire SPI/I2C) and `ATtiny1616` / `ATtiny817` / `ATtiny3226` (modern `tinyAVR 1/2-series`, 1-wire UPDI, dedicated `SPI0` slave)
+  - [x] **Compact AVR Arduinos**: `Arduino Pro Micro / Leonardo` (`ATmega32U4`, native USB Caterina, dedicated `D14/D15/D16/D17` SPI mapping) and `Arduino Pro Mini 3.3V (8 MHz)`
+  - [x] **STM32 Mainstream**: `STM32F103C8T6 "Blue Pill"` (Cortex-M3, 5V-tolerant `FT` pins, UART AN3155 bootloader) and `STM32F411CEU6 "Black Pill"` (Cortex-M4F, 5V-tolerant `FT` pins, native USB-C DFU `0483:df11` + MicroPython support)
+  - [x] **Ultra-Low-Cost WCH RISC-V**: `CH32V003` (`$0.10`, native `2.7–5.5V` logic/supply, fixed `SPI1` `PC5/PC6/PC7/PC1`, `ch32fun` + `minichlink`) and `CH32V203` (144 MHz USB ISP RISC-V)
+- [x] **Wave 2 — Modern ARM, Ultra-Fast Crossover & BLE / Thread / Zigbee Boards (34 Boards Total)**
+  - [x] **Microchip SAMD / SAME**: `SAMD21` (`XIAO SAMD21` / `Feather M0` / `QT Py`) & `SAMD51 / SAME51` (`Feather M4` — UF2 bootloader, configurable `SERCOM` mux)
+  - [x] **High-Speed Crossover**: `Teensy 4.0 / 4.1` (`NXP i.MX RT1062` 600 MHz Cortex-M7, strictly 3.3V, `LPSPI` DMA slave via `SPISlave_T4`, HalfKay HID)
+  - [x] **Nordic BLE & Education**: `nRF52840` (`XIAO nRF52840` / `Feather` / `Nice!Nano` — UF2, hardware `SPIS0–2` EasyDMA) and `BBC micro:bit v2` (`nRF52833`, DAPLink `.hex` drag-and-drop)
+  - [x] **Expanded Espressif, Dual-Voltage AVR & Legacy Reference Profiles**: `ESP32-C6`, `ESP32-H2`, `ESP32-S2`, `AVR128DB28` (UPDI + `MVIO`), `PIC16F18446`, `MSP430G2553`, `STM8S103F3`, and `STC89C52` (8051)
+- [x] **Multi-Architecture Handshake Code Importer & Exporter Expansion (`web/src/handshakeCodeImporter.ts` — 17 Frameworks)**
+  - [x] **Wave 1 Parsers & Exporters**:
+    - Bare-metal Classic AVR (`<avr/io.h>`, `DDRx`/`PORTx`/`PINx`, `_delay_ms`, `SPDR` + `ISR(SPI_STC_vect)`, ATtiny85 `USIDR` + `ISR(USI_OVF_vect)`, `PROGMEM` & `pgm_read_byte()` LUT extraction)
+    - Modern tinyAVR / AVR-Dx (`PORTx.DIRSET`/`OUTSET`, `SPI0.DATA` + `ISR(SPI0_INT_vect)` + standalone UPDI exporter)
+    - STM32 Cube HAL & LL (`HAL_GPIO_WritePin`/`ReadPin`, `HAL_Delay`, `HAL_I2C_Master_Transmit` 7-bit/8-bit address normalization, `SPI1->DR` slave ISR + standalone STM32 HAL exporter)
+    - WCH `ch32fun` (`funPinMode`/`funDigitalWrite`, `Delay_Ms`, `SPI1->DATAR` + `SPI1_IRQHandler` + standalone `CH32V003 ch32fun` SPI Slave exporter)
+  - [x] **Wave 2 Consume-First Legacy, Industrial & RTOS Parsers** (import code written for legacy/appliance chips and port it onto any MCUHive board):
+    - Microchip **PIC12F / PIC16F / PIC18F / PIC32** (`<xc.h>`, `TRISx`/`LATx`/`PORTx`, `__delay_ms`, MSSP `SSPBUF` + `void __interrupt()`, `TXREG`)
+    - TI **MSP430** (`<msp430.h>`, `P1DIR`/`P1OUT`/`P1IN`, `WDTCTL` ignore, `UCB0RXBUF`/`UCB0TXBUF` + `#pragma vector=`)
+    - ST **STM8S** (`<stm8s.h>` SDCC/SPL, `Px_DDR`/`Px_ODR`, `SPI_DR` + `__interrupt(SPI_IRQ_VECTOR)`)
+    - **8051 / STC89C52 / STC8G / Nuvoton MS51** (`SDCC` `mcs51`, `sbit`, `SBUF`, `SPDAT`)
+    - **Zephyr RTOS / nRF52** (`gpio_pin_set_dt`, `k_msleep`, `nrf_gpio_pin_set`, `nrfx_spis`) & **SAMD `SERCOM`** (`PORT->Group`, `MODE=0x2`)
+- [x] **Wave 3 — Browser-Native Standalone Flashers & Config-Sector Binary Patching (`web/src/browserFlashers.ts`, `ProjectBuilderView.tsx`, `ProvisionModal.tsx`)**
+  - [x] Implemented browser-native flash protocols + packet encoders: **UF2 / DAPLink `.hex` drag-and-drop** (official UF2 family IDs for RP2040/RP2350/SAMD21/SAMD51/nRF52840/ESP32-S2/S3), **WebSerial `SerialUPDI`** (`ATtiny1616`, `AVR128DB28`), **WebSerial `STK500v1`** (`UNO R3`, `Nano`, `Pro Mini`), **WebSerial STM32 `AN3155`** (`Blue Pill`, `Black Pill`), and **WebUSB `DFU` (`0483:df11`)** (`STM32F411 Black Pill`), plus exact wiring hints & 1-line CLI commands (`minichlink`, `avrdude`, `pymcuprog`, `stm8flash`, `probe-rs`, `teensy_loader_cli`, `stcgal`, `ipecmd`, `mspdebug`) for all 34 boards
+  - [x] Added `MCUHIVE_CFG2` CRC32 binary config patcher + Intel HEX / UF2 exporter for patching standalone pins, handshake sequences, and SPI Slave LUT configs into prebuilt `.bin`/`.hex`/`.uf2` images *(ready for live hardware flashing tests on physical boards)*
+
+### Phase 11 — Unknown Device Reverse-Engineering Pipeline & MCUHive Bench Probe Kit
 - [ ] **Recommended MCUHive Bench Probe Build (Open-Source Hardware Debug Rig)**
   - [ ] Curated, low-cost **Bench Probe** reference build based on a Raspberry Pi Pico W (or ESP32) with protected multi-function probe front-ends and pluggable grabber leads:
     - **Protected Voltage Probe (`0–30V` / `±30V`)**: High-impedance resistor dividers (`100 kΩ / 10 kΩ`) + Schottky/TVS clamp protection + `ADS1115` 16-bit differential ADC to safely inspect unknown DC rails, idle voltages, and differential lines without endangering the MCU
@@ -223,6 +260,18 @@
 ---
 
 ## Fixes & Changelog
+
+### v0.10.0 — Phase 10: 34-Board Standalone MCU Ecosystem, Interactive Code-to-Project Builder, 17-Framework Importer & Browser Flashers (2026-12-12)
+- **Feature (34-Board Two-Mode MCU Registry — `server/src/boards.rs`, `web/src/mcuBoards.ts`, `VisualWiringDiagram.tsx`)**:
+  - Expanded MCUHive from 11 to **34 MCU board profiles** (`15` adoptable Wi-Fi/USB-Bridge boards + `19` standalone `"flash-and-forget"` boards) covering `RP2040-Zero`, `XIAO RP2040`, `ATtiny85`, `ATtiny1616`, `Arduino Pro Micro (ATmega32U4)`, `Pro Mini 3.3V`, `STM32F103 Blue Pill`, `STM32F411 Black Pill`, `WCH CH32V003/203`, `ESP32-C6/H2/S2`, `SAMD21/51`, `Teensy 4.0/4.1`, `nRF52840`, `BBC micro:bit v2`, `AVR128DB28 (MVIO)`, `PIC16F18446`, `MSP430G2553`, `STM8S103F3`, and `STC89C52 (8051)`.
+  - Added `adoption_mode`, `flash_methods`, `supports_hw_spi_slave`, port-bit `pin_naming` (`PA7`, `PC6`, `PB0`, `RC4`, `P1.7`, `P15`, `D14–17`), per-pin `five_volt_tolerant_pins` (`FT` badges on STM32/CH32V203), family-styled PCB SVGs, and **Standalone Companion MCU** bridge strips in `VisualWiringDiagram.tsx`.
+- **Feature (17-Framework Handshake & Base-Code Importer + Standalone Exporters — `web/src/handshakeCodeImporter.ts`, `web/src/projectCodeImporter.ts`, `web/src/spiSlaveUtils.ts`)**:
+  - Added full detection & extraction for **17 frameworks** (`pico_sdk_c`, `arduino_cpp`, `esp_idf_c`, `micropython`, `circuitpython`, `linux_rpi_py`, `avr_bare_c` w/ `PROGMEM`/USI, `avr_modern_c` UPDI, `stm32_hal_c` w/ 8-bit→7-bit I2C addr normalization, `ch32fun_c`, `pic_xc8_c`, `msp430_c`, `stm8_sdcc_c`, `mcs51_sdcc_c`, `nrf_zephyr_c`, `samd_sercom_c`) and standalone SPI Slave code exporters for **Pico SDK C**, **CH32V `ch32fun`**, **STM32 HAL**, **Modern AVR UPDI**, **Arduino AVR**, and **ESP32**.
+  - Added full base-code project analyzer (`analyzeBaseCodeProject`) extracting 30+ driver libraries, I2C addresses, ADC/PWM/Fan/Servo/NeoPixel/1-Wire/Modbus/GPIO parts, and automated electrical/safety warnings.
+- **Feature (Interactive Code-to-Project Builder & Global Catalog Promotion — `ProjectBuilderView.tsx`, `server/src/routes/community.rs`, `CommunityHubModal.tsx`)**:
+  - Added top-level **Builder** workspace (`App.tsx`) to pick a board, upload/paste base code, link detected parts against the 20,000+ part catalog, author missing custom parts inline, attach typed comments/safety warnings, auto-slot onto any of 34 boards with live schematic preview, and share finished projects with automatic source-code credential scrubbing (`scrub_source_code_secrets`) and global catalog auto-promotion of bundled `custom_parts`.
+- **Feature (Browser-Native Standalone Flashers & `MCUHIVE_CFG2` Patcher — `web/src/browserFlashers.ts`, `ProvisionModal.tsx`)**:
+  - Implemented Intel HEX parser/encoder, official-family Microsoft UF2 block builder, CRC32 `MCUHIVE_CFG2` binary config patcher, and live browser flashers for **UF2/DAPLink**, **WebSerial `STK500v1`**, **WebSerial STM32 `AN3155`**, **WebSerial `SerialUPDI`**, and **WebUSB `DFU` (`0483:df11`)**, plus 34-board programmer wiring hints & 1-line CLI commands.
 
 ### v0.9.0 — Phase 9: Community Crowdsourcing Hub, Multi-MCU Ecosystem (ESP32, Arduino, Linux Pi), Board-Aware Electrical Scaling, Personal API Keys & Docker (2026-12-10)
 - **Feature (Community Crowdsourcing Hub — `server/src/routes/community.rs`, `CommunityHubModal.tsx`)**:

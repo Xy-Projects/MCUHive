@@ -15,6 +15,7 @@ import {
   Settings,
   Sparkles,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import { api, connectUiWebSocket } from './api';
@@ -31,6 +32,7 @@ import { DeviceMap } from './components/DeviceMap';
 import { DevicePanel } from './components/DevicePanel';
 import { FloorplanEditorModal } from './components/FloorplanEditorModal';
 import { MultiDeviceTrendChart } from './components/MultiDeviceTrendChart';
+import { ProjectBuilderView } from './components/ProjectBuilderView';
 import { ProvisionModal } from './components/ProvisionModal';
 import { SiteSettingsModal } from './components/SiteSettingsModal';
 import { ThemeMenu } from './components/ThemeMenu';
@@ -41,6 +43,7 @@ import type {
   AuditLogEntry,
   AutomationRule,
   CatalogHardware,
+  CommunitySubmission,
   ComponentKind,
   Device,
   DeviceBlueprint,
@@ -55,7 +58,7 @@ import type {
   User,
 } from './types';
 
-type TopTab = 'map' | 'automation' | 'alerts' | 'catalog' | 'trends';
+type TopTab = 'map' | 'automation' | 'alerts' | 'catalog' | 'builder' | 'trends';
 
 const LS_MODE_KEY = 'mcuhive_theme_mode';
 const LS_ACCENT_KEY = 'mcuhive_theme_accent';
@@ -108,6 +111,7 @@ export default function App() {
   const [catalogTotalCount, setCatalogTotalCount] = useState(0);
   const [catalogRefreshSeq, setCatalogRefreshSeq] = useState(0);
   const [catalogFocus, setCatalogFocus] = useState<{ id: string; query: string; seq: number } | null>(null);
+  const [builderSeed, setBuilderSeed] = useState<CommunitySubmission | null>(null);
   const [validGpios, setValidGpios] = useState<number[]>([]);
 
   const handleInspectCatalogPart = useCallback((catalogId: string, label?: string) => {
@@ -645,6 +649,14 @@ export default function App() {
                 </span>
               )}
             </button>
+            <button
+              className={`nav-tab ${tab === 'builder' ? 'active' : ''}`}
+              onClick={() => setTab('builder')}
+              title="Code-to-Project Builder & Standalone MCU Flasher"
+            >
+              <Wrench size={14} />
+              Builder
+            </button>
           </nav>
         </div>
 
@@ -733,6 +745,17 @@ export default function App() {
                     <Plus size={14} /> Adopt MCU
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ width: '100%', justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    switchTab('builder');
+                  }}
+                >
+                  <Wrench size={14} /> Project Builder &amp; Flasher
+                </button>
                 {user.is_owner && (
                   <>
                     <button
@@ -1020,6 +1043,20 @@ export default function App() {
             onCatalogStats={(total) => setCatalogTotalCount(total)}
           />
         )}
+        {tab === 'builder' && (
+          <ProjectBuilderView
+            key={builderSeed?.id ?? 'default-builder'}
+            validGpios={validGpios}
+            initialSubmission={builderSeed}
+            onRefreshCatalog={refreshCatalog}
+            onInspectCatalogPart={handleInspectCatalogPart}
+            onCloneToProvision={(bp) => {
+              setReplaceTarget(null);
+              setProvisionBlueprint(bp);
+              setShowProvision(true);
+            }}
+          />
+        )}
       </main>
 
       {/* Mobile Bottom Tab Bar (Native PWA Navigation) */}
@@ -1170,6 +1207,10 @@ export default function App() {
             setReplaceTarget(null);
             setProvisionBlueprint(bp);
             setShowProvision(true);
+          }}
+          onOpenInProjectBuilder={(sub) => {
+            setBuilderSeed(sub);
+            setTab('builder');
           }}
         />
       )}

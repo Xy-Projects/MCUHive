@@ -2818,6 +2818,12 @@ pub fn recommend_pins_for_board(
     board_type: &str,
 ) -> Vec<PinBinding> {
     let board = crate::boards::get_board_profile(board_type);
+    let is_spi_slave = item
+        .default_config
+        .spi_slave
+        .as_ref()
+        .map(|s| s.enabled)
+        .unwrap_or(false);
     let mut allocated = used_gpios.clone();
     let mut result = Vec::new();
     for req in &item.pin_requirements {
@@ -2829,6 +2835,20 @@ pub fn recommend_pins_for_board(
             board.default_uart_tx
         } else if req.mode == "uart_rx" && board.family != "pico" && !allocated.contains(&board.default_uart_rx) {
             board.default_uart_rx
+        } else if req.mode == "spi_mosi" {
+            let is_full_pico = matches!(board.id.as_str(), "pico_w" | "pico_2_w" | "pico_usb");
+            let def = if is_full_pico && !is_spi_slave { 19 } else { board.default_spi_mosi };
+            if !allocated.contains(&def) { def } else { board.valid_gpios.iter().copied().find(|g| !allocated.contains(g)).unwrap_or(def) }
+        } else if req.mode == "spi_miso" {
+            let is_full_pico = matches!(board.id.as_str(), "pico_w" | "pico_2_w" | "pico_usb");
+            let def = if is_full_pico && !is_spi_slave { 16 } else { board.default_spi_miso };
+            if !allocated.contains(&def) { def } else { board.valid_gpios.iter().copied().find(|g| !allocated.contains(g)).unwrap_or(def) }
+        } else if req.mode == "spi_sck" {
+            let def = board.default_spi_sck;
+            if !allocated.contains(&def) { def } else { board.valid_gpios.iter().copied().find(|g| !allocated.contains(g)).unwrap_or(def) }
+        } else if req.mode == "spi_cs" {
+            let def = board.default_spi_cs;
+            if !allocated.contains(&def) { def } else { board.valid_gpios.iter().copied().find(|g| !allocated.contains(g)).unwrap_or(def) }
         } else if matches!(req.mode.as_str(), "adc" | "adc_ac_rms" | "adc_4_20ma") {
             if board.adc_gpios.contains(&req.recommended_gpio) && !allocated.contains(&req.recommended_gpio) {
                 req.recommended_gpio
@@ -3424,6 +3444,7 @@ pub fn interfacing_recipes() -> Vec<InterfacingRecipe> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::SpiSlaveConfig;
 
     #[test]
     fn embedded_catalog_loads_thousands_of_parts_and_passives() {
@@ -3604,5 +3625,91 @@ mod tests {
 
         let i2c_76 = match_i2c_address_in_catalog(0x76);
         assert!(!i2c_76.is_empty(), "Expected I2C 0x76 matches (BME280/BMP280)");
+    }
+
+    #[test]
+    fn recommend_pins_for_board_slots_spi_slave_and_master_per_mcu() {
+        let mut spi_item = CatalogHardware {
+            id: "test_spi_hs".into(),
+            name: "Portable SPI Handshake".into(),
+            manufacturer: "Test".into(),
+            part_number: "SPI-1".into(),
+            category: "Custom".into(),
+            kind: ComponentKind::AnalogSensor,
+            description: "Test".into(),
+            supply_voltage: "3.3V".into(),
+            wiring_notes: "".into(),
+            formula_description: "".into(),
+            driver_hint: "spi_slave_responder".into(),
+            purchase_url: None,
+            vendor: None,
+            datasheet_url: None,
+            image_url: None,
+            i2c_addresses: vec![],
+            source: "Imported Code".into(),
+            verification: "verified".into(),
+            form_factor: "module".into(),
+            driver_support: "generic_io".into(),
+            electrical_value: None,
+            is_inline_part: false,
+            pin_requirements: vec![
+                PinRequirement { role: "spi_mosi".into(), label: "MOSI".into(), mode: "spi_mosi".into(), recommended_gpio: 16, allowed_gpios: valid_pico_w_gpios(), required: true },
+                PinRequirement { role: "spi_cs".into(), label: "CS".into(), mode: "spi_cs".into(), recommended_gpio: 17, allowed_gpios: valid_pico_w_gpios(), required: true },
+                PinRequirement { role: "spi_sck".into(), label: "SCK".into(), mode: "spi_sck".into(), recommended_gpio: 18, allowed_gpios: valid_pico_w_gpios(), required: true },
+                PinRequirement { role: "spi_miso".into(), label: "MISO".into(), mode: "spi_miso".into(), recommended_gpio: 19, allowed_gpios: valid_pico_w_gpios(), required: true },
+            ],
+            pin_guide: vec![],
+            companion_hardware: vec![],
+            default_inline_components: vec![],
+            default_config: ComponentConfig {
+                spi_slave: Some(SpiSlaveConfig {
+                    enabled: true,
+                    spi_mode: 0,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            secondary_unit: None,
+            custom: true,
+        };
+
+        let used = HashSet::new();
+        let pin_map = |pins: Vec<PinBinding>| -> HashMap<String, u8> {
+            pins.into_iter().map(|p| (p.role, p.gpio)).collect()
+        };
+
+        // SPI Slave on Pico W: GP16=MOSI(RX), GP17=CS, GP18=SCK, GP19=MISO(TX)
+        let pico_slave = pin_map(recommend_pins_for_board(&spi_item, &used, "pico_w"));
+        assert_eq!(pico_slave.get("spi_mosi"), Some(&16));
+        assert_eq!(pico_slave.get("spi_cs"), Some(&17));
+        assert_eq!(pico_slave.get("spi_sck"), Some(&18));
+        assert_eq!(pico_slave.get("spi_miso"), Some(&19));
+
+        // ESP32 DevKit VSPI: GPIO23=MOSI, GPIO19=MISO, GPIO18=SCK, GPIO5=CS
+        let esp32 = pin_map(recommend_pins_for_board(&spi_item, &used, "esp32_devkit"));
+        assert_eq!(esp32.get("spi_mosi"), Some(&23));
+        assert_eq!(esp32.get("spi_miso"), Some(&19));
+        assert_eq!(esp32.get("spi_sck"), Some(&18));
+        assert_eq!(esp32.get("spi_cs"), Some(&5));
+
+        // Arduino Uno R3: D11=MOSI, D12=MISO, D13=SCK, D10=CS
+        let uno = pin_map(recommend_pins_for_board(&spi_item, &used, "arduino_uno_r3"));
+        assert_eq!(uno.get("spi_mosi"), Some(&11));
+        assert_eq!(uno.get("spi_miso"), Some(&12));
+        assert_eq!(uno.get("spi_sck"), Some(&13));
+        assert_eq!(uno.get("spi_cs"), Some(&10));
+
+        // Linux Raspberry Pi: BCM10=MOSI, BCM9=MISO, BCM11=SCK, BCM8=CS
+        let rpi = pin_map(recommend_pins_for_board(&spi_item, &used, "linux_rpi"));
+        assert_eq!(rpi.get("spi_mosi"), Some(&10));
+        assert_eq!(rpi.get("spi_miso"), Some(&9));
+        assert_eq!(rpi.get("spi_sck"), Some(&11));
+        assert_eq!(rpi.get("spi_cs"), Some(&8));
+
+        // SPI Master on Pico W swaps MOSI(TX)=19 and MISO(RX)=16
+        spi_item.default_config.spi_slave = None;
+        let pico_master = pin_map(recommend_pins_for_board(&spi_item, &used, "pico_w"));
+        assert_eq!(pico_master.get("spi_mosi"), Some(&19));
+        assert_eq!(pico_master.get("spi_miso"), Some(&16));
     }
 }

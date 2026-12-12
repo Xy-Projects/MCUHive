@@ -36,6 +36,7 @@ interface CommunityHubModalProps {
   onClose: () => void;
   onCatalogSynced: () => void;
   onUseProjectBlueprint?: (bp: DeviceBlueprint) => void;
+  onOpenInProjectBuilder?: (sub: CommunitySubmission) => void;
 }
 
 export const CommunityHubModal: React.FC<CommunityHubModalProps> = ({
@@ -48,6 +49,7 @@ export const CommunityHubModal: React.FC<CommunityHubModalProps> = ({
   onClose,
   onCatalogSynced,
   onUseProjectBlueprint,
+  onOpenInProjectBuilder,
 }) => {
   const [tab, setTab] = useState<'browse' | 'submit' | 'moderate'>(initialTab);
   const [hubConfig, setHubConfig] = useState<CommunityHubConfig | null>(null);
@@ -449,6 +451,13 @@ export const CommunityHubModal: React.FC<CommunityHubModalProps> = ({
                   {feedItems.map((sub) => {
                     const bp = sub.payload?.device_blueprint as DeviceBlueprint | undefined;
                     const part = sub.payload?.item as CatalogHardware | undefined;
+                    const bundledCustom = Array.isArray(sub.payload?.custom_parts)
+                      ? (sub.payload.custom_parts as CatalogHardware[])
+                      : [];
+                    const anns = Array.isArray(sub.payload?.annotations)
+                      ? (sub.payload.annotations as Array<{ kind?: string; title?: string; body?: string }>)
+                      : [];
+                    const warnCount = anns.filter((a) => a.kind === 'warning' || a.kind === 'caution').length;
                     return (
                       <div key={sub.id} className="comp-card" style={{ gap: 8 }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
@@ -459,12 +468,22 @@ export const CommunityHubModal: React.FC<CommunityHubModalProps> = ({
                             </div>
                           </div>
                           <span className="tag" style={{ fontSize: 10 }}>
-                            {sub.submission_kind === 'project' ? 'Build' : sub.submission_kind === 'board_profile' ? 'Board' : 'Part'}
+                            {sub.submission_kind === 'project' ? 'Project' : sub.submission_kind === 'board_profile' ? 'Board' : 'Part'}
                           </span>
                         </div>
                         {sub.summary && (
                           <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
                             {sub.summary}
+                          </div>
+                        )}
+                        {warnCount > 0 && (
+                          <div className="callout warn" style={{ fontSize: 11, padding: '5px 8px' }}>
+                            <strong>{warnCount} Safety Warning{warnCount === 1 ? '' : 's'}:</strong>{' '}
+                            {anns
+                              .filter((a) => a.kind === 'warning' || a.kind === 'caution')
+                              .slice(0, 2)
+                              .map((a) => a.title || a.body)
+                              .join(' · ')}
                           </div>
                         )}
                         <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
@@ -475,7 +494,12 @@ export const CommunityHubModal: React.FC<CommunityHubModalProps> = ({
                           )}
                           {bp && (
                             <span className="tag mono" style={{ fontSize: 10 }}>
-                              {bp.components?.length ?? 0} component(s)
+                              {bp.components?.length ?? 0} part(s)
+                            </span>
+                          )}
+                          {bundledCustom.length > 0 && (
+                            <span className="tag mono" style={{ fontSize: 10, color: 'var(--accent)', borderColor: 'var(--accent)' }}>
+                              +{bundledCustom.length} custom catalog part{bundledCustom.length === 1 ? '' : 's'}
                             </span>
                           )}
                           {sub.tags.map((t) => (
@@ -488,6 +512,18 @@ export const CommunityHubModal: React.FC<CommunityHubModalProps> = ({
                               <UploadCloud size={12} /> Import Part
                             </button>
                           )}
+                          {bp && onOpenInProjectBuilder && (
+                            <button
+                              className="btn btn-sm"
+                              onClick={() => {
+                                onOpenInProjectBuilder(sub);
+                                onClose();
+                              }}
+                              title="Open in Project Builder to auto-slot onto any board, inspect notes, or export code"
+                            >
+                              <Sparkles size={12} /> Open &amp; Remap
+                            </button>
+                          )}
                           {bp && onUseProjectBlueprint && (
                             <button
                               className="btn btn-sm btn-primary"
@@ -496,7 +532,7 @@ export const CommunityHubModal: React.FC<CommunityHubModalProps> = ({
                                 onClose();
                               }}
                             >
-                              <Cpu size={12} /> Clone &amp; Flash Build
+                              <Cpu size={12} /> Clone &amp; Flash
                             </button>
                           )}
                           <button className="btn btn-sm" onClick={() => handleDownloadPack(sub)}>

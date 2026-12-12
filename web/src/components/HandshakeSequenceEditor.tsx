@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Copy,
   Cpu,
+  FileCode2,
   Play,
   Plus,
   Repeat,
@@ -28,6 +29,7 @@ import type {
   PinBinding,
   SpiSlaveConfig,
 } from '../types';
+import { HandshakeCodeImportModal } from './HandshakeCodeImportModal';
 import { SpiSlaveResponderPanel } from './SpiSlaveResponderPanel';
 
 interface HandshakeSequenceEditorProps {
@@ -35,12 +37,20 @@ interface HandshakeSequenceEditorProps {
   pins: PinBinding[];
   serial?: HandshakeSerialConfig | null;
   spiSlave?: SpiSlaveConfig | null;
+  boardType?: string;
+  occupiedGpios?: Set<number>;
   onChangeSteps: (next: HandshakeStep[]) => void;
   onChangeSerial?: (next: HandshakeSerialConfig | null) => void;
   onChangeSpiSlave?: (next: SpiSlaveConfig | null) => void;
   onEnsurePins: (
     reqs: Array<{ role: string; mode: string; pull?: PinBinding['pull']; preferredGpio?: number }>,
   ) => void;
+  onApplyImportedCode?: (payload: {
+    pins: PinBinding[];
+    steps: HandshakeStep[];
+    serial: HandshakeSerialConfig | null;
+    spiSlave: SpiSlaveConfig | null;
+  }) => void;
   canRunTest?: boolean;
   deviceOnline?: boolean;
   onRunTest?: (opts: { trigger: string; group?: string | null }) => Promise<HandshakeTestResult>;
@@ -475,10 +485,13 @@ export const HandshakeSequenceEditor: React.FC<HandshakeSequenceEditorProps> = (
   pins,
   serial,
   spiSlave,
+  boardType = 'pico_w',
+  occupiedGpios,
   onChangeSteps,
   onChangeSerial,
   onChangeSpiSlave,
   onEnsurePins,
+  onApplyImportedCode,
   canRunTest = false,
   deviceOnline = false,
   onRunTest,
@@ -487,6 +500,7 @@ export const HandshakeSequenceEditor: React.FC<HandshakeSequenceEditorProps> = (
   const [showPresets, setShowPresets] = useState(steps.length === 0 && !spiSlave?.enabled);
   const [showSerial, setShowSerial] = useState(Boolean(serial && Object.values(serial).some((v) => v != null && v !== false && v !== '')));
   const [showSpiSlave, setShowSpiSlave] = useState(Boolean(spiSlave?.enabled));
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
   const [filterTrigger, setFilterTrigger] = useState<string>('all');
   const [testTrigger, setTestTrigger] = useState<string>('all');
@@ -655,6 +669,17 @@ export const HandshakeSequenceEditor: React.FC<HandshakeSequenceEditorProps> = (
         </button>
 
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {open && onApplyImportedCode && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ fontSize: 11, borderColor: 'var(--accent)', color: 'var(--accent)' }}
+              onClick={() => setImportModalOpen(true)}
+              title="Upload or paste Pico C, Arduino .ino, ESP-IDF, or MicroPython handshake code to auto-convert & slot pins"
+            >
+              <FileCode2 size={11} /> Import Code (.c/.ino/.py)
+            </button>
+          )}
           {open && onChangeSpiSlave && (
             <button
               type="button"
@@ -716,6 +741,7 @@ export const HandshakeSequenceEditor: React.FC<HandshakeSequenceEditorProps> = (
             <SpiSlaveResponderPanel
               value={spiSlave ?? null}
               pins={pins}
+              boardType={boardType}
               onChange={onChangeSpiSlave}
               onEnsurePins={onEnsurePins}
               canRunTest={canRunTest}
@@ -2170,6 +2196,26 @@ export const HandshakeSequenceEditor: React.FC<HandshakeSequenceEditorProps> = (
             </div>
           )}
         </>
+      )}
+
+      {importModalOpen && onApplyImportedCode && (
+        <HandshakeCodeImportModal
+          mode="apply"
+          defaultTargetBoardId={boardType}
+          occupiedGpios={occupiedGpios}
+          onClose={() => setImportModalOpen(false)}
+          onApplyToComponent={({ pins: nextPins, steps: nextSteps, serial: nextSer, spiSlave: nextSlv }) => {
+            onApplyImportedCode({
+              pins: nextPins,
+              steps: nextSteps,
+              serial: nextSer,
+              spiSlave: nextSlv,
+            });
+            setOpen(true);
+            if (nextSlv?.enabled) setShowSpiSlave(true);
+            if (nextSer) setShowSerial(true);
+          }}
+        />
       )}
     </div>
   );

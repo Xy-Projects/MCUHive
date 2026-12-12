@@ -631,6 +631,13 @@ export const api = {
     tags?: string[];
     tested_on_hardware?: boolean;
     device_id?: string;
+    project_blueprint?: DeviceBlueprint;
+    custom_parts?: CatalogHardware[];
+    annotations?: Array<Record<string, unknown>>;
+    source_code?: string;
+    source_framework?: string;
+    source_filename?: string;
+    companion_mcu_id?: string;
     catalog_item_id?: string;
     catalog_item?: CatalogHardware;
     board_profile?: Record<string, unknown>;

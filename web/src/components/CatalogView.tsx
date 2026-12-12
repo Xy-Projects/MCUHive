@@ -39,6 +39,8 @@ import {
 } from '../bundledBus';
 import { ApplianceOptionGroups } from './ApplianceOptionGroups';
 import { BundledBusConfigurator } from './BundledBusConfigurator';
+import { HandshakeCodeImportModal } from './HandshakeCodeImportModal';
+import { formatHandshakeStepSummary } from './HandshakeSequenceEditor';
 import { PinWiringGuide } from './PinWiringGuide';
 import { VisualWiringDiagram } from './VisualWiringDiagram';
 import type {
@@ -95,6 +97,7 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
   } | null>(null);
   const [packStatus, setPackStatus] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [importingPack, setImportingPack] = useState(false);
+  const [codeImportOpen, setCodeImportOpen] = useState(false);
   const [retrofitSelections, setRetrofitSelections] = useState<
     Record<string, { control: ControlOption; monitor: MonitorOption }>
   >({});
@@ -368,6 +371,14 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               />
               <button className="btn btn-sm btn-primary" onClick={onOpenCustomModal}>
                 <Plus size={13} /> Add Custom Part
+              </button>
+              <button
+                className="btn btn-sm"
+                style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                onClick={() => setCodeImportOpen(true)}
+                title="Upload or paste working Pico C, Arduino .ino, ESP-IDF, or MicroPython handshake code to create a portable cross-board catalog part"
+              >
+                <FileCode2 size={13} /> Import Code
               </button>
               <button className="btn btn-sm" onClick={() => packInputRef.current?.click()} disabled={importingPack}>
                 <FileUp size={13} /> Import Pack
@@ -807,6 +818,25 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                       I2C {i2c.slice(0, 3).join(', ')}
                     </span>
                   )}
+                  {item.default_config?.spi_slave?.enabled && (
+                    <span
+                      className="tag mono"
+                      style={{ fontSize: 10, color: 'var(--accent)', borderColor: 'var(--accent)' }}
+                      title="Portable Hardware SPI Slave Responder — auto-slots SPI pins across boards"
+                    >
+                      SPI Slave · {item.default_config.spi_slave.rules.length} cmd
+                    </span>
+                  )}
+                  {(item.default_config?.handshake_steps?.length ?? 0) > 0 && (
+                    <span
+                      className="tag mono"
+                      style={{ fontSize: 10, color: 'var(--accent)', borderColor: 'var(--accent)' }}
+                      title="Portable cross-board handshake sequence"
+                    >
+                      {item.default_config.handshake_steps!.length} Handshake Step
+                      {item.default_config.handshake_steps!.length === 1 ? '' : 's'}
+                    </span>
+                  )}
                 </div>
 
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -959,6 +989,8 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                                 mode: r.mode,
                               }))
                       }
+                      handshakeSteps={item.default_config?.handshake_steps}
+                      spiSlave={item.default_config?.spi_slave}
                       inlineComponents={inlineDefaults}
                       retrofitPlan={plan}
                       bundledBusPlan={busPlan}
@@ -1020,6 +1052,77 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                       defaultOpen={true}
                       compact={true}
                     />
+                  )}
+
+                  {((item.default_config?.handshake_steps?.length ?? 0) > 0 ||
+                    item.default_config?.spi_slave?.enabled) && (
+                    <div className="companion-box">
+                      <div className="companion-header" style={{ justifyContent: 'space-between' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          <FileCode2 size={11} />
+                          Portable Handshake Blueprint (auto-slots to any board)
+                        </span>
+                        <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                          {item.default_config?.spi_slave?.enabled
+                            ? `SPI Slave Mode ${item.default_config.spi_slave.spi_mode ?? 0} · ${item.default_config.spi_slave.rules.length} cmd rule${item.default_config.spi_slave.rules.length === 1 ? '' : 's'}`
+                            : `${item.default_config?.handshake_steps?.length ?? 0} init step${(item.default_config?.handshake_steps?.length ?? 0) === 1 ? '' : 's'}`}
+                        </span>
+                      </div>
+
+                      {item.default_config?.spi_slave?.enabled && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          {item.default_config.spi_slave.rules.map((r, idx) => (
+                            <div
+                              key={r.id || idx}
+                              className="mono"
+                              style={{
+                                fontSize: 10.5,
+                                color: 'var(--text-secondary)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 6,
+                                flexWrap: 'wrap',
+                                opacity: r.enabled === false ? 0.55 : 1,
+                              }}
+                            >
+                              <span className="badge-required" style={{ fontSize: 9.5 }}>
+                                CMD {r.command_hex}
+                              </span>
+                              <strong style={{ color: 'var(--text-primary)' }}>
+                                {r.name || `Rule ${idx + 1}`}
+                              </strong>
+                              <span>
+                                → {r.dummy_bytes > 0 ? `${r.dummy_bytes} dummy + ` : ''}
+                                {r.response_mode === 'lut_random'
+                                  ? `${r.total_length ?? 128}B Dynamic LUT + xorshift32`
+                                  : r.response_hex
+                                    ? `${r.response_hex.slice(0, 26)}${r.response_hex.length > 26 ? '…' : ''}`
+                                    : '(ack only)'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {(item.default_config?.handshake_steps?.length ?? 0) > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                          {(item.default_config?.handshake_steps ?? []).slice(0, 8).map((step, idx) => (
+                            <div
+                              key={idx}
+                              className="mono"
+                              style={{ fontSize: 10.5, color: 'var(--text-secondary)' }}
+                            >
+                              {idx + 1}. {formatHandshakeStepSummary(step)}
+                            </div>
+                          ))}
+                          {(item.default_config?.handshake_steps?.length ?? 0) > 8 && (
+                            <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                              + {(item.default_config?.handshake_steps?.length ?? 0) - 8} more step(s)
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   )}
 
                   {inlineDefaults.length > 0 && (
@@ -1145,6 +1248,28 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
               : `Load More Parts (${(totalMatching - items.length).toLocaleString()} remaining)`}
           </button>
         </div>
+      )}
+
+      {codeImportOpen && (
+        <HandshakeCodeImportModal
+          mode="catalog"
+          defaultTargetBoardId={selectedDevice?.board_type ?? 'pico_w'}
+          onClose={() => setCodeImportOpen(false)}
+          onSavedToCatalog={(saved) => {
+            setCodeImportOpen(false);
+            setPinnedItem(saved);
+            setExpandedIds((prev) => {
+              const next = new Set(prev);
+              next.add(saved.id);
+              return next;
+            });
+            setPackStatus({
+              kind: 'ok',
+              text: `Imported portable handshake "${saved.name}" into the Hardware Catalog — ready to slot onto any MCU board!`,
+            });
+            onRefreshCatalog?.();
+          }}
+        />
       )}
     </div>
   );
