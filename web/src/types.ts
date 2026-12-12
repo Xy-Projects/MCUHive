@@ -825,6 +825,31 @@ export interface ProjectAnnotation {
   target_ref?: string | null;
 }
 
+export type ProjectWireSignal =
+  | 'spi'
+  | 'uart'
+  | 'i2c'
+  | 'gpio'
+  | 'power'
+  | 'ground'
+  | 'analog'
+  | 'pwm'
+  | 'onewire'
+  | 'custom';
+
+export interface ProjectConnection {
+  id: string;
+  /** Node ID: 'primary', companion ID (e.g. 'comp-xxx'), or part ID */
+  from_node: string;
+  from_pin: string;
+  to_node: string;
+  to_pin: string;
+  signal: ProjectWireSignal;
+  /** Optional inline component or signal caveat shown right on the wire (e.g. 'High-Z MISO', 'BSS138 3.3V↔5V') */
+  inline_note?: string | null;
+  auto?: boolean;
+}
+
 export interface ProjectBuilderBundle {
   schema_version: string;
   title: string;
@@ -837,6 +862,7 @@ export interface ProjectBuilderBundle {
   source_code?: string | null;
   annotations: ProjectAnnotation[];
   companion_mcu_id?: string | null;
+  connections?: ProjectConnection[];
   device_blueprint: DeviceBlueprint;
   custom_parts: CatalogHardware[];
 }

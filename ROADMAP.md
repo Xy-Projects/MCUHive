@@ -261,6 +261,14 @@
 
 ## Fixes & Changelog
 
+### v0.10.4 — Interactive Multi-Board Project Topology Schematic, Direct Catalog Device Picker & Inter-Part Connection Editor (2026-12-12)
+- **Feature (Direct "+ Add Device from Catalog" Picker & Auto-Wiring — `ProjectBuilderView.tsx`, `projectCodeImporter.ts`)**:
+  - Added a live searchable **"+ Add Device from Catalog"** drawer in Step 2 searching all 20,000+ catalog parts and dropping them directly into the project with their real `pin_guide`, `pin_requirements`, `supply_voltage`, and `default_inline_components` via `createPartFromCatalogItem()`, automatically wiring matching Main Controller & Companion MCU buses (`UART TX↔RX`, `SPI MOSI/MISO(High-Z)/SCK/CS`, `I2C SDA/SCL`, `Common GND`) via `buildAutoConnectionsToTarget()`.
+- **Feature (Step 2B Explicit Inter-Board / Inter-Part Connection Editor — `types.ts`, `ProjectBuilderView.tsx`, `server/src/routes/community.rs`)**:
+  - Added `ProjectConnection` end-to-end (frontend + Community Hub persistence) letting users add, edit, or delete explicit wires between ANY two nodes (`Main Controller`, `Companion MCU(s)`, and `Catalog / Custom Devices`) with real pin dropdowns (`getNodeSelectablePins`), custom pin labels, signal types, and inline notes (`High-Z MISO`, `BSS138 3.3V↔5V`, `4.7 kΩ`), plus 1-click **Auto-Wire** and automatic wire re-routing (`rewireConnectionsAfterConsolidation`) when consolidating a companion MCU onto the main board.
+- **Feature (Interactive Multi-Board Project Topology Schematic — `web/src/components/ProjectTopologyDiagram.tsx`)**:
+  - Built a 3-column orthogonal SVG schematic (`Main Controller` → `Companion MCU(s)` → `Connected Catalog & Custom Devices`) with upper express bus corridors (so `Main → Target` UART wires route cleanly above companion MCUs without crossing), color-coded traces, inline component/High-Z pills, automatic `5V ↔ 3.3V` mismatch warnings, unwired device cues (so added catalog devices always appear immediately), zoom controls, and SVG export.
+
 ### v0.10.3 — Hardware High-Z (Tri-State) MISO SPI Slave (`0.9.7-mpy`), Upgraded ATtiny/USI & RPi 2-Pin UART Parser + Interactive Parser Assist (2026-12-12)
 - **Feature (First-Class High-Z / Tri-State MISO Across Schema, UI, Exporters & Pico Firmware `0.9.7-mpy`)**:
   - Added `miso_high_z` to `SpiSlaveConfig` in `server/src/models.rs`, `web/src/types.ts`, and `SpiSlaveResponderPanel.tsx`.

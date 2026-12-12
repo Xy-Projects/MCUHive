@@ -22,6 +22,8 @@ import type {
   McuBoardProfile,
   PinBinding,
   ProjectAnnotation,
+  ProjectConnection,
+  ProjectWireSignal,
   SpiSlaveConfig,
 } from './types';
 
@@ -47,6 +49,8 @@ export interface DetectedProjectPart {
   originBoardId?: string;
   originBoardLabel?: string;
   consolidatedFromBoardId?: string;
+  /** True when added from Catalog/manually as an external target device that MCUs connect into */
+  isCatalogDevice?: boolean;
 }
 
 export type CompanionLinkBus = 'gpio' | 'spi' | 'i2c' | 'uart' | 'independent';
@@ -1085,4 +1089,433 @@ export function consolidateCompanionIntoPrimary(opts: {
     addedAnnotations,
     removedBridgePartCount,
   };
+}
+
+/**
+ * Creates a first-class DetectedProjectPart directly from a Hardware Catalog entry, preserving its
+ * real pin requirements, full pin_guide, default config, supply voltage, and inline components.
+ */
+export function createPartFromCatalogItem(
+  item: CatalogHardware,
+  boardId: string,
+  existingParts: DetectedProjectPart[],
+): DetectedProjectPart {
+  const board = getBoardProfile(boardId);
+  const occupied = new Set<number>();
+  for (const ep of existingParts) {
+    for (const p of ep.pins) {
+      if (p.mode !== 'i2c_sda' && p.mode !== 'i2c_scl') occupied.add(p.gpio);
+    }
+  }
+
+  const rawReqPins: PinBinding[] = (item.pin_requirements ?? []).map((r) => ({
+    role: r.role,
+    gpio: r.recommended_gpio,
+    mode: r.mode,
+  }));
+  const mappedPins =
+    rawReqPins.length > 0
+      ? remapPinsForBoard(rawReqPins, board.id, {
+          spiSlave: Boolean(item.default_config?.spi_slave?.enabled),
+          occupiedGpios: occupied,
+        })
+      : [];
+
+  const bus: DetectedProjectPart['bus'] = item.default_config?.spi_slave?.enabled
+    ? 'spi_slave'
+    : mappedPins.some((p) => p.mode.startsWith('i2c_'))
+      ? 'i2c'
+      : mappedPins.some((p) => p.mode.startsWith('spi_'))
+        ? 'spi'
+        : mappedPins.some((p) => p.mode.startsWith('uart_'))
+          ? 'uart'
+          : mappedPins.some((p) => p.mode === 'onewire')
+            ? 'onewire'
+            : mappedPins.some((p) => p.mode === 'neopixel')
+              ? 'neopixel'
+              : mappedPins.some((p) => p.mode === 'pwm')
+                ? 'pwm'
+                : mappedPins.some((p) => p.mode.startsWith('adc'))
+                  ? 'adc'
+                  : 'gpio';
+
+  return {
+    id: makePartId('cat'),
+    name: item.name,
+    hardwareLabel: item.name,
+    kind: item.kind,
+    catalogIdHint: item.id,
+    catalogQuery: item.name,
+    bus,
+    pins: mappedPins,
+    config: defaultConfig(item.default_config ?? {}),
+    inlineComponents: item.default_inline_components ?? [],
+    confidence: 'high',
+    evidence: `Added from Hardware Catalog (${item.source || item.category})${item.supply_voltage ? ` · ${item.supply_voltage}` : ''}`,
+    linkedCatalogItem: item,
+    originBoardId: board.id,
+    originBoardLabel: board.short_name,
+    isCatalogDevice: true,
+  };
+}
+
+export interface SelectableNodePin {
+  label: string;
+  signal: ProjectWireSignal;
+  hint?: string;
+}
+
+export function signalFromModeOrPin(modeOrName: string): ProjectWireSignal {
+  const s = modeOrName.toLowerCase();
+  if (s.includes('spi') || /\b(mosi|miso|sck|sclk|usck|cs|csn|ss|do|di)\b/.test(s)) return 'spi';
+  if (s.includes('uart') || /\b(tx|rx|txd|rxd|serial)\b/.test(s)) return 'uart';
+  if (s.includes('i2c') || /\b(sda|scl)\b/.test(s)) return 'i2c';
+  if (s.includes('onewire') || /\b1-?wire|dq\b/.test(s)) return 'onewire';
+  if (s.includes('adc') || /\b(analog|ain|vout|sense)\b/.test(s)) return 'analog';
+  if (s.includes('pwm') || /\b(servo|fan|tach)\b/.test(s)) return 'pwm';
+  if (/\b(gnd|agnd|ground|vss|com|0v)\b/.test(s)) return 'ground';
+  if (/\b(vcc|vdd|3v3|3\.3v|5v|vbus|vsys|vin|vmot|12v|24v|pwr|power)\b/.test(s)) return 'power';
+  return 'gpio';
+}
+
+/**
+ * Returns every selectable pin/terminal on a node (Main Controller, Companion MCU, or Catalog/Custom Part)
+ * so the Connection Editor dropdown always exposes real board GPIOs & real catalog pin_guide terminals.
+ */
+export function getNodeSelectablePins(opts: {
+  nodeId: string;
+  boardId: string;
+  parts: DetectedProjectPart[];
+  companions: CompanionBoardDraft[];
+}): SelectableNodePin[] {
+  const out: SelectableNodePin[] = [];
+  const seen = new Set<string>();
+  const add = (label: string, signal: ProjectWireSignal, hint?: string) => {
+    const key = label.trim().toLowerCase();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ label: label.trim(), signal, hint });
+  };
+
+  if (opts.nodeId === 'primary') {
+    const board = getBoardProfile(opts.boardId);
+    for (const pt of opts.parts) {
+      if (pt.isCatalogDevice) continue;
+      for (const p of pt.pins) {
+        const gLbl = formatBoardGpioLabel(board, p.gpio);
+        const hiz = p.mode === 'spi_miso' && pt.config.spi_slave?.miso_high_z ? ' (High-Z)' : '';
+        add(`${gLbl} · ${p.role.toUpperCase()}${hiz}`, signalFromModeOrPin(p.mode), pt.name);
+      }
+    }
+    // Always offer board default UART/SPI/I2C & power rails
+    add(`${formatBoardGpioLabel(board, board.default_uart_tx)} · UART TX`, 'uart');
+    add(`${formatBoardGpioLabel(board, board.default_uart_rx)} · UART RX`, 'uart');
+    if (board.default_spi_mosi !== undefined) {
+      add(`${formatBoardGpioLabel(board, board.default_spi_mosi)} · SPI MOSI`, 'spi');
+      add(`${formatBoardGpioLabel(board, board.default_spi_miso ?? 19)} · SPI MISO`, 'spi');
+      add(`${formatBoardGpioLabel(board, board.default_spi_sck ?? 18)} · SPI SCK`, 'spi');
+      add(`${formatBoardGpioLabel(board, board.default_spi_cs ?? 17)} · SPI CS`, 'spi');
+    }
+    add(`${formatBoardGpioLabel(board, board.default_i2c_sda)} · I2C SDA`, 'i2c');
+    add(`${formatBoardGpioLabel(board, board.default_i2c_scl)} · I2C SCL`, 'i2c');
+    for (const rail of board.power_rails) {
+      add(rail, signalFromModeOrPin(rail));
+    }
+    add('GND', 'ground');
+    for (const g of board.valid_gpios.slice(0, 12)) {
+      add(formatBoardGpioLabel(board, g), 'gpio');
+    }
+    return out;
+  }
+
+  const comp = opts.companions.find((c) => c.id === opts.nodeId);
+  if (comp) {
+    const cb = getBoardProfile(comp.boardId);
+    for (const pt of comp.parts) {
+      for (const p of pt.pins) {
+        const gLbl = formatBoardGpioLabel(cb, p.gpio);
+        const hiz = p.mode === 'spi_miso' && pt.config.spi_slave?.miso_high_z ? ' (High-Z)' : '';
+        add(`${gLbl} · ${p.role.toUpperCase()}${hiz}`, signalFromModeOrPin(p.mode), pt.name);
+      }
+    }
+    if (cb.id === 'attiny85') {
+      add('PB0 · SPI MOSI (DI)', 'spi');
+      add('PB1 · SPI MISO (DO · High-Z)', 'spi');
+      add('PB2 · SPI SCK (USCK)', 'spi');
+      add('PB3 · SPI CS', 'spi');
+      add('PB4 · GPIO / CS', 'gpio');
+    } else if (cb.default_spi_mosi !== undefined) {
+      add(`${formatBoardGpioLabel(cb, cb.default_spi_mosi)} · SPI MOSI`, 'spi');
+      add(`${formatBoardGpioLabel(cb, cb.default_spi_miso ?? 1)} · SPI MISO`, 'spi');
+      add(`${formatBoardGpioLabel(cb, cb.default_spi_sck ?? 2)} · SPI SCK`, 'spi');
+      add(`${formatBoardGpioLabel(cb, cb.default_spi_cs ?? 3)} · SPI CS`, 'spi');
+    }
+    add(`VCC (${cb.logic_voltage_v}V)`, 'power');
+    add('GND', 'ground');
+    for (const g of cb.valid_gpios.slice(0, 10)) {
+      add(formatBoardGpioLabel(cb, g), 'gpio');
+    }
+    return out;
+  }
+
+  // External Catalog / Custom Device part
+  const allParts = [...opts.parts, ...opts.companions.flatMap((c) => c.parts)];
+  const part = allParts.find((p) => p.id === opts.nodeId);
+  if (part) {
+    const cat = part.customPart ?? part.linkedCatalogItem;
+    if (cat?.pin_guide && cat.pin_guide.length > 0) {
+      for (const pg of cat.pin_guide) {
+        const sig: ProjectWireSignal =
+          pg.category === 'power'
+            ? 'power'
+            : pg.category === 'ground'
+              ? 'ground'
+              : signalFromModeOrPin(`${pg.pin} ${pg.pin_role ?? ''} ${pg.target}`);
+        add(pg.pin, sig, pg.notes);
+      }
+    }
+    for (const p of part.pins) {
+      add(p.role.toUpperCase(), signalFromModeOrPin(p.mode));
+    }
+    // Standard target bus terminals so any catalog appliance/controller can receive UART/SPI/I2C/GPIO wires
+    add('UART RX', 'uart');
+    add('UART TX', 'uart');
+    add('SPI MOSI', 'spi');
+    add('SPI MISO', 'spi');
+    add('SPI SCK', 'spi');
+    add('SPI CS', 'spi');
+    add('I2C SDA', 'i2c');
+    add('I2C SCL', 'i2c');
+    add('SIGNAL / CTRL', 'gpio');
+    add(cat?.supply_voltage ? `VCC (${cat.supply_voltage})` : 'VCC', 'power');
+    add('GND', 'ground');
+  }
+  return out;
+}
+
+/**
+ * Auto-generates clean wires connecting Main Controller + Companion MCU(s) to a Target Catalog Device
+ * (e.g. RPi 2-pin UART TX/RX + ATtiny85 SPI Slave High-Z MISO -> Target Appliance/Module + Common GND).
+ */
+export function buildAutoConnectionsToTarget(opts: {
+  targetPart: DetectedProjectPart;
+  primaryBoardId: string;
+  primaryParts: DetectedProjectPart[];
+  companions: CompanionBoardDraft[];
+  existingConnections: ProjectConnection[];
+}): ProjectConnection[] {
+  const newConns: ProjectConnection[] = [];
+  const pBoard = getBoardProfile(opts.primaryBoardId);
+  const existingKeys = new Set(
+    opts.existingConnections.map(
+      (c) => `${c.from_node}|${c.from_pin.toLowerCase()}|${c.to_node}|${c.to_pin.toLowerCase()}`,
+    ),
+  );
+  const addWire = (
+    from_node: string,
+    from_pin: string,
+    to_node: string,
+    to_pin: string,
+    signal: ProjectWireSignal,
+    inline_note?: string | null,
+  ) => {
+    const key = `${from_node}|${from_pin.toLowerCase()}|${to_node}|${to_pin.toLowerCase()}`;
+    if (existingKeys.has(key)) return;
+    existingKeys.add(key);
+    newConns.push({
+      id: makePartId('wire'),
+      from_node,
+      from_pin,
+      to_node,
+      to_pin,
+      signal,
+      inline_note: inline_note ?? null,
+      auto: true,
+    });
+  };
+
+  const cat = opts.targetPart.customPart ?? opts.targetPart.linkedCatalogItem;
+  const targetPinGuide = cat?.pin_guide ?? [];
+  const findTargetPin = (re: RegExp, fallback: string) =>
+    targetPinGuide.find((pg) => re.test(`${pg.pin} ${pg.pin_role ?? ''}`.replace(/[_-]+/g, ' ')))?.pin ?? fallback;
+
+  const targetNeeds5v = Boolean(cat?.supply_voltage && /\b5v\b/i.test(cat.supply_voltage));
+  const shiftNoteFor = (srcVoltageV: number) =>
+    targetNeeds5v && srcVoltageV < 4.5 ? 'BSS138 3.3V↔5V' : null;
+
+  // 1. Wire primary code interfaces (UART, SPI Slave, I2C) into the target device
+  let wiredAnyFromPrimary = false;
+  for (const pt of opts.primaryParts) {
+    if (pt.id === opts.targetPart.id || pt.isCatalogDevice) continue;
+    const isUart = pt.bus === 'uart' || pt.pins.some((p) => p.mode.startsWith('uart_'));
+    const isSpi = pt.bus === 'spi_slave' || pt.bus === 'spi' || pt.pins.some((p) => p.mode.startsWith('spi_'));
+    const isI2c = pt.bus === 'i2c' || pt.pins.some((p) => p.mode.startsWith('i2c_'));
+
+    if (isUart) {
+      const tx = pt.pins.find((p) => p.mode === 'uart_tx');
+      const rx = pt.pins.find((p) => p.mode === 'uart_rx');
+      if (tx) {
+        addWire(
+          'primary',
+          `${formatBoardGpioLabel(pBoard, tx.gpio)} · UART TX`,
+          opts.targetPart.id,
+          findTargetPin(/\brx\b|\brxd\b|uart_rx/i, 'UART RX'),
+          'uart',
+          shiftNoteFor(pBoard.logic_voltage_v),
+        );
+        wiredAnyFromPrimary = true;
+      }
+      if (rx) {
+        addWire(
+          'primary',
+          `${formatBoardGpioLabel(pBoard, rx.gpio)} · UART RX`,
+          opts.targetPart.id,
+          findTargetPin(/\btx\b|\btxd\b|uart_tx/i, 'UART TX'),
+          'uart',
+          shiftNoteFor(pBoard.logic_voltage_v),
+        );
+        wiredAnyFromPrimary = true;
+      }
+    } else if (isSpi) {
+      const hiz = Boolean(pt.config.spi_slave?.miso_high_z);
+      for (const p of pt.pins) {
+        if (!p.mode.startsWith('spi_')) continue;
+        const roleUp = p.role.replace(/^spi_/i, '').toUpperCase();
+        const note =
+          p.mode === 'spi_miso' && hiz
+            ? 'High-Z MISO'
+            : shiftNoteFor(pBoard.logic_voltage_v);
+        addWire(
+          'primary',
+          `${formatBoardGpioLabel(pBoard, p.gpio)} · SPI ${roleUp}${p.mode === 'spi_miso' && hiz ? ' (High-Z)' : ''}`,
+          opts.targetPart.id,
+          findTargetPin(new RegExp(`\\b${roleUp}\\b`, 'i'), `SPI ${roleUp}`),
+          'spi',
+          note,
+        );
+        wiredAnyFromPrimary = true;
+      }
+    } else if (isI2c && opts.targetPart.bus === 'i2c') {
+      addWire('primary', `${formatBoardGpioLabel(pBoard, pBoard.default_i2c_sda)} · I2C SDA`, opts.targetPart.id, findTargetPin(/\bsda\b/i, 'I2C SDA'), 'i2c');
+      addWire('primary', `${formatBoardGpioLabel(pBoard, pBoard.default_i2c_scl)} · I2C SCL`, opts.targetPart.id, findTargetPin(/\bscl\b/i, 'I2C SCL'), 'i2c');
+      wiredAnyFromPrimary = true;
+    }
+  }
+
+  // If the catalog item itself has pin_requirements and primary had no bus interface matched, wire its own pins from primary!
+  if (!wiredAnyFromPrimary && opts.targetPart.pins.length > 0) {
+    for (const p of opts.targetPart.pins) {
+      addWire(
+        'primary',
+        `${formatBoardGpioLabel(pBoard, p.gpio)} · ${p.role.toUpperCase()}`,
+        opts.targetPart.id,
+        findTargetPin(new RegExp(`\\b${p.role}\\b`, 'i'), p.role.toUpperCase()),
+        signalFromModeOrPin(p.mode),
+        shiftNoteFor(pBoard.logic_voltage_v),
+      );
+    }
+  }
+
+  // 2. Wire every Companion MCU's extracted interfaces (e.g. ATtiny85 SPI Slave w/ High-Z MISO!) to the target device
+  for (const comp of opts.companions) {
+    const cb = getBoardProfile(comp.boardId);
+    let compWired = false;
+    for (const pt of comp.parts) {
+      const hiz = Boolean(pt.config.spi_slave?.miso_high_z);
+      for (const p of pt.pins) {
+        const gLbl = formatBoardGpioLabel(cb, p.gpio);
+        const roleUp = p.role.replace(/^spi_|^uart_/i, '').toUpperCase();
+        const sig = signalFromModeOrPin(p.mode);
+        const targetPin =
+          p.mode === 'uart_tx'
+            ? findTargetPin(/\brx\b|\brxd\b/i, 'UART RX')
+            : p.mode === 'uart_rx'
+              ? findTargetPin(/\btx\b|\btxd\b/i, 'UART TX')
+              : p.mode.startsWith('spi_')
+                ? findTargetPin(new RegExp(`\\b${roleUp}\\b`, 'i'), `SPI ${roleUp}`)
+                : findTargetPin(new RegExp(`\\b${roleUp}\\b`, 'i'), roleUp);
+        const inlineNote = p.mode === 'spi_miso' && hiz ? 'High-Z MISO' : null;
+        addWire(
+          comp.id,
+          `${gLbl} · ${p.mode.startsWith('spi_') ? `SPI ${roleUp}` : roleUp}${inlineNote ? ' (High-Z)' : ''}`,
+          opts.targetPart.id,
+          targetPin,
+          sig,
+          inlineNote,
+        );
+        compWired = true;
+      }
+    }
+    if (compWired) {
+      addWire('primary', 'GND', comp.id, 'GND', 'ground');
+      addWire(comp.id, 'GND', opts.targetPart.id, findTargetPin(/\bgnd\b|ground/i, 'GND'), 'ground');
+    }
+  }
+
+  // Common Ground between Main Controller and Target Device
+  addWire('primary', 'GND', opts.targetPart.id, findTargetPin(/\bgnd\b|ground/i, 'GND'), 'ground');
+
+  return newConns;
+}
+
+/**
+ * Re-routes connections cleanly when a Companion MCU is consolidated onto the Main Controller:
+ * wires from `companion -> target` become `primary (new slotted pin!) -> target`, and redundant
+ * `primary <-> companion` wires are removed.
+ */
+export function rewireConnectionsAfterConsolidation(opts: {
+  connections: ProjectConnection[];
+  companionId: string;
+  targetBoardId: string;
+  mergedParts: DetectedProjectPart[];
+}): ProjectConnection[] {
+  const board = getBoardProfile(opts.targetBoardId);
+  // Build lookup of role -> newly slotted primary GPIO label for ALL remapped parts on the target board
+  const roleToPinLabel = new Map<string, string>();
+  for (const pt of opts.mergedParts) {
+    const hiz = Boolean(pt.config.spi_slave?.miso_high_z);
+    for (const p of pt.pins) {
+      const gLbl = formatBoardGpioLabel(board, p.gpio);
+      const roleShort = p.role.replace(/^spi_|^uart_/i, '').toUpperCase();
+      const label = `${gLbl} · ${p.mode.startsWith('spi_') ? `SPI ${roleShort}` : p.mode.startsWith('uart_') ? `UART ${roleShort}` : roleShort}${p.mode === 'spi_miso' && hiz ? ' (High-Z)' : ''}`;
+      roleToPinLabel.set(p.role.toLowerCase(), label);
+      roleToPinLabel.set(p.mode.toLowerCase(), label);
+      if (p.mode.startsWith('spi_')) roleToPinLabel.set(`spi ${roleShort.toLowerCase()}`, label);
+      if (p.mode.startsWith('uart_')) roleToPinLabel.set(`uart ${roleShort.toLowerCase()}`, label);
+    }
+  }
+
+  const remapPinName = (oldPin: string): string => {
+    const low = oldPin.toLowerCase();
+    for (const [k, v] of roleToPinLabel.entries()) {
+      if (low.includes(k)) return v;
+    }
+    return oldPin;
+  };
+
+  const out: ProjectConnection[] = [];
+  const seen = new Set<string>();
+  for (const c of opts.connections) {
+    // Drop pure inter-MCU bridge wires between primary and removed companion
+    if (
+      (c.from_node === 'primary' && c.to_node === opts.companionId) ||
+      (c.from_node === opts.companionId && c.to_node === 'primary')
+    ) {
+      continue;
+    }
+    const nextFrom = c.from_node === opts.companionId ? 'primary' : c.from_node;
+    const nextTo = c.to_node === opts.companionId ? 'primary' : c.to_node;
+    const next: ProjectConnection = {
+      ...c,
+      from_node: nextFrom,
+      from_pin: nextFrom === 'primary' ? remapPinName(c.from_pin) : c.from_pin,
+      to_node: nextTo,
+      to_pin: nextTo === 'primary' ? remapPinName(c.to_pin) : c.to_pin,
+    };
+    const key = `${next.from_node}|${next.from_pin.toLowerCase()}|${next.to_node}|${next.to_pin.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(next);
+  }
+  return out;
 }

@@ -1471,6 +1471,9 @@ pub struct CommunitySubmitRequest {
     /// Optional multi-MCU companion board definitions & source code (secrets scrubbed on server).
     #[serde(default)]
     pub companion_boards: Vec<serde_json::Value>,
+    /// Optional explicit inter-board / inter-part wiring connections from Project Builder.
+    #[serde(default)]
+    pub connections: Vec<serde_json::Value>,
     /// For "catalog_part": ID of an existing catalog/custom part, or an inline CatalogHardware item.
     #[serde(default)]
     pub catalog_item_id: Option<String>,

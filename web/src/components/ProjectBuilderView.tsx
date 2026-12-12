@@ -57,9 +57,14 @@ import {
 import {
   analyzeBaseCodeProject,
   analyzeCompanionConsolidation,
+  buildAutoConnectionsToTarget,
   buildProjectDeviceBlueprint,
   consolidateCompanionIntoPrimary,
+  createPartFromCatalogItem,
+  getNodeSelectablePins,
   remapProjectPartsForBoard,
+  rewireConnectionsAfterConsolidation,
+  signalFromModeOrPin,
   type CompanionBoardDraft,
   type CompanionLinkBus,
   type DetectedProjectPart,
@@ -72,8 +77,11 @@ import type {
   ModulePinGuide,
   ProjectAnnotation,
   ProjectAnnotationKind,
+  ProjectConnection,
+  ProjectWireSignal,
 } from '../types';
 import { CustomCatalogModal } from './CustomCatalogModal';
+import { ProjectTopologyDiagram } from './ProjectTopologyDiagram';
 import { VisualWiringDiagram } from './VisualWiringDiagram';
 
 interface ProjectBuilderViewProps {
@@ -215,6 +223,7 @@ function loadInitialSubmissionState(sub?: CommunitySubmission | null): {
   tagsText: string;
   boardId: string;
   companions: CompanionBoardDraft[];
+  connections: ProjectConnection[];
   code: string;
   filename: string;
   parts: DetectedProjectPart[];
@@ -229,6 +238,7 @@ function loadInitialSubmissionState(sub?: CommunitySubmission | null): {
       tagsText: '',
       boardId: 'pico_w',
       companions: [],
+      connections: [],
       code: '',
       filename: '',
       parts: [],
@@ -303,6 +313,9 @@ function loadInitialSubmissionState(sub?: CommunitySubmission | null): {
     tagsText: (sub.tags ?? []).join(', '),
     boardId,
     companions,
+    connections: Array.isArray(sub.payload?.connections)
+      ? (sub.payload.connections as ProjectConnection[])
+      : [],
     code: typeof sub.payload?.source_code === 'string' ? sub.payload.source_code : '',
     filename: typeof sub.payload?.source_filename === 'string' ? sub.payload.source_filename : '',
     parts,
@@ -315,6 +328,7 @@ interface ConsolidationUndoSnapshot {
   companion: CompanionBoardDraft;
   prevParts: DetectedProjectPart[];
   prevAnnotations: ProjectAnnotation[];
+  prevConnections: ProjectConnection[];
   targetBoardShortName: string;
   absorbedSummary: string;
 }
@@ -340,7 +354,23 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
 
   const [parts, setParts] = useState<DetectedProjectPart[]>(init.parts);
   const [companions, setCompanions] = useState<CompanionBoardDraft[]>(init.companions);
+  const [connections, setConnections] = useState<ProjectConnection[]>(init.connections ?? []);
   const [consolidationUndo, setConsolidationUndo] = useState<ConsolidationUndoSnapshot | null>(null);
+
+  // Add Device directly from the 20,000+ Hardware Catalog
+  const [addCatalogOpen, setAddCatalogOpen] = useState<boolean>(false);
+  const [addCatalogQ, setAddCatalogQ] = useState<string>('');
+  const [addCatalogResults, setAddCatalogResults] = useState<CatalogHardware[]>([]);
+  const [addCatalogSearching, setAddCatalogSearching] = useState<boolean>(false);
+
+  // Explicit Inter-Board / Inter-Part Connection Builder state
+  const [connFromNode, setConnFromNode] = useState<string>('primary');
+  const [connFromPin, setConnFromPin] = useState<string>('');
+  const [connToNode, setConnToNode] = useState<string>('');
+  const [connToPin, setConnToPin] = useState<string>('');
+  const [connSignal, setConnSignal] = useState<ProjectWireSignal>('uart');
+  const [connInlineNote, setConnInlineNote] = useState<string>('');
+  const [showSingleBoardPinout, setShowSingleBoardPinout] = useState<boolean>(false);
 
   const [annotations, setAnnotations] = useState<ProjectAnnotation[]>(init.annotations);
   const [customParts, setCustomParts] = useState<CatalogHardware[]>(init.customParts);
@@ -551,6 +581,7 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
 
   const removeCompanion = (id: string) => {
     setCompanions((prev) => prev.filter((c) => c.id !== id));
+    setConnections((prev) => prev.filter((w) => w.from_node !== id && w.to_node !== id));
     if (flashTargetSelection === id) setFlashTargetSelection('primary');
   };
 
@@ -608,14 +639,22 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
       companion: comp,
       report,
     });
+    const rewiredConns = rewireConnectionsAfterConsolidation({
+      connections,
+      companionId: compId,
+      targetBoardId: previewBoardId,
+      mergedParts: result.mergedParts,
+    });
     setConsolidationUndo({
       companion: comp,
       prevParts: parts,
       prevAnnotations: annotations,
+      prevConnections: connections,
       targetBoardShortName: previewBoard.short_name,
       absorbedSummary: `Absorbed ${comp.parts.length} part(s) & ${report.absorbedHandshakeSteps} generalized handshake step(s) from ${report.companionBoard.short_name} onto ${previewBoard.short_name}${result.removedBridgePartCount > 0 ? ` (removed ${result.removedBridgePartCount} redundant bridge wire)` : ''}.`,
     });
     setParts(result.mergedParts);
+    setConnections(rewiredConns);
     setAnnotations((prev) => [...prev, ...result.addedAnnotations]);
     setCompanions((prev) => prev.filter((c) => c.id !== compId));
     if (flashTargetSelection === compId) setFlashTargetSelection('primary');
@@ -625,6 +664,7 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
     if (!consolidationUndo) return;
     setParts(consolidationUndo.prevParts);
     setAnnotations(consolidationUndo.prevAnnotations);
+    setConnections(consolidationUndo.prevConnections);
     setCompanions((prev) => [...prev, consolidationUndo.companion]);
     setConsolidationUndo(null);
   };
@@ -640,13 +680,39 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
       sourceBoardId: 'linux_rpi',
     });
     setAnalysis(mainRes);
-    setParts(
-      mainRes.parts.map((pt) => ({
+    const sampleTarget: DetectedProjectPart = {
+      id: 'sample-target-ctrl',
+      name: 'Target Appliance Control Board',
+      hardwareLabel: 'Appliance Control Board (UART + SPI Bus)',
+      kind: 'relay_switch',
+      catalogQuery: 'Appliance Control Board',
+      bus: 'uart',
+      pins: [],
+      config: {
+        unit: '',
+        scale: 1,
+        offset: 0,
+        min_value: 0,
+        max_value: 1,
+        invert: false,
+        handshake_steps: [],
+      },
+      inlineComponents: [],
+      confidence: 'high',
+      evidence: 'Sample target device (replace or add your own from Catalog)',
+      originBoardId: 'linux_rpi',
+      originBoardLabel: 'Raspberry Pi',
+      isCatalogDevice: true,
+    };
+    const mainParts: DetectedProjectPart[] = [
+      ...mainRes.parts.map((pt) => ({
         ...pt,
         originBoardId: 'linux_rpi',
         originBoardLabel: 'Raspberry Pi',
       })),
-    );
+      sampleTarget,
+    ];
+    setParts(mainParts);
     setAnnotations(mainRes.annotations);
 
     const tinyRes = analyzeBaseCodeProject(SAMPLE_ATTINY85_HELPER, {
@@ -669,6 +735,16 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
       })),
     };
     setCompanions([tinyComp]);
+    setConnections(
+      buildAutoConnectionsToTarget({
+        targetPart: sampleTarget,
+        primaryBoardId: 'linux_rpi',
+        primaryParts: mainParts,
+        companions: [tinyComp],
+        existingConnections: [],
+      }),
+    );
+    setConnToNode(sampleTarget.id);
     setTitle('Raspberry Pi (2-Pin UART) + ATtiny85 SPI Slave (High-Z MISO)');
     setSummary('Raspberry Pi communicating over 2 UART pins paired with an ATtiny85 USI SPI Slave using High-Z MISO — switch Target Board to Pico W to consolidate both onto one board using PL022 SSPCR1.SOD High-Z MISO!');
     setCategory('Consumer Appliances & Retrofits');
@@ -725,22 +801,160 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
         prev.map((c) => (c.id === scope ? { ...c, parts: c.parts.filter((p) => p.id !== partId) } : c)),
       );
     }
+    setConnections((prev) => prev.filter((w) => w.from_node !== partId && w.to_node !== partId));
+  };
+
+  const openAddCatalogDrawer = async () => {
+    const nextOpen = !addCatalogOpen;
+    setAddCatalogOpen(nextOpen);
+    if (nextOpen && addCatalogResults.length === 0) {
+      setAddCatalogSearching(true);
+      try {
+        const resp = await api.listCatalog({ q: addCatalogQ, limit: 12 });
+        setAddCatalogResults(resp.items);
+      } catch {
+        setAddCatalogResults([]);
+      } finally {
+        setAddCatalogSearching(false);
+      }
+    }
+  };
+
+  const searchAddCatalog = async (q: string) => {
+    setAddCatalogQ(q);
+    setAddCatalogSearching(true);
+    try {
+      const resp = await api.listCatalog({ q, limit: 12 });
+      setAddCatalogResults(resp.items);
+    } catch {
+      setAddCatalogResults([]);
+    } finally {
+      setAddCatalogSearching(false);
+    }
+  };
+
+  const handleAddCatalogDevice = (item: CatalogHardware) => {
+    const created = createPartFromCatalogItem(item, previewBoardId, parts);
+    const nextParts = [...parts, created];
+    setParts(nextParts);
+    const autoWires = buildAutoConnectionsToTarget({
+      targetPart: created,
+      primaryBoardId: previewBoardId,
+      primaryParts: nextParts,
+      companions,
+      existingConnections: connections,
+    });
+    if (autoWires.length > 0) {
+      setConnections((prev) => [...prev, ...autoWires]);
+    }
+    setConnToNode(created.id);
+    setAddCatalogOpen(false);
+  };
+
+  const handleAutoWireTarget = (targetPart: DetectedProjectPart) => {
+    const autoWires = buildAutoConnectionsToTarget({
+      targetPart,
+      primaryBoardId: previewBoardId,
+      primaryParts: parts,
+      companions,
+      existingConnections: connections,
+    });
+    if (autoWires.length > 0) {
+      setConnections((prev) => [...prev, ...autoWires]);
+    }
+  };
+
+  // All addressable nodes in the Connection Editor (Main Controller + Companion MCUs + Hardware/Catalog Parts)
+  const allConnectableNodes = useMemo(() => {
+    const nodes: Array<{ id: string; label: string; group: 'mcu' | 'device' }> = [
+      { id: 'primary', label: `Main: ${previewBoard.short_name} (${previewBoard.logic_voltage_v}V)`, group: 'mcu' },
+    ];
+    companions.forEach((c, idx) => {
+      const cb = getBoardProfile(c.boardId);
+      nodes.push({
+        id: c.id,
+        label: `Companion #${idx + 1}: ${cb.short_name} (${cb.logic_voltage_v}V)`,
+        group: 'mcu',
+      });
+    });
+    for (const pt of parts) {
+      nodes.push({
+        id: pt.id,
+        label: `${pt.isCatalogDevice || pt.linkedCatalogItem ? 'Device' : 'Part'}: ${pt.name}`,
+        group: 'device',
+      });
+    }
+    for (const c of companions) {
+      for (const pt of c.parts) {
+        if (pt.isCatalogDevice || pt.linkedCatalogItem) {
+          nodes.push({ id: pt.id, label: `Device: ${pt.name}`, group: 'device' });
+        }
+      }
+    }
+    return nodes;
+  }, [previewBoard, companions, parts]);
+
+  const effectiveToNode = useMemo(() => {
+    if (connToNode && allConnectableNodes.some((n) => n.id === connToNode)) return connToNode;
+    return (
+      allConnectableNodes.find((n) => n.group === 'device')?.id ??
+      allConnectableNodes.find((n) => n.id !== connFromNode)?.id ??
+      ''
+    );
+  }, [connToNode, connFromNode, allConnectableNodes]);
+
+  const fromNodePins = useMemo(
+    () => getNodeSelectablePins({ nodeId: connFromNode, boardId: previewBoardId, parts, companions }),
+    [connFromNode, previewBoardId, parts, companions],
+  );
+  const toNodePins = useMemo(
+    () => (effectiveToNode ? getNodeSelectablePins({ nodeId: effectiveToNode, boardId: previewBoardId, parts, companions }) : []),
+    [effectiveToNode, previewBoardId, parts, companions],
+  );
+
+  const handleAddConnection = () => {
+    const fPin = (connFromPin || fromNodePins[0]?.label || '').trim();
+    const tPin = (connToPin || toNodePins[0]?.label || '').trim();
+    if (!connFromNode || !effectiveToNode || connFromNode === effectiveToNode || !fPin || !tPin) return;
+    setConnections((prev) => [
+      ...prev,
+      {
+        id: `wire-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        from_node: connFromNode,
+        from_pin: fPin,
+        to_node: effectiveToNode,
+        to_pin: tPin,
+        signal: connSignal,
+        inline_note: connInlineNote.trim() || null,
+        auto: false,
+      },
+    ]);
+    setConnInlineNote('');
   };
 
   const linkCatalogItemToPart = (scope: 'primary' | string, partId: string, item: CatalogHardware) => {
-    updatePartInScope(scope, partId, (p) => ({
-      ...p,
-      name: item.name,
-      hardwareLabel: item.name,
-      kind: item.kind,
-      catalogIdHint: item.id,
-      linkedCatalogItem: item,
-      inlineComponents: item.default_inline_components ?? p.inlineComponents,
-      config: {
-        ...p.config,
-        unit: item.default_config?.unit || p.config.unit,
-      },
-    }));
+    updatePartInScope(scope, partId, (p) => {
+      const useCatalogPins =
+        p.evidence === 'Added manually in Project Builder' && (item.pin_requirements?.length ?? 0) > 0;
+      const nextPins = useCatalogPins
+        ? createPartFromCatalogItem(item, previewBoardId, parts.filter((x) => x.id !== partId)).pins
+        : p.pins;
+      return {
+        ...p,
+        name: item.name,
+        hardwareLabel: item.name,
+        kind: item.kind,
+        catalogIdHint: item.id,
+        linkedCatalogItem: item,
+        pins: nextPins,
+        isCatalogDevice: p.isCatalogDevice || p.evidence === 'Added manually in Project Builder',
+        inlineComponents: item.default_inline_components ?? p.inlineComponents,
+        config: {
+          ...p.config,
+          unit: item.default_config?.unit || p.config.unit,
+        },
+      };
+    });
     setLinkingTarget(null);
   };
 
@@ -963,6 +1177,7 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
         source_filename: filename || undefined,
         companion_mcu_id: companions[0]?.boardId || undefined,
         companion_boards: companionPayloads.length > 0 ? companionPayloads : undefined,
+        connections: connections.length > 0 ? (connections as unknown as Array<Record<string, unknown>>) : undefined,
         mode,
       });
       onRefreshCatalog();
@@ -2063,12 +2278,19 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
               <Link2 size={14} color="var(--accent)" /> 2. Connected Parts &amp; Hardware Catalog Links ({totalPartsCount})
             </strong>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn-sm" onClick={addManualPart}>
-                <Plus size={12} /> Add Part Manually
-              </button>
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
+                onClick={openAddCatalogDrawer}
+              >
+                <Search size={12} /> {addCatalogOpen ? 'Close Catalog Picker' : '+ Add Device from Catalog'}
+              </button>
+              <button type="button" className="btn btn-sm" onClick={addManualPart}>
+                <Plus size={12} /> Add Blank Part
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
                 onClick={() => {
                   setCustomModalTarget(null);
                   setCustomModalOpen(true);
@@ -2078,6 +2300,85 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Live 20,000+ Catalog Device Picker Drawer */}
+          {addCatalogOpen && (
+            <div
+              style={{
+                border: '1px solid var(--accent)',
+                borderRadius: 'var(--radius-sm)',
+                padding: 10,
+                background: 'var(--bg-surface)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                <strong>Add a target device, appliance, sensor, or module from the 20,000+ Catalog:</strong>{' '}
+                Adding a catalog device puts it directly into your Project Wiring Diagram and automatically wires matching UART / SPI / I2C / GND buses from your Main Controller &amp; Companion MCU(s)!
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  className="input"
+                  style={{ flex: 1, fontSize: 12 }}
+                  value={addCatalogQ}
+                  onChange={(e) => searchAddCatalog(e.target.value)}
+                  placeholder="Search catalog (e.g. Coffee Maker, BME280, Relay, OLED, Servo, Modbus, Appliance)..."
+                  autoFocus
+                />
+                <button type="button" className="btn btn-sm" onClick={() => setAddCatalogOpen(false)}>
+                  Close
+                </button>
+              </div>
+              {addCatalogSearching ? (
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>Searching 20,000+ catalog parts…</div>
+              ) : addCatalogResults.length === 0 ? (
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  No catalog match for &ldquo;{addCatalogQ}&rdquo; — click <strong>Create Missing Custom Part</strong> to author it!
+                </div>
+              ) : (
+                <div style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  {addCatalogResults.map((item) => (
+                    <div
+                      key={item.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                        padding: '6px 9px',
+                        borderRadius: 5,
+                        border: '1px solid var(--border)',
+                        background: 'var(--bg-panel)',
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 12, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {item.name}
+                        </div>
+                        <div style={{ fontSize: 10.5, color: 'var(--text-muted)', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <span>{item.category}</span>
+                          {item.supply_voltage && <span className="mono">{item.supply_voltage}</span>}
+                          {(item.pin_guide?.length ?? 0) > 0 && (
+                            <span className="mono">{item.pin_guide!.length} pins</span>
+                          )}
+                          <span className="mono">{item.source}</span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-emerald"
+                        onClick={() => handleAddCatalogDevice(item)}
+                      >
+                        <Plus size={11} /> Add &amp; Auto-Wire
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {totalPartsCount === 0 ? (
             <div className="callout" style={{ fontSize: 12 }}>
@@ -2124,6 +2425,234 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
                 );
               })}
             </>
+          )}
+        </div>
+
+        {/* Step 2B: Connections & Wiring Between Boards & Catalog Devices */}
+        <div className="comp-card" style={{ gap: 10 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <strong style={{ fontSize: 13.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Zap size={14} color="var(--accent)" /> 2B. Connections &amp; Wiring Between Boards &amp; Parts ({connections.length})
+            </strong>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {parts
+                .filter((p) => p.isCatalogDevice || p.linkedCatalogItem || p.customPart)
+                .map((devPart) => (
+                  <button
+                    key={devPart.id}
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => handleAutoWireTarget(devPart)}
+                    title={`Auto-connect Main Controller & Companion MCU buses to ${devPart.name}`}
+                  >
+                    <Sparkles size={11} /> Auto-Wire → {devPart.name.slice(0, 22)}
+                  </button>
+                ))}
+            </div>
+          </div>
+
+          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+            Assign explicit wires between your <strong>Main Controller</strong>, any <strong>Companion MCU</strong> (e.g. ATtiny85),
+            and any <strong>Catalog / Custom Device</strong>. Every wire here renders live in the Project Wiring Diagram below (and automatically re-routes if you consolidate a companion board!).
+          </div>
+
+          {/* Active Connections List */}
+          {connections.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              {connections.map((w) => {
+                const fromLabel = allConnectableNodes.find((n) => n.id === w.from_node)?.label ?? w.from_node;
+                const toLabel = allConnectableNodes.find((n) => n.id === w.to_node)?.label ?? w.to_node;
+                return (
+                  <div
+                    key={w.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                      flexWrap: 'wrap',
+                      padding: '6px 9px',
+                      borderRadius: 5,
+                      border: '1px solid var(--border)',
+                      background: 'var(--bg-panel)',
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: 1 }}>
+                      <span className="tag mono" style={{ fontSize: 9.5, textTransform: 'uppercase' }}>
+                        {w.signal}
+                      </span>
+                      <strong>{fromLabel}</strong>
+                      <span className="pin-pill mono" style={{ fontSize: 10 }}>{w.from_pin}</span>
+                      <ArrowRight size={12} color="var(--accent)" />
+                      <strong>{toLabel}</strong>
+                      <span className="pin-pill mono" style={{ fontSize: 10 }}>{w.to_pin}</span>
+                      {w.inline_note && (
+                        <span className="tag mono" style={{ fontSize: 10, color: 'var(--amber-text)', borderColor: 'var(--amber)' }}>
+                          {w.inline_note}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      title="Delete connection"
+                      onClick={() => setConnections((prev) => prev.filter((x) => x.id !== w.id))}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="callout" style={{ fontSize: 11.5 }}>
+              No custom inter-part wires assigned yet. Add a device from the catalog above (auto-wired immediately!) or add individual wires below.
+            </div>
+          )}
+
+          {/* Add New Wire Form */}
+          {allConnectableNodes.length >= 2 && (
+            <div
+              style={{
+                border: '1px solid var(--border)',
+                borderRadius: 'var(--radius-sm)',
+                padding: 9,
+                background: 'var(--bg-surface)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7,
+              }}
+            >
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 7 }}>
+                <div className="field" style={{ gap: 2 }}>
+                  <label style={{ fontSize: 10.5 }}>From Board / Part</label>
+                  <select
+                    className="select"
+                    style={{ fontSize: 11.5 }}
+                    value={connFromNode}
+                    onChange={(e) => {
+                      setConnFromNode(e.target.value);
+                      setConnFromPin('');
+                    }}
+                  >
+                    {allConnectableNodes.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="field" style={{ gap: 2 }}>
+                  <label style={{ fontSize: 10.5 }}>From Pin / Terminal</label>
+                  <select
+                    className="select mono"
+                    style={{ fontSize: 11 }}
+                    value={fromNodePins.some((p) => p.label === connFromPin) ? connFromPin : ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setConnFromPin(val);
+                      if (val) setConnSignal(signalFromModeOrPin(val));
+                    }}
+                  >
+                    <option value="">Select pin ({fromNodePins.length})…</option>
+                    {fromNodePins.map((p, i) => (
+                      <option key={`${p.label}-${i}`} value={p.label}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    className="input mono"
+                    style={{ fontSize: 10.5, padding: '2px 6px' }}
+                    value={connFromPin}
+                    onChange={(e) => setConnFromPin(e.target.value)}
+                    placeholder="Or type custom pin name"
+                  />
+                </div>
+
+                <div className="field" style={{ gap: 2 }}>
+                  <label style={{ fontSize: 10.5 }}>To Board / Part</label>
+                  <select
+                    className="select"
+                    style={{ fontSize: 11.5 }}
+                    value={effectiveToNode}
+                    onChange={(e) => {
+                      setConnToNode(e.target.value);
+                      setConnToPin('');
+                    }}
+                  >
+                    {allConnectableNodes
+                      .filter((n) => n.id !== connFromNode)
+                      .map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {n.label}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                <div className="field" style={{ gap: 2 }}>
+                  <label style={{ fontSize: 10.5 }}>To Pin / Terminal</label>
+                  <select
+                    className="select mono"
+                    style={{ fontSize: 11 }}
+                    value={toNodePins.some((p) => p.label === connToPin) ? connToPin : ''}
+                    onChange={(e) => setConnToPin(e.target.value)}
+                  >
+                    <option value="">Select pin ({toNodePins.length})…</option>
+                    {toNodePins.map((p, i) => (
+                      <option key={`${p.label}-${i}`} value={p.label}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    className="input mono"
+                    style={{ fontSize: 10.5, padding: '2px 6px' }}
+                    value={connToPin}
+                    onChange={(e) => setConnToPin(e.target.value)}
+                    placeholder="Or type custom pin name"
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
+                <select
+                  className="select"
+                  style={{ width: 'auto', fontSize: 11.5 }}
+                  value={connSignal}
+                  onChange={(e) => setConnSignal(e.target.value as ProjectWireSignal)}
+                >
+                  <option value="uart">Signal: UART</option>
+                  <option value="spi">Signal: SPI</option>
+                  <option value="i2c">Signal: I2C</option>
+                  <option value="gpio">Signal: GPIO</option>
+                  <option value="power">Signal: Power (VCC)</option>
+                  <option value="ground">Signal: Ground (GND)</option>
+                  <option value="analog">Signal: Analog / ADC</option>
+                  <option value="pwm">Signal: PWM</option>
+                  <option value="onewire">Signal: 1-Wire</option>
+                  <option value="custom">Signal: Custom</option>
+                </select>
+                <input
+                  className="input"
+                  style={{ flex: 1, minWidth: 180, fontSize: 11.5 }}
+                  value={connInlineNote}
+                  onChange={(e) => setConnInlineNote(e.target.value)}
+                  placeholder='Inline part or note on wire (optional, e.g. "High-Z MISO", "BSS138 3.3V↔5V", "4.7 kΩ")'
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  disabled={!effectiveToNode || effectiveToNode === connFromNode}
+                  onClick={handleAddConnection}
+                >
+                  <Plus size={12} /> Add Wire
+                </button>
+              </div>
+            </div>
           )}
         </div>
 
@@ -2254,20 +2783,49 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
             </div>
           ))}
 
-          {combinedSchematic.pinGuide.length > 1 && (
-            <VisualWiringDiagram
+          {/* Interactive Multi-Board / Multi-Part Project Topology Schematic */}
+          {(parts.length > 0 || companions.length > 0 || connections.length > 0) && (
+            <ProjectTopologyDiagram
               title={title || `${previewBoard.short_name} Project`}
-              pinGuide={combinedSchematic.pinGuide}
-              activePins={combinedSchematic.activePins}
-              handshakeSteps={combinedSchematic.handshakeSteps}
-              spiSlave={combinedSchematic.spiSlave}
-              boardType={previewBoardId}
-              companionMcuId={companions[0]?.boardId ?? null}
-              companionBoardsSummary={companionBoardsSummary}
-              projectAnnotations={annotations}
-              compact={true}
+              primaryBoardId={previewBoardId}
+              parts={remapped.remappedParts}
+              companions={companions}
+              connections={connections}
+              annotations={annotations}
               onInspectCatalogPart={onInspectCatalogPart}
             />
+          )}
+
+          {combinedSchematic.pinGuide.length > 1 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setShowSingleBoardPinout((v) => !v)}
+                >
+                  <Cpu size={12} />{' '}
+                  {showSingleBoardPinout
+                    ? 'Hide Single-Board 40-Pin Header Detail'
+                    : `Show ${previewBoard.short_name} 40-Pin Header Detail`}
+                </button>
+              </div>
+              {showSingleBoardPinout && (
+                <VisualWiringDiagram
+                  title={title || `${previewBoard.short_name} Project`}
+                  pinGuide={combinedSchematic.pinGuide}
+                  activePins={combinedSchematic.activePins}
+                  handshakeSteps={combinedSchematic.handshakeSteps}
+                  spiSlave={combinedSchematic.spiSlave}
+                  boardType={previewBoardId}
+                  companionMcuId={companions[0]?.boardId ?? null}
+                  companionBoardsSummary={companionBoardsSummary}
+                  projectAnnotations={annotations}
+                  compact={true}
+                  onInspectCatalogPart={onInspectCatalogPart}
+                />
+              )}
+            </div>
           )}
 
           {/* Standalone Flashing & Adapted Code Export Box */}
@@ -2515,26 +3073,36 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
                   customPart: saved,
                 }));
               } else {
-                setParts((prev) => [
-                  ...prev,
-                  {
-                    id: `cust-${saved.id}`,
-                    name: saved.name,
-                    hardwareLabel: saved.name,
-                    kind: saved.kind,
-                    catalogIdHint: saved.id,
-                    catalogQuery: saved.name,
-                    bus: saved.default_config?.spi_slave?.enabled ? 'spi_slave' : 'gpio',
-                    pins: saved.pin_requirements.map((r) => ({ role: r.role, gpio: r.recommended_gpio, mode: r.mode })),
-                    config: saved.default_config,
-                    inlineComponents: saved.default_inline_components ?? [],
-                    confidence: 'high',
-                    evidence: 'Authored inline as Custom Catalog Part',
-                    customPart: saved,
-                    originBoardId: sourceBoardId,
-                    originBoardLabel: sourceBoard.short_name,
-                  },
-                ]);
+                const createdCustom: DetectedProjectPart = {
+                  id: `cust-${saved.id}`,
+                  name: saved.name,
+                  hardwareLabel: saved.name,
+                  kind: saved.kind,
+                  catalogIdHint: saved.id,
+                  catalogQuery: saved.name,
+                  bus: saved.default_config?.spi_slave?.enabled ? 'spi_slave' : 'gpio',
+                  pins: saved.pin_requirements.map((r) => ({ role: r.role, gpio: r.recommended_gpio, mode: r.mode })),
+                  config: saved.default_config,
+                  inlineComponents: saved.default_inline_components ?? [],
+                  confidence: 'high',
+                  evidence: 'Authored inline as Custom Catalog Part',
+                  customPart: saved,
+                  originBoardId: sourceBoardId,
+                  originBoardLabel: sourceBoard.short_name,
+                  isCatalogDevice: true,
+                };
+                const nextParts = [...parts, createdCustom];
+                setParts(nextParts);
+                const autoWires = buildAutoConnectionsToTarget({
+                  targetPart: createdCustom,
+                  primaryBoardId: previewBoardId,
+                  primaryParts: nextParts,
+                  companions,
+                  existingConnections: connections,
+                });
+                if (autoWires.length > 0) {
+                  setConnections((prev) => [...prev, ...autoWires]);
+                }
               }
               onRefreshCatalog();
               setCustomModalOpen(false);

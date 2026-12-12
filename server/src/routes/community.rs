@@ -683,6 +683,7 @@ pub async fn submit_community(
                     "source_filename": req.source_filename,
                     "companion_mcu_id": req.companion_mcu_id,
                     "companion_boards": scrubbed_companions,
+                    "connections": req.connections,
                     "automation_rules": [],
                     "hardware_notes": req.hardware_notes.trim(),
                     "verified_telemetry_logged": false,
