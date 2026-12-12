@@ -1464,6 +1464,9 @@ pub struct CommunitySubmitRequest {
     /// Optional standalone companion MCU ID (e.g. "ch32v003", "attiny85", "rp2040_zero").
     #[serde(default)]
     pub companion_mcu_id: Option<String>,
+    /// Optional multi-MCU companion board definitions & source code (secrets scrubbed on server).
+    #[serde(default)]
+    pub companion_boards: Vec<serde_json::Value>,
     /// For "catalog_part": ID of an existing catalog/custom part, or an inline CatalogHardware item.
     #[serde(default)]
     pub catalog_item_id: Option<String>,

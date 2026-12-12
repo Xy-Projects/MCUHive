@@ -8,6 +8,7 @@ import {
   LayoutList,
   Map as MapIcon,
   Move,
+  PanelRightOpen,
   Plus,
   Power,
   Radio,
@@ -32,6 +33,9 @@ interface DeviceMapProps {
   onQuickGroupAction: (groupId: string, kind: ComponentKind, value: number) => void;
   onSeedDemo: () => void;
   seedingDemo: boolean;
+  sidebarCollapsed?: boolean;
+  selectedDeviceName?: string | null;
+  onExpandSidebar?: () => void;
 }
 
 export const DeviceMap: React.FC<DeviceMapProps> = ({
@@ -48,6 +52,9 @@ export const DeviceMap: React.FC<DeviceMapProps> = ({
   onQuickGroupAction,
   onSeedDemo,
   seedingDemo,
+  sidebarCollapsed,
+  selectedDeviceName,
+  onExpandSidebar,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [mobileView, setMobileView] = useState<'list' | 'map'>('list');
@@ -298,7 +305,7 @@ export const DeviceMap: React.FC<DeviceMapProps> = ({
               {site?.permissions.can_configure ? ' · Drag nodes to arrange map' : ''}
             </span>
           </div>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <div className="map-toolbar-actions">
             <button
               type="button"
               className="btn btn-sm mobile-only"
@@ -315,13 +322,28 @@ export const DeviceMap: React.FC<DeviceMapProps> = ({
           {site?.permissions.can_configure && (
             <button className="btn btn-sm" onClick={onOpenFloorplan}>
               <Image size={13} />
-              Floorplan & Zones
+              Floorplan &amp; Zones
             </button>
           )}
           {canSeedDemo && devices.length === 0 && (
             <button className="btn btn-sm" onClick={onSeedDemo} disabled={seedingDemo}>
               <Sparkles size={13} />
               {seedingDemo ? 'Loading…' : 'Load Multi-Site Demo Fleet'}
+            </button>
+          )}
+          {sidebarCollapsed && onExpandSidebar && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={onExpandSidebar}
+              title="Expand Device Inspector Sidebar"
+              style={{
+                background: 'var(--bg-surface)',
+                borderColor: 'var(--accent)',
+              }}
+            >
+              <PanelRightOpen size={14} color="var(--accent)" />
+              <span>{selectedDeviceName || 'Device Panel'}</span>
             </button>
           )}
         </div>

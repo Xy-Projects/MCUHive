@@ -64,6 +64,13 @@ interface VisualWiringDiagramProps {
   datasheetUrl?: string | null;
   boardType?: string | null;
   companionMcuId?: string | null;
+  companionBoardsSummary?: Array<{
+    boardId: string;
+    label: string;
+    linkBus: string;
+    partsCount: number;
+    handshakeStepsCount: number;
+  }>;
   projectAnnotations?: ProjectAnnotation[];
   compact?: boolean;
   onInspectCatalogPart?: (catalogId: string, label?: string) => void;
@@ -419,6 +426,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
   datasheetUrl,
   boardType,
   companionMcuId,
+  companionBoardsSummary,
   projectAnnotations,
   compact = false,
   onInspectCatalogPart,
@@ -1181,11 +1189,17 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
         </div>
       </div>
 
-      {/* Board-Aware Electrical Scaling Callout (5V Arduino / ESP32 / Linux Pi / Standalone MCUs) */}
-      {companionMcuId && (() => {
-        const compBoard = getBoardProfile(companionMcuId);
+      {/* Companion MCU Bridge Strip(s) (Multi-MCU Builds e.g. RPi + ATtiny85 / CH32V003) */}
+      {(companionBoardsSummary && companionBoardsSummary.length > 0
+        ? companionBoardsSummary
+        : companionMcuId
+          ? [{ boardId: companionMcuId, label: getBoardProfile(companionMcuId).short_name, linkBus: 'spi', partsCount: 0, handshakeStepsCount: 0 }]
+          : []
+      ).map((cb, idx) => {
+        const compBoard = getBoardProfile(cb.boardId);
         return (
           <div
+            key={`${cb.boardId}-${idx}`}
             className="callout"
             style={{
               fontSize: 11,
@@ -1200,10 +1214,15 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
             }}
           >
             <div>
-              <strong>Standalone Companion MCU Bridge:</strong>{' '}
+              <strong>Companion MCU ({cb.linkBus.toUpperCase()} Bridge):</strong>{' '}
               <span className="mono">{compBoard.name}</span> ({compBoard.logic_voltage_v}V · Flash:{' '}
-              <span className="mono">{(compBoard.flash_methods ?? []).join(', ') || 'standalone'}</span>) — handles inline
-              handshake/protocol translation between target hardware and main controller.
+              <span className="mono">{(compBoard.flash_methods ?? []).join(', ') || 'standalone'}</span>)
+              {(cb.partsCount > 0 || cb.handshakeStepsCount > 0) && (
+                <span>
+                  {' '}
+                  — {cb.partsCount} part(s), {cb.handshakeStepsCount} handshake step(s)
+                </span>
+              )}
             </div>
             <span className="tag mono" style={{ fontSize: 10 }}>
               SPI: {formatBoardGpioLabel(compBoard, compBoard.default_spi_mosi ?? 0)}/
@@ -1212,7 +1231,7 @@ export const VisualWiringDiagram: React.FC<VisualWiringDiagramProps> = ({
             </span>
           </div>
         );
-      })()}
+      })}
 
       {projectAnnotations && projectAnnotations.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>

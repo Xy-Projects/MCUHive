@@ -638,6 +638,7 @@ export const api = {
     source_framework?: string;
     source_filename?: string;
     companion_mcu_id?: string;
+    companion_boards?: Array<Record<string, unknown>>;
     catalog_item_id?: string;
     catalog_item?: CatalogHardware;
     board_profile?: Record<string, unknown>;

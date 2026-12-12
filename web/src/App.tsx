@@ -10,7 +10,6 @@ import {
   LogOut,
   Map as MapIcon,
   Menu,
-  PanelRightOpen,
   Plus,
   Settings,
   Sparkles,
@@ -615,9 +614,12 @@ export default function App() {
             <button
               className={`nav-tab ${tab === 'alerts' ? 'active' : ''}`}
               onClick={() => setTab('alerts')}
+              title="Alerts & Audit Log"
             >
               <Bell size={14} />
-              Alerts &amp; Audit
+              <span>
+                Alerts<span className="hide-xl-label"> &amp; Audit</span>
+              </span>
               {siteAlerts.filter((a) => !a.acknowledged && (!activeSite || a.site_id === activeSite.id)).length > 0 && (
                 <span
                   className="mono"
@@ -642,7 +644,7 @@ export default function App() {
               <BookOpen size={14} />
               Catalog
               {catalogTotalCount > 0 && (
-                <span className="tag mono" style={{ fontSize: 10, padding: '0px 5px', marginLeft: 4 }}>
+                <span className="tag mono hide-xl-label" style={{ fontSize: 10, padding: '0px 5px', marginLeft: 3 }}>
                   {catalogTotalCount >= 1000
                     ? `${(catalogTotalCount / 1000).toFixed(1)}k`
                     : catalogTotalCount}
@@ -669,14 +671,14 @@ export default function App() {
             title="Support MCUHive on Ko-fi"
           >
             <Coffee size={13} />
-            <span>Donate</span>
+            <span className="hide-lg-label">Donate</span>
           </a>
 
-          <div className="hub-pill mono" title="Live WebSocket link to MCUHive hub">
+          <div className="hub-pill mono" title={`${onlineInSite}/${siteDevices.length} MCUs Online — Live WebSocket link to MCUHive hub`}>
             <span className={`status-dot ${wsConnected ? 'online' : 'offline'}`} />
             <span>
               {onlineInSite}/{siteDevices.length}
-              <span className="desktop-only-inline"> Online</span>
+              <span className="desktop-only-inline hide-xl-label"> Online</span>
             </span>
           </div>
 
@@ -694,7 +696,7 @@ export default function App() {
               title="Manage users and per-site / per-device permissions"
             >
               <Users size={14} />
-              Users
+              <span className="hide-lg-label">Users</span>
             </button>
           )}
 
@@ -710,7 +712,7 @@ export default function App() {
             onClick={handleLogout}
             title={`Signed in as ${user.display_name} (@${user.username}) — click to sign out`}
           >
-            <span style={{ maxWidth: 90, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            <span className="hide-lg-label" style={{ maxWidth: 78, overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {user.display_name}
             </span>
             <LogOut size={13} />
@@ -832,6 +834,9 @@ export default function App() {
                 onQuickGroupAction={handleQuickGroupAction}
                 onSeedDemo={handleSeedDemo}
                 seedingDemo={seedingDemo}
+                sidebarCollapsed={!isMobile && sidebarCollapsed}
+                selectedDeviceName={selectedDevice?.name ?? null}
+                onExpandSidebar={() => setSidebarCollapsed(false)}
               />
             )}
             {isMobile ? (
@@ -870,26 +875,7 @@ export default function App() {
                   onMobileBack={() => setMobileInspectorOpen(false)}
                 />
               )
-            ) : sidebarCollapsed ? (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setSidebarCollapsed(false)}
-                title="Expand Device Inspector Sidebar"
-                style={{
-                  position: 'absolute',
-                  top: 14,
-                  right: 14,
-                  zIndex: 25,
-                  boxShadow: '0 6px 18px rgba(0, 0, 0, 0.35)',
-                  background: 'var(--bg-surface)',
-                  borderColor: 'var(--accent)',
-                }}
-              >
-                <PanelRightOpen size={14} color="var(--accent)" />
-                <span>{selectedDevice ? selectedDevice.name : 'Device Panel'}</span>
-              </button>
-            ) : (
+            ) : !sidebarCollapsed ? (
               <DevicePanel
                 device={selectedDevice}
                 siteTelemetryMs={activeSite?.telemetry_interval_ms}
@@ -920,7 +906,7 @@ export default function App() {
                 onInspectCatalogPart={handleInspectCatalogPart}
                 onCollapse={() => setSidebarCollapsed(true)}
               />
-            )}
+            ) : null}
           </>
         )}
 

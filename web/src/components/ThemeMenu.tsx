@@ -54,7 +54,7 @@ export const ThemeMenu: React.FC<ThemeMenuProps> = ({
         title="Customize light/dark/high-contrast mode and accent color"
       >
         <Palette size={14} />
-        Theme
+        <span className="hide-lg-label">Theme</span>
       </button>
 
       {open && (

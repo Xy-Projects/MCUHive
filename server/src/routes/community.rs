@@ -650,6 +650,30 @@ pub async fn submit_community(
                     })
                     .filter(|s| !s.trim().is_empty());
 
+                let scrubbed_companions: Vec<Value> = req
+                    .companion_boards
+                    .iter()
+                    .take(8)
+                    .map(|cb| {
+                        let mut v = cb.clone();
+                        if let Some(obj) = v.as_object_mut() {
+                            if let Some(raw_src) = obj.get("source_code").and_then(|s| s.as_str()) {
+                                let clipped = if raw_src.len() > 64 * 1024 {
+                                    &raw_src[..64 * 1024]
+                                } else {
+                                    raw_src
+                                };
+                                obj.insert(
+                                    "source_code".to_string(),
+                                    Value::String(scrub_source_code_secrets(clipped)),
+                                );
+                            }
+                        }
+                        scrub_secrets_json(&mut v);
+                        v
+                    })
+                    .collect();
+
                 let pl = json!({
                     "device_blueprint": bp,
                     "custom_parts": bundled_custom,
@@ -658,6 +682,7 @@ pub async fn submit_community(
                     "source_framework": req.source_framework,
                     "source_filename": req.source_filename,
                     "companion_mcu_id": req.companion_mcu_id,
+                    "companion_boards": scrubbed_companions,
                     "automation_rules": [],
                     "hardware_notes": req.hardware_notes.trim(),
                     "verified_telemetry_logged": false,

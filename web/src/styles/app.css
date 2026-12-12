@@ -248,17 +248,19 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
+  padding: 0 14px;
   background: var(--bg-surface);
   border-bottom: var(--border-width) solid var(--border);
-  gap: 12px;
+  gap: 10px;
 }
 
 .topbar-left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
 }
 
 .brand {
@@ -295,6 +297,7 @@ body,
   border: var(--border-width) solid var(--border-strong);
   border-radius: var(--radius-sm);
   padding: 3px 6px 3px 9px;
+  flex-shrink: 0;
 }
 
 .site-select {
@@ -307,6 +310,7 @@ body,
   cursor: pointer;
   padding: 3px 4px;
   outline: none;
+  max-width: 155px;
 }
 
 .site-select option {
@@ -317,18 +321,27 @@ body,
 .nav-tabs {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   background: var(--bg-root);
   padding: 4px;
   border-radius: var(--radius-md);
   border: var(--border-width) solid var(--border);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.nav-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .nav-tab {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
+  gap: 5px;
+  padding: 6px 10px;
   border-radius: 7px;
   border: none;
   background: transparent;
@@ -338,6 +351,7 @@ body,
   cursor: pointer;
   transition: all 0.15s ease;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .nav-tab:hover {
@@ -354,7 +368,7 @@ body,
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
@@ -649,11 +663,20 @@ body,
   align-items: center;
   justify-content: space-between;
   pointer-events: none;
-  gap: 8px;
+  gap: 10px;
 }
 
 .map-toolbar > * {
   pointer-events: auto;
+}
+
+.map-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  flex-shrink: 0;
 }
 
 .map-hint {
@@ -666,6 +689,14 @@ body,
   padding: 6px 13px;
   font-size: 12px;
   color: var(--text-secondary);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.map-hint > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .map-svg-layer {
@@ -1625,11 +1656,72 @@ body,
 
 .trends-page {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 20px 26px;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+/* Code-to-Project Builder scrollable workspace */
+.builder-page {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 16px 22px 48px;
+}
+
+.builder-page-inner {
+  max-width: 1360px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Responsive desktop topbar compaction so nav tabs & action buttons never collide */
+@media (max-width: 1440px) {
+  .topbar {
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .topbar-left {
+    gap: 8px;
+  }
+
+  .nav-tab {
+    padding: 5px 8px;
+    font-size: 12px;
+    gap: 4px;
+  }
+
+  .topbar-right {
+    gap: 5px;
+  }
+
+  .hide-xl-label {
+    display: none;
+  }
+}
+
+@media (max-width: 1240px) {
+  .hide-lg-label {
+    display: none;
+  }
+
+  .site-select {
+    max-width: 118px;
+  }
+}
+
+@media (max-width: 1040px) {
+  .brand-title {
+    display: none;
+  }
 }
 
 /* Companion Secondary Hardware & Buy Links */
@@ -2283,10 +2375,11 @@ body,
     padding: 9px 10px;
   }
 
-  /* Catalog, Trends, Automation, Alerts Page Spacing */
+  /* Catalog, Trends, Automation, Alerts, Builder Page Spacing */
   .catalog-page,
-  .trends-page {
-    padding: 12px 12px 24px;
+  .trends-page,
+  .builder-page {
+    padding: 12px 12px 28px;
   }
 
   /* Single-Row Swipeable Filter Strips in Catalog (No 3-Screen Pill Wall!) */

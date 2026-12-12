@@ -1038,11 +1038,11 @@ export function convertHandshakeCode(
         continue;
       }
 
-      // Bare AVR / ATtiny / STM8 / MSP430 bit-set & bit-clear: PORTB |= (1<<PB1), P1OUT &= ~BIT0, PB_ODR |= (1<<5)
+      // Bare AVR / ATtiny / STM8 / MSP430 bit-set, bit-clear, & toggle: PORTB |= (1<<PB1), PORTB ^= (1<<PB2), P1OUT &= ~BIT0
       const bitOut =
-        line.match(/\bPORT([A-F])\s*(\|=|&=)\s*~?\s*\(?\s*(?:1\s*<<\s*(?:P[A-F])?(\d)|_BV\s*\(\s*(?:P[A-F])?(\d)\s*\))\s*\)?/i) ||
-        line.match(/\bP([A-F])_ODR\s*(\|=|&=)\s*~?\s*\(?\s*1\s*<<\s*(\d)\s*\)?/i) ||
-        line.match(/\bP([1-6])OUT\s*(\|=|&=)\s*~?\s*BIT(\d)\b/i);
+        line.match(/\bPORT([A-F])\s*(\|=|&=|\^=)\s*~?\s*\(?\s*(?:1\s*<<\s*(?:P[A-F])?(\d)|_BV\s*\(\s*(?:P[A-F])?(\d)\s*\))\s*\)?/i) ||
+        line.match(/\bP([A-F])_ODR\s*(\|=|&=|\^=)\s*~?\s*\(?\s*1\s*<<\s*(\d)\s*\)?/i) ||
+        line.match(/\bP([1-6])OUT\s*(\|=|&=|\^=)\s*~?\s*BIT(\d)\b/i);
       if (bitOut) {
         const portTok = bitOut[1].toUpperCase();
         const op = bitOut[2];
@@ -1051,16 +1051,43 @@ export function convertHandshakeCode(
         const pinCode = isNumPort ? `P${portTok}.${bitNum}` : sourceBoard.pin_naming === 'PB' && portTok === 'B' ? bitNum : `P${portTok}${bitNum}`;
         const role = registerPin(pinCode, 'digital_out');
         if (role) {
-          const isHi = op === '|=';
+          const action: HandshakeStep['action'] =
+            op === '^=' ? 'pin_toggle' : op === '|=' ? 'pin_high' : 'pin_low';
           rawSteps.push({
             id: makeId('hs'),
             enabled: true,
             group: currentGroup,
             trigger: currentTrigger,
-            action: isHi ? 'pin_high' : 'pin_low',
+            action,
             pin_role: role,
             on_fail: 'continue',
             notes: `Register bit-op: ${line.slice(0, 56)}`,
+          });
+        }
+        continue;
+      }
+
+      // Bare AVR / ATtiny wait loops: while (!(PINB & (1<<PB1))) / while (PINB & (1<<PB1))
+      const avrWait = line.match(
+        /\bwhile\s*\(\s*(!)?\s*\(?\s*PIN([A-F])\s*&\s*\(?\s*(?:1\s*<<\s*(?:P[A-F])?(\d)|_BV\s*\(\s*(?:P[A-F])?(\d)\s*\))\s*\)?/,
+      );
+      if (avrWait) {
+        const isNegated = Boolean(avrWait[1]);
+        const portTok = avrWait[2].toUpperCase();
+        const bitNum = avrWait[3] ?? avrWait[4];
+        const pinCode = sourceBoard.pin_naming === 'PB' && portTok === 'B' ? bitNum : `P${portTok}${bitNum}`;
+        const role = registerPin(pinCode, 'digital_in');
+        if (role) {
+          rawSteps.push({
+            id: makeId('hs'),
+            enabled: true,
+            group: currentGroup,
+            trigger: currentTrigger,
+            action: isNegated ? 'wait_pin_high' : 'wait_pin_low',
+            pin_role: role,
+            duration_ms: 1000,
+            on_fail: 'abort',
+            notes: `AVR PIN${portTok} wait: ${line.slice(0, 56)}`,
           });
         }
         continue;

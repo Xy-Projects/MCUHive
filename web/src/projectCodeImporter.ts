@@ -41,6 +41,51 @@ export interface DetectedProjectPart {
   linkedCatalogItem?: CatalogHardware | null;
   customPart?: CatalogHardware | null;
   pinNotes?: string;
+  /** Which MCU board this part originally belonged to (for multi-MCU builds & consolidation) */
+  originBoardId?: string;
+  originBoardLabel?: string;
+  consolidatedFromBoardId?: string;
+}
+
+export type CompanionLinkBus = 'gpio' | 'spi' | 'i2c' | 'uart' | 'independent';
+
+export interface CompanionBoardDraft {
+  id: string;
+  label: string;
+  boardId: string;
+  linkBus: CompanionLinkBus;
+  code: string;
+  filename: string;
+  analysis: ProjectCodeAnalysis | null;
+  parts: DetectedProjectPart[];
+}
+
+export type ConsolidationVerdict =
+  | 'needs_code'
+  | 'can_consolidate'
+  | 'conditional'
+  | 'keep_companion';
+
+export interface CompanionConsolidationReport {
+  companionId: string;
+  companionBoard: McuBoardProfile;
+  targetBoard: McuBoardProfile;
+  verdict: ConsolidationVerdict;
+  headline: string;
+  summary: string;
+  reasons: string[];
+  cautions: string[];
+  blockers: string[];
+  suggestedBetterMainBoards: string[];
+  absorbedPartsCount: number;
+  absorbedHandshakeSteps: number;
+  hasSpiSlave: boolean;
+  neededGpios: number;
+  freeGpios: number;
+  neededAdcs: number;
+  freeAdcs: number;
+  sharedI2cBus: boolean;
+  needsVoltageShift: boolean;
 }
 
 export interface ProjectCodeAnalysis {
@@ -650,5 +695,361 @@ export function buildProjectDeviceBlueprint(opts: {
       inline_components: pt.inlineComponents,
       default_setpoint: null,
     })),
+  };
+}
+
+/**
+ * Evaluates whether a Companion / Secondary MCU board (e.g. an ATtiny85, CH32V003, or Pro Mini
+ * paired with a Raspberry Pi, Pico W, or ESP32) can be eliminated by absorbing its generalized
+ * handshake steps, SPI slave rules, and attached parts directly onto free pins of the Main Controller.
+ */
+export function analyzeCompanionConsolidation(opts: {
+  targetBoardId: string;
+  primaryParts: DetectedProjectPart[];
+  companion: CompanionBoardDraft;
+}): CompanionConsolidationReport {
+  const targetBoard = getBoardProfile(opts.targetBoardId);
+  const compBoard = getBoardProfile(opts.companion.boardId);
+  const comp = opts.companion;
+
+  const compParts = comp.parts ?? [];
+  const compHandshakeSteps = Array.from(
+    new Map(
+      [
+        ...(comp.analysis?.handshake.steps ?? []),
+        ...compParts.flatMap((pt) => pt.config.handshake_steps ?? []),
+      ].map((s) => [s.id, s]),
+    ).values(),
+  );
+  const hasSpiSlave = Boolean(
+    comp.analysis?.handshake.spiSlave?.enabled ||
+      compParts.some((pt) => pt.config.spi_slave?.enabled),
+  );
+  const spiRuleCount =
+    comp.analysis?.handshake.spiSlave?.rules.length ??
+    compParts.find((pt) => pt.config.spi_slave?.enabled)?.config.spi_slave?.rules.length ??
+    0;
+
+  // Empty companion (no code & no parts yet)
+  if (!comp.code.trim() && compParts.length === 0) {
+    return {
+      companionId: comp.id,
+      companionBoard: compBoard,
+      targetBoard,
+      verdict: 'needs_code',
+      headline: `Import ${compBoard.short_name} code to check consolidation`,
+      summary: `Paste or upload the ${compBoard.short_name} sketch/C code so MCUHive can extract its handshake steps and check whether ${targetBoard.short_name} can replace it directly.`,
+      reasons: [],
+      cautions: [],
+      blockers: [],
+      suggestedBetterMainBoards: [],
+      absorbedPartsCount: 0,
+      absorbedHandshakeSteps: 0,
+      hasSpiSlave: false,
+      neededGpios: 0,
+      freeGpios: targetBoard.valid_gpios.length,
+      neededAdcs: 0,
+      freeAdcs: targetBoard.adc_gpios.length,
+      sharedI2cBus: false,
+      needsVoltageShift: false,
+    };
+  }
+
+  // Count pins occupied by primary vs needed by companion
+  const primHasI2c = opts.primaryParts.some((pt) =>
+    pt.pins.some((p) => p.mode === 'i2c_sda' || p.mode === 'i2c_scl'),
+  );
+  const compHasI2c = compParts.some((pt) =>
+    pt.pins.some((p) => p.mode === 'i2c_sda' || p.mode === 'i2c_scl'),
+  );
+  const sharedI2cBus = primHasI2c && compHasI2c;
+
+  const primOccupiedNonI2c = new Set<number>();
+  const primOccupiedAdc = new Set<number>();
+  for (const pt of opts.primaryParts) {
+    for (const p of pt.pins) {
+      if (p.mode !== 'i2c_sda' && p.mode !== 'i2c_scl') primOccupiedNonI2c.add(p.gpio);
+      if (p.mode.startsWith('adc')) primOccupiedAdc.add(p.gpio);
+    }
+  }
+  const primTotalOccupied = primOccupiedNonI2c.size + (primHasI2c ? 2 : 0);
+  const freeGpios = Math.max(0, targetBoard.valid_gpios.length - primTotalOccupied);
+  const freeAdcs = Math.max(0, targetBoard.adc_gpios.length - primOccupiedAdc.size);
+
+  const compNonI2cPins = new Set<string>();
+  const compAdcPins = new Set<string>();
+  for (const pt of compParts) {
+    for (const p of pt.pins) {
+      if (p.mode === 'i2c_sda' || p.mode === 'i2c_scl') continue;
+      compNonI2cPins.add(`${p.role}:${p.gpio}`);
+      if (p.mode.startsWith('adc')) compAdcPins.add(`${p.role}:${p.gpio}`);
+    }
+  }
+  const neededGpios = compNonI2cPins.size + (compHasI2c && !primHasI2c ? 2 : 0);
+  const neededAdcs = compAdcPins.size;
+
+  const reasons: string[] = [];
+  const cautions: string[] = [];
+  const blockers: string[] = [];
+  const suggestedBetterMainBoards: string[] = [];
+
+  if (compHandshakeSteps.length > 0) {
+    reasons.push(
+      `Extracted ${compHandshakeSteps.length} portable MCUHive handshake step(s) from ${compBoard.short_name} that can run natively on ${targetBoard.short_name}.`,
+    );
+  }
+  if (compParts.length > 0) {
+    reasons.push(
+      `${compParts.length} peripheral(s) on ${compBoard.short_name} need ${neededGpios} extra GPIO pin(s) (${freeGpios} free on ${targetBoard.short_name}${sharedI2cBus ? '; I2C bus shared at 0 extra pins' : ''}).`,
+    );
+  }
+
+  // 1. Hardware SPI Slave compatibility check
+  if (hasSpiSlave) {
+    if (!targetBoard.supports_hw_spi_slave) {
+      blockers.push(
+        `${compBoard.short_name} runs a ${spiRuleCount}-rule Hardware SPI Slave responder, but ${targetBoard.short_name} does not support MCUHive hardware SPI Slave mode.`,
+      );
+      suggestedBetterMainBoards.push('pico_w', 'pico_2_w', 'esp32_devkit');
+    } else {
+      reasons.push(
+        `${targetBoard.short_name} natively supports Hardware SPI Slave mode — the ${compBoard.short_name}'s ${spiRuleCount}-rule SPI responder can be ported directly onto ${targetBoard.short_name}.`,
+      );
+    }
+  }
+
+  // 2. GPIO & ADC pin budget checks
+  if (neededGpios > freeGpios) {
+    blockers.push(
+      `Not enough free GPIOs on ${targetBoard.short_name}: companion requires ${neededGpios} pin(s), only ${freeGpios} free.`,
+    );
+    if (targetBoard.valid_gpios.length < 24) {
+      suggestedBetterMainBoards.push('pico_w', 'arduino_mega_2560', 'esp32_s3');
+    }
+  }
+  if (neededAdcs > freeAdcs) {
+    if (targetBoard.adc_gpios.length === 0) {
+      blockers.push(
+        `${compBoard.short_name} reads ${neededAdcs} analog ADC channel(s), but ${targetBoard.short_name} has no built-in ADC pins (keep ${compBoard.short_name}, add an I2C ADS1115, or use Pico W / ESP32).`,
+      );
+      suggestedBetterMainBoards.push('pico_w', 'esp32_devkit');
+    } else {
+      blockers.push(
+        `Not enough free ADC channels on ${targetBoard.short_name}: companion needs ${neededAdcs}, only ${freeAdcs} free.`,
+      );
+    }
+  }
+
+  // 3. Unconvertible low-level / USB-HID / inline-assembly firmware checks
+  const code = comp.code;
+  if (/\b(?:usbPoll|usbInit|V-USB|TinyUSB|Keyboard\.h|Mouse\.h|HID\.h)\b/i.test(code)) {
+    blockers.push(
+      `${compBoard.short_name} firmware implements USB HID / V-USB emulation, which cannot be replaced by standard GPIO handshake steps.`,
+    );
+  }
+  if (/\b(?:__asm__|asm\s+volatile)\b/i.test(code)) {
+    cautions.push(
+      `Inline assembly detected in ${compBoard.short_name} code — verify cycle-exact timing before removing the companion board.`,
+    );
+  }
+  if (code.trim() && compParts.length === 0 && compHandshakeSteps.length === 0 && !hasSpiSlave) {
+    cautions.push(
+      `No standard library, SPI slave, or sequential handshake steps were auto-extracted from ${compBoard.short_name}. Review the custom logic manually before eliminating it.`,
+    );
+  }
+
+  // 4. Logic voltage mismatch (e.g. 5V ATtiny85 -> 3.3V Raspberry Pi / Pico W)
+  const needsVoltageShift =
+    compBoard.logic_voltage_v >= 4.5 &&
+    targetBoard.logic_voltage_v < 4.5 &&
+    !targetBoard.five_volt_tolerant;
+  if (needsVoltageShift) {
+    const hasFt = (targetBoard.five_volt_tolerant_pins?.length ?? 0) > 0;
+    cautions.push(
+      hasFt
+        ? `${compBoard.short_name} is ${compBoard.logic_voltage_v}V while ${targetBoard.short_name} is ${targetBoard.logic_voltage_v}V (use ${targetBoard.short_name}'s 5V-tolerant FT pins for inputs or a BSS138 level shifter).`
+        : `${compBoard.short_name} runs at ${compBoard.logic_voltage_v}V logic while ${targetBoard.short_name} is ${targetBoard.logic_voltage_v}V — if the target hardware expects 5V signals, add a BSS138 / 74AHCT125 level shifter or 2.2 kΩ / 3.3 kΩ input divider when removing ${compBoard.short_name}.`,
+    );
+  }
+
+  // 5. Linux OS microsecond jitter caution
+  const hasFastUsTiming =
+    compHandshakeSteps.some(
+      (s) =>
+        s.action === 'delay_us' ||
+        s.action === 'pin_clock_pulses' ||
+        (typeof s.duration_us === 'number' && s.duration_us > 0) ||
+        (typeof s.duration_ms === 'number' && s.duration_ms > 0 && s.duration_ms < 2),
+    ) || /_delay_us|delayMicroseconds|sleep_us/i.test(code);
+  if (targetBoard.id === 'linux_rpi' && hasFastUsTiming) {
+    cautions.push(
+      `${compBoard.short_name} uses sub-millisecond (µs) GPIO timing; Linux Raspberry Pi user-space scheduling can jitter below ~2 ms. Test live or consider a Pico W / Pico 2 W for deterministic real-time pulses.`,
+    );
+  }
+
+  // 6. Isolation barrier hint
+  if (/\b(?:galvanic|isolated|hot.?chassis|mains|240v|120vac)\b/i.test(code)) {
+    cautions.push(
+      `Companion code references an isolated/high-voltage domain — ensure optocoupler isolation (e.g. PC817) is kept if removing ${compBoard.short_name}.`,
+    );
+  }
+
+  const dedupBetter = Array.from(new Set(suggestedBetterMainBoards)).filter(
+    (id) => id !== targetBoard.id,
+  );
+
+  let verdict: ConsolidationVerdict;
+  let headline: string;
+  let summary: string;
+
+  if (blockers.length > 0) {
+    verdict = 'keep_companion';
+    headline = `Keep ${compBoard.short_name} Companion MCU (or switch main board)`;
+    summary = `${targetBoard.short_name} hit ${blockers.length} hardware blocker(s) absorbing ${compBoard.short_name}. Keep both boards wired over ${comp.linkBus.toUpperCase()} — or switch Target Board${dedupBetter.length > 0 ? ` (e.g. ${dedupBetter.map((id) => getBoardProfile(id).short_name).join(' / ')})` : ''} to eliminate the extra chip.`;
+  } else if (cautions.length > 0) {
+    verdict = 'conditional';
+    headline = `Can Consolidate onto ${targetBoard.short_name} (with ${cautions.length} wiring/timing note${cautions.length === 1 ? '' : 's'})`;
+    summary = `${targetBoard.short_name} has the pins and peripherals to replace ${compBoard.short_name} using generalized MCUHive handshake logic — review the ${cautions.length} note(s) below (they will be auto-added to your project notes on consolidation).`;
+  } else {
+    verdict = 'can_consolidate';
+    headline = `✅ Can Eliminate ${compBoard.short_name} — Consolidate Directly onto ${targetBoard.short_name}!`;
+    summary = `All ${compParts.length} part(s)${compHandshakeSteps.length > 0 ? ` and ${compHandshakeSteps.length} generalized handshake step(s)` : ''}${hasSpiSlave ? ' + hardware SPI Slave rules' : ''} fit cleanly onto free ${targetBoard.short_name} pins with zero extra companion MCU needed.`;
+  }
+
+  return {
+    companionId: comp.id,
+    companionBoard: compBoard,
+    targetBoard,
+    verdict,
+    headline,
+    summary,
+    reasons,
+    cautions,
+    blockers,
+    suggestedBetterMainBoards: dedupBetter,
+    absorbedPartsCount: compParts.length,
+    absorbedHandshakeSteps: compHandshakeSteps.length,
+    hasSpiSlave,
+    neededGpios,
+    freeGpios,
+    neededAdcs,
+    freeAdcs,
+    sharedI2cBus,
+    needsVoltageShift,
+  };
+}
+
+/**
+ * Merges a Companion MCU's parts, generalized handshake steps, and SPI Slave rules directly
+ * onto free pins of the Main Controller, returning the unified single-MCU part list and
+ * auto-generated engineering notes (e.g. 5V->3.3V level shifting).
+ */
+export function consolidateCompanionIntoPrimary(opts: {
+  targetBoardId: string;
+  primaryParts: DetectedProjectPart[];
+  companion: CompanionBoardDraft;
+  report: CompanionConsolidationReport;
+}): {
+  mergedParts: DetectedProjectPart[];
+  addedAnnotations: ProjectAnnotation[];
+  removedBridgePartCount: number;
+} {
+  const targetBoard = getBoardProfile(opts.targetBoardId);
+  const compBoard = getBoardProfile(opts.companion.boardId);
+  const compShort = compBoard.short_name.toLowerCase();
+
+  // Filter out pure inter-MCU trigger/bridge stub pins on primary that only existed to signal this companion
+  const keptPrimary: DetectedProjectPart[] = [];
+  let removedBridgePartCount = 0;
+  for (const pt of opts.primaryParts) {
+    const labelL = `${pt.name} ${pt.hardwareLabel} ${pt.evidence}`.toLowerCase();
+    const isCompanionStub =
+      pt.confidence === 'inferred' &&
+      pt.pins.length === 1 &&
+      !pt.linkedCatalogItem &&
+      !pt.customPart &&
+      (labelL.includes('attiny') ||
+        labelL.includes('companion') ||
+        labelL.includes(compShort) ||
+        /\b(?:mcu_trig|tiny_trig|helper_trig|slave_trig|bridge_en)\b/i.test(labelL));
+    if (isCompanionStub) {
+      removedBridgePartCount++;
+    } else {
+      keptPrimary.push(pt);
+    }
+  }
+
+  // Clone companion parts and tag provenance
+  const absorbedParts: DetectedProjectPart[] = opts.companion.parts.map((pt, idx) => ({
+    ...pt,
+    id: `${pt.id}-abs-${idx}`,
+    originBoardId: opts.targetBoardId,
+    originBoardLabel: `${targetBoard.short_name} (from ${compBoard.short_name})`,
+    consolidatedFromBoardId: compBoard.id,
+    evidence: `Consolidated from ${compBoard.short_name} → ${targetBoard.short_name} · ${pt.evidence}`,
+  }));
+
+  // If companion had generalized handshake steps / SPI slave not attached to any part, attach a unified handshake part
+  const alreadyHasSteps = absorbedParts.some((p) => (p.config.handshake_steps?.length ?? 0) > 0);
+  const alreadyHasSpi = absorbedParts.some((p) => p.config.spi_slave?.enabled);
+  const compHs = opts.companion.analysis?.handshake;
+  if (compHs && ((!alreadyHasSteps && compHs.steps.length > 0) || (!alreadyHasSpi && compHs.spiSlave?.enabled))) {
+    absorbedParts.push({
+      id: makePartId('cons-hs'),
+      name: compHs.spiSlave?.enabled
+        ? `${compBoard.short_name} SPI Slave Handshake (Consolidated)`
+        : `${compBoard.short_name} Generalized Handshake`,
+      hardwareLabel: compHs.suggestedName,
+      kind: 'analog_sensor',
+      catalogQuery: compHs.spiSlave?.enabled ? 'SPI Slave Handshake' : 'Handshake',
+      bus: compHs.spiSlave?.enabled ? 'spi_slave' : compHs.serial ? 'uart' : 'gpio',
+      pins: compHs.extractedPins.map((ep) => ({
+        role: ep.role,
+        gpio: ep.sourceGpio,
+        mode: ep.mode,
+        ...(ep.pull ? { pull: ep.pull } : {}),
+      })),
+      config: defaultConfig({
+        handshake_steps: compHs.steps,
+        handshake_serial: compHs.serial,
+        spi_slave: compHs.spiSlave,
+      }),
+      inlineComponents: [],
+      confidence: 'high',
+      originBoardId: opts.targetBoardId,
+      originBoardLabel: `${targetBoard.short_name} (from ${compBoard.short_name})`,
+      consolidatedFromBoardId: compBoard.id,
+      evidence: `Consolidated generalized handshake from ${compBoard.short_name} (${compHs.steps.length} step(s))`,
+    });
+  }
+
+  // Re-slot the combined list onto the target main board with zero pin collisions
+  const combined = [...keptPrimary, ...absorbedParts];
+  const { remappedParts } = remapProjectPartsForBoard(combined, opts.targetBoardId);
+
+  const addedAnnotations: ProjectAnnotation[] = [
+    makeNote(
+      'tip',
+      `Eliminated Companion ${compBoard.short_name} → Consolidated onto ${targetBoard.short_name}`,
+      `Absorbed ${absorbedParts.length} part(s) and ${opts.report.absorbedHandshakeSteps} generalized handshake step(s)${opts.report.hasSpiSlave ? ' + Hardware SPI Slave rules' : ''} from ${compBoard.name} directly onto free ${targetBoard.short_name} pins${removedBridgePartCount > 0 ? ` (removed ${removedBridgePartCount} redundant inter-MCU trigger wire(s))` : ''}.`,
+      targetBoard.short_name,
+    ),
+  ];
+
+  for (const c of opts.report.cautions) {
+    addedAnnotations.push(
+      makeNote(
+        opts.report.needsVoltageShift ? 'warning' : 'caution',
+        `Post-Consolidation Note (${compBoard.short_name} → ${targetBoard.short_name})`,
+        c,
+        targetBoard.short_name,
+      ),
+    );
+  }
+
+  return {
+    mergedParts: remappedParts,
+    addedAnnotations,
+    removedBridgePartCount,
   };
 }

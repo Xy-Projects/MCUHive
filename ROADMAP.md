@@ -261,6 +261,15 @@
 
 ## Fixes & Changelog
 
+### v0.10.2 — Multi-MCU Project Builder (Separate Companion Code Boxes & Consolidation Analyzer) + Topbar/Map Overlap & Scroll Fixes (`BUG-017`, `BUG-018`) (2026-12-12)
+- **Fix (`BUG-017`)**: Fixed **Project Builder** clipping off the bottom of the screen without scrolling by wrapping `web/src/components/ProjectBuilderView.tsx` in a `.builder-page` flex-scroll container (`flex: 1; min-height: 0; overflow-y: auto;`) inside `.workspace`.
+- **Fix (`BUG-018`)**: Fixed desktop navigation & map button overlaps:
+  - Constrained `.topbar-left` (`flex: 1 1 auto; min-width: 0; overflow: hidden`) and `.nav-tabs` (`overflow-x: auto; min-width: 0`) plus added responsive desktop compaction (`<= 1440px` / `<= 1240px`) in `web/src/styles/app.css`, `App.tsx`, and `ThemeMenu.tsx` so `Donate`, `Online`, `Theme`, and `Users` never collide with `Catalog` or `Builder`.
+  - Moved the collapsed Device Inspector reopen button out of `position: absolute` in `App.tsx` directly into `DeviceMap.tsx`'s `.map-toolbar-actions` flex row beside `Groups` and `Floorplan & Zones` so it can never overlap map buttons.
+- **Feature (Multi-MCU Code Import Studio & Companion MCU Consolidation Analyzer — `projectCodeImporter.ts`, `ProjectBuilderView.tsx`, `handshakeCodeImporter.ts`, `VisualWiringDiagram.tsx`, `server/src/routes/community.rs`)**:
+  - Added separate per-board code upload/paste & analysis boxes for the **Main Controller** plus one or more **Companion / Secondary MCUs** (e.g. Raspberry Pi / Pico W paired with an `ATtiny85`, `ATtiny1616`, `CH32V003`, or `Pro Mini`), with a built-in **RPi + ATtiny85 Pair Sample**, bare-metal AVR `PORTB ^= ...` / `while (!(PINB & ...))` step extraction, per-board flash target selection, and secret-scrubbed `companion_boards` community publishing.
+  - Added live `analyzeCompanionConsolidation()` & 1-click `consolidateCompanionIntoPrimary()` (with **Undo / Restore**) evaluating GPIO/ADC pin budgets, hardware SPI Slave capability, Linux µs timing jitter, and `5V → 3.3V` voltage-shift caveats so users can eliminate unnecessary companion boards and run their generalized handshake steps directly on free main-controller pins.
+
 ### v0.10.1 — RP2040 MicroPython v1.20.0 Boot `MemoryError` Fix (`0.9.6-mpy` / `BUG-016`) (2026-12-12)
 - **Fix (`BUG-016`)**: Fixed `MemoryError: memory allocation failed, allocating 2878 bytes` immediately on soft reboot of RP2040 Raspberry Pi Pico W (`MicroPython v1.20.0`) after `0.9.5-mpy` grew `firmware/pico-micropython/main.py` to **`71,152 bytes` (`1,595 lines`)** (`HardwareManager` `41.9 KB` + `run()` `13.6 KB`), overflowing RP2040's ~175 KB GC heap during initial AST parsing before line 1 executed:
   - Offloaded `HardwareManager` binding, config sync, setpoint control, fast ticking, telemetry polling, handshake execution/testing, offline failsafes, bus dispatchers, and interactive bench RPCs (`scan_i2c`, `pin_test`, `run_handshake`) into **14 new lazy-loaded `1.6–4.4 KB` `# ===DRV:hw_*===` sections** inside `firmware/pico-micropython/drivers.py` (**36 total sections**, max `4,899 B` each).
