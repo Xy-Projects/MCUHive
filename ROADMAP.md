@@ -261,6 +261,12 @@
 
 ## Fixes & Changelog
 
+### v0.10.1 — RP2040 MicroPython v1.20.0 Boot `MemoryError` Fix (`0.9.6-mpy` / `BUG-016`) (2026-12-12)
+- **Fix (`BUG-016`)**: Fixed `MemoryError: memory allocation failed, allocating 2878 bytes` immediately on soft reboot of RP2040 Raspberry Pi Pico W (`MicroPython v1.20.0`) after `0.9.5-mpy` grew `firmware/pico-micropython/main.py` to **`71,152 bytes` (`1,595 lines`)** (`HardwareManager` `41.9 KB` + `run()` `13.6 KB`), overflowing RP2040's ~175 KB GC heap during initial AST parsing before line 1 executed:
+  - Offloaded `HardwareManager` binding, config sync, setpoint control, fast ticking, telemetry polling, handshake execution/testing, offline failsafes, bus dispatchers, and interactive bench RPCs (`scan_i2c`, `pin_test`, `run_handshake`) into **14 new lazy-loaded `1.6–4.4 KB` `# ===DRV:hw_*===` sections** inside `firmware/pico-micropython/drivers.py` (**36 total sections**, max `4,899 B` each).
+  - Shrunk `firmware/pico-micropython/main.py` from **`71,152 B` → `18,812 B`** (**73.6% smaller**, largest top-level function/class **`5,162 B`** vs. `41,928 B` previously), bumped firmware to **`0.9.6-mpy`** (`server/src/routes/hw_tools.rs`) / **`0.9.6-sim`** (`firmware/simulator/sim_pico.py`), and preserved the exact 4-file WebSerial/OTA layout (`config.json`, `ws_client.py`, `drivers.py`, `main.py`).
+  - Added automated Rust unit test `pico_firmware_fits_rp2040_compile_ram_budget` in `server/src/routes/hw_tools.rs` enforcing hard RP2040 compile-RAM ceilings (`main.py < 20,000 B`, `ws_client.py < 12,000 B`, and every `# ===DRV:...===` section in `drivers.py < 5,200 B`).
+
 ### v0.10.0 — Phase 10: 34-Board Standalone MCU Ecosystem, Interactive Code-to-Project Builder, 17-Framework Importer & Browser Flashers (2026-12-12)
 - **Feature (34-Board Two-Mode MCU Registry — `server/src/boards.rs`, `web/src/mcuBoards.ts`, `VisualWiringDiagram.tsx`)**:
   - Expanded MCUHive from 11 to **34 MCU board profiles** (`15` adoptable Wi-Fi/USB-Bridge boards + `19` standalone `"flash-and-forget"` boards) covering `RP2040-Zero`, `XIAO RP2040`, `ATtiny85`, `ATtiny1616`, `Arduino Pro Micro (ATmega32U4)`, `Pro Mini 3.3V`, `STM32F103 Blue Pill`, `STM32F411 Black Pill`, `WCH CH32V003/203`, `ESP32-C6/H2/S2`, `SAMD21/51`, `Teensy 4.0/4.1`, `nRF52840`, `BBC micro:bit v2`, `AVR128DB28 (MVIO)`, `PIC16F18446`, `MSP430G2553`, `STM8S103F3`, and `STC89C52 (8051)`.

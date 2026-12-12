@@ -21,7 +21,7 @@ const PICO_MAIN_PY: &str = include_str!("../../../firmware/pico-micropython/main
 const PICO_WS_CLIENT_PY: &str = include_str!("../../../firmware/pico-micropython/ws_client.py");
 const PICO_DRIVERS_PY: &str = include_str!("../../../firmware/pico-micropython/drivers.py");
 const PICO_OTA_STAGE1_PY: &str = include_str!("../../../firmware/pico-micropython/ota_stage1.py");
-pub const AGENT_VERSION: &str = "0.9.5-mpy";
+pub const AGENT_VERSION: &str = "0.9.6-mpy";
 const OTA_CHUNK_BYTES: usize = 2048;
 
 /// Returns the server's currently bundled MicroPython agent version and file sizes.
@@ -597,5 +597,69 @@ pub async fn push_ota_update(
                 Err((status, Json(json!({ "error": err }))))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RP2040 MicroPython v1.20.0 parses the entire `main.py` into an AST in RAM before line 1
+    /// executes (~2.5-3.5x source size against ~175 KB GC heap), and compiles each lazy
+    /// `# ===DRV:<name>===` section via `exec()` while Wi-Fi + TLS are active. Enforce hard
+    /// compile-RAM ceilings so a future feature can never re-introduce boot `MemoryError` (BUG-016).
+    #[test]
+    fn pico_firmware_fits_rp2040_compile_ram_budget() {
+        assert!(
+            PICO_MAIN_PY.len() < 20_000,
+            "firmware/pico-micropython/main.py is {} bytes (limit < 20,000 B for RP2040 boot AST heap); offload code into <=4.8 KB sections in drivers.py",
+            PICO_MAIN_PY.len()
+        );
+        assert!(
+            PICO_WS_CLIENT_PY.len() < 12_000,
+            "firmware/pico-micropython/ws_client.py is {} bytes (limit < 12,000 B)",
+            PICO_WS_CLIENT_PY.len()
+        );
+        assert!(
+            PICO_MAIN_PY.contains(&format!("FIRMWARE_VERSION = \"{}\"", AGENT_VERSION)),
+            "main.py FIRMWARE_VERSION must match AGENT_VERSION ({})",
+            AGENT_VERSION
+        );
+
+        let mut section_count = 0usize;
+        let mut cur_name: Option<String> = None;
+        let mut cur_bytes = 0usize;
+
+        for line in PICO_DRIVERS_PY.lines() {
+            if let Some(rest) = line.strip_prefix("# ===DRV:") {
+                if let Some(name) = cur_name.take() {
+                    assert!(
+                        cur_bytes < 5_200,
+                        "drivers.py section '{}' is {} bytes (limit < 5,200 B for RP2040 exec() RAM safety)",
+                        name,
+                        cur_bytes
+                    );
+                }
+                let sec = rest.trim_end_matches("===").trim().to_string();
+                cur_name = Some(sec);
+                cur_bytes = line.len() + 1;
+                section_count += 1;
+            } else if cur_name.is_some() {
+                cur_bytes += line.len() + 1;
+            }
+        }
+        if let Some(name) = cur_name {
+            assert!(
+                cur_bytes < 5_200,
+                "drivers.py section '{}' is {} bytes (limit < 5,200 B for RP2040 exec() RAM safety)",
+                name,
+                cur_bytes
+            );
+        }
+        assert!(
+            section_count >= 30,
+            "Expected >= 30 lazy # ===DRV:...=== sections in drivers.py, found {}",
+            section_count
+        );
     }
 }

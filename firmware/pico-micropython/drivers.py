@@ -1,4 +1,4 @@
-# MCUHive MicroPython Driver Suite (0.9.5-mpy)
+# MCUHive MicroPython Driver Suite (0.9.6-mpy)
 # Partitioned into <=4 KB `# ===DRV:<name>===` sections so RP2040 compiles ONLY
 # the active sensor's section (~8 KB peak RAM) instead of all 30+ KB after TLS!
 import math
@@ -1792,3 +1792,904 @@ def start_rp2_spi_slave(pins, slave_cfg):
     ctrl_a = iobank + (cs * 8) + 4
     m[ctrl_a] = (m[ctrl_a] & ~0x1F) | 1
     return {"ok": True, "spi_id": sid, "mode": mode, "rules": nr, "spi_obj": spi_obj, "cs_pin": cs_p, "stats": stats, "rblob": rblob, "regen": regen, "last_txn": 0, "sck": sck, "mosi": mosi, "miso": miso, "cs": cs}
+
+
+# ===DRV:hw_disp_i2c===
+_I2C_RT = (
+    (("l3g4200", "l3gd20"), "imu", "read_l3g_gyro", "c"),
+    (("mpu6050", "mpu-6050", "mpu6500", "mpu9250"), "imu", "read_mpu6050", "c"),
+    (("adxl345",), "imu", "read_adxl345", "c"),
+    (("lis3dh",), "imu", "read_lis3dh", "c"),
+    (("mcp9808",), "env", "read_mcp9808_c", "r"),
+    (("sht40", "sht41", "sht45"), "env", "read_sht40", "rs"),
+    (("sht30", "sht31", "sht35"), "env", "read_sht3x", "rs"),
+    (("aht20", "aht10", "aht21"), "env", "read_aht20", "rs"),
+    (("bme280", "bmp280"), "env", "read_bme280", "r"),
+    (("tmp102", "tmp117", "lm75"), "env2", "read_tmp102_117_lm75_c", "ri"),
+    (("htu21", "si7021"), "env2", "read_htu21_si7021", "rst"),
+    (("mlx90614",), "env2", "read_mlx90614", "rst"),
+    (("ds3231",), "env2", "read_ds3231_temp_c", "rt"),
+    (("ina219",), "pwr", "read_ina219", "rs"),
+    (("ina260",), "pwr", "read_ina260", "rst"),
+    (("ina3221",), "pwr", "read_ina3221", "rsc"),
+    (("ads1115", "ads1015"), "pwr", "read_ads1115", "rc"),
+    (("bh1750",), "opt", "read_bh1750", "r"),
+    (("veml7700",), "opt", "read_veml7700", "rt"),
+    (("tsl2591",), "opt", "read_tsl2591", "c"),
+    (("tcs34725",), "opt", "read_tcs34725", "c"),
+    (("hmc5883",), "opt", "read_magnetometer", "m0"),
+    (("qmc5883",), "opt", "read_magnetometer", "m1"),
+)
+
+
+def _dispatch_setpoint(ident, cat_id, comp, cid, value, i2c_buses, driver_states):
+    i2c = i2c_buses.get(cid)
+    if i2c is not None:
+        if cat_id == "emc2101_fan":
+            fn = _drv_fn("pwr", "set_emc2101_pwm")
+            if fn:
+                fn(i2c, value)
+                return True
+        if cat_id == "sparkfun_qwiic_relay":
+            fn = _drv_fn("pwr", "set_qwiic_relay")
+            if fn:
+                fn(i2c, value > 0.5)
+                return True
+        if "mcp4725" in ident:
+            fn = _drv_fn("pwr", "set_mcp4725_dac")
+            return fn(i2c, value) if fn else False
+        if "pca9685" in ident:
+            fn = _drv_fn("pwr", "set_pca9685_pwm")
+            return fn(i2c, value, driver_states.setdefault(cid, {})) if fn else False
+    if cat_id == "neopixel_ws2812b" or "ws2812" in ident or "neopixel" in ident:
+        fn = _drv_fn("opt", "set_neopixel_brightness")
+        if fn:
+            for b in comp.get("pins", []):
+                return fn(b["gpio"], value)
+    return None
+
+
+def _dispatch_i2c_read(i2c, ident, st, cid, setpoints):
+    if "emc2101" in ident:
+        fn = _drv_fn("pwr", "read_emc2101_rpm")
+        return None, setpoints.get(cid, 0.0), (fn(i2c) if fn else None), []
+    if "mcp4725" in ident or "pca9685" in ident or "qwiic_relay" in ident:
+        return None, setpoints.get(cid, 0.0), None, []
+    for keys, sec_n, fn_n, mode in _I2C_RT:
+        if any(k in ident for k in keys):
+            fn = _drv_fn(sec_n, fn_n)
+            if not fn:
+                return None, None, None, []
+            if mode == "c":
+                r, ch = fn(i2c, st)
+                return r, None, None, ch
+            if mode == "r":
+                return fn(i2c), None, None, []
+            if mode == "rs":
+                r, s = fn(i2c)
+                return r, None, s, []
+            if mode == "rt":
+                return fn(i2c, st), None, None, []
+            if mode == "ri":
+                return fn(i2c, st, ident), None, None, []
+            if mode == "rst":
+                r, s = fn(i2c, st)
+                return r, None, s, []
+            if mode == "rsc":
+                r, s, ch = fn(i2c, st)
+                return r, None, s, ch
+            if mode == "rc":
+                r, ch = fn(i2c)
+                return r, None, None, ch
+            r, ch = fn(i2c, st, mode == "m1")
+            return r, None, None, ch
+    fn = _drv_fn("tools", "probe_i2c_wiring")
+    if fn:
+        r, ch = fn(i2c, st)
+        return r, None, None, ch
+    return None, None, None, []
+
+
+# ===DRV:hw_disp_bus===
+def _dispatch_chip_read(ident, comp, hs, st, pin_states):
+    raw = sec = None
+    chs = []
+    if "dht11" in ident or "dht22" in ident or "am2302" in ident:
+        fn = _drv_fn("wire", "read_dht")
+        if fn:
+            for b in comp.get("pins", []):
+                raw, sec = fn(b["gpio"], "dht11" in ident)
+                if raw is not None:
+                    pin_states[str(int(b["gpio"]))] = {"mode": "digital_in", "value": raw}
+                break
+    elif "hx711" in ident:
+        dt, sck = hs.get("dt") or hs.get("dout"), hs.get("sck") or hs.get("pd_sck")
+        fn = _drv_fn("wire", "read_hx711") if (dt is not None and sck is not None) else None
+        if fn:
+            raw = fn(dt, sck)
+    elif "max6675" in ident:
+        sck, mi, cs = hs.get("sck"), hs.get("miso") or hs.get("so"), hs.get("cs")
+        fn = _drv_fn("spi", "read_max6675_c") if (sck and mi and cs) else None
+        if fn:
+            raw = fn(sck, mi, cs)
+    elif "max31855" in ident:
+        sck, mi, cs = hs.get("sck") or hs.get("clk"), hs.get("miso") or hs.get("do") or hs.get("so"), hs.get("cs")
+        fn = _drv_fn("spi", "read_max31855_c") if (sck and mi and cs) else None
+        if fn:
+            raw, chs = fn(sck, mi, cs)
+    elif "max31856" in ident:
+        sck, mo, mi, cs = hs.get("sck") or hs.get("clk"), hs.get("mosi") or hs.get("sdi"), hs.get("miso") or hs.get("sdo"), hs.get("cs")
+        fn = _drv_fn("spi", "read_max31856_c") if (sck and mo and mi and cs) else None
+        if fn:
+            raw, chs = fn(sck, mo, mi, cs, st)
+    elif "max31865" in ident or "pt100" in ident or "pt1000" in ident:
+        sck, mo, mi, cs = hs.get("sck") or hs.get("clk"), hs.get("mosi") or hs.get("sdi"), hs.get("miso") or hs.get("sdo"), hs.get("cs")
+        fn = _drv_fn("spi", "read_max31865_rtd_c") if (sck and mo and mi and cs) else None
+        if fn:
+            raw, chs = fn(sck, mo, mi, cs, st, "pt1000" in ident)
+    return raw, sec, chs
+
+
+def _dispatch_uart_read(u_obj, de_pin, st, ident, cfg=None):
+    bp = str((cfg or {}).get("bus_protocol") or "").lower()
+    bch = (cfg or {}).get("bus_channels") or []
+    if bp == "davis_loop":
+        fn = _drv_fn("davis_loop", "read_davis_loop")
+        return fn(u_obj, st, bch) if fn else (None, [])
+    if bp == "davis_cabled_iss":
+        fn = _drv_fn("davis_iss", "read_davis_cabled_iss")
+        return fn(u_obj, de_pin, st, bch) if fn else (None, [])
+    if bp == "modbus_rtu" and bch:
+        _load_drv("modbus")
+        fn = _drv_fn("modbus_bus", "read_modbus_bus")
+        return fn(u_obj, de_pin, st, bch) if fn else (None, [])
+    if bp == "modbus_rtu" or any(k in ident for k in ("modbus", "rs485", "rs-485", "eastron", "sdm", "renogy", "epever", "pylontech", "soil", "7in1", "evcc", "mbmap", "mbdb", "omron", "e5cc", "e5cn")):
+        fn = _drv_fn("modbus", "read_modbus_sensor")
+        return fn(u_obj, de_pin, st, ident) if fn else (None, [])
+    fn = _drv_fn("scpi", "read_scpi_ascii")
+    return fn(u_obj, st, ident) if fn else (None, [])
+
+
+# ===DRV:hw_util===
+def hw_make_uart(utx, urx, baud, ser):
+    uid = 1 if (utx in (4, 8) or urx in (5, 9)) else 0
+    ser = ser or {}
+    bd = int(ser.get("baud_rate") or baud or 9600)
+    kw = {"baudrate": bd, "bits": int(ser.get("data_bits") or 8), "stop": int(ser.get("stop_bits") or 1)}
+    par = (ser.get("parity") or "none").lower()
+    kw["parity"] = 0 if par == "even" else (1 if par == "odd" else None)
+    if utx is not None:
+        kw["tx"] = machine.Pin(utx)
+    if urx is not None:
+        kw["rx"] = machine.Pin(urx)
+    inv = (getattr(machine.UART, "INV_TX", 0) if ser.get("invert_tx") else 0) | (getattr(machine.UART, "INV_RX", 0) if ser.get("invert_rx") else 0)
+    if inv:
+        kw["invert"] = inv
+    try:
+        return machine.UART(uid, **kw), bd
+    except Exception:
+        kw.pop("invert", None)
+        return machine.UART(uid, **kw), bd
+
+
+def hw_release_all(hw):
+    for ch in hw.handles.values():
+        for h in ch.values():
+            if hasattr(h, "deinit"):
+                try: h.deinit()
+                except Exception: pass
+            if hasattr(h, "irq"):
+                try: h.irq(handler=None)
+                except Exception: pass
+    for u in hw.uart_buses.values():
+        try:
+            if hasattr(u[0], "deinit"): u[0].deinit()
+        except Exception: pass
+    if hw.spi_slaves:
+        sfn = _drv_fn("hs_spi_gen", "stop_rp2_spi_slave")
+        for sl in hw.spi_slaves.values():
+            if sfn:
+                try: sfn(sl)
+                except Exception: pass
+    for d in (
+        hw.handles, hw.i2c_buses, hw.uart_buses, hw.spi_buses, hw.spi_slaves, hw.driver_states,
+        hw.pulse_deadlines, hw.pulse_counts, hw.total_pulses,
+        hw.last_edge_ms, hw.last_pulse_ms, hw.quad_counts,
+        hw.quad_prev_ab, hw.quad_last_counts, hw.quad_last_ms,
+        hw.hs_trigger_cids, hw.hs_uart_cids, hw.hs_periodic_cids,
+    ):
+        d.clear()
+
+
+def hw_signature(comps):
+    out = []
+    for c in comps or []:
+        cfg = c.get("config") or {}
+        ps = tuple((int(b["gpio"]), b.get("role", ""), b.get("mode", ""), b.get("pull") or "") for b in (c.get("pins") or []))
+        out.append((c.get("id", ""), c.get("catalog_id") or "", c.get("hardware_label") or "", c.get("kind") or "", ps, cfg.get("pwm_freq_hz"), bool(cfg.get("invert", False)), json.dumps(cfg.get("handshake_steps") or []), json.dumps(cfg.get("handshake_serial") or {}), json.dumps(cfg.get("spi_slave") or {})))
+    return tuple(out)
+
+
+# ===DRV:hw_bind===
+def hw_bind_pins(hw, comp, cfg, ser_cfg, slv_on):
+    hs, spi_d = {}, {}
+    sda = scl = utx = urx = de_pin = qa = qb = None
+    for b in comp.get("pins", []):
+        g = int(b["gpio"])
+        role, mode, pl = b["role"], b["mode"], (b.get("pull") or "")
+        if slv_on and mode in ("spi_sck", "spi_mosi", "spi_miso", "spi_cs"):
+            continue
+        pc = machine.Pin.PULL_UP if pl == "pull_up" else (getattr(machine.Pin, "PULL_DOWN", None) if pl == "pull_down" else None)
+        try:
+            if mode == "pwm":
+                pwm = machine.PWM(machine.Pin(g))
+                pwm.freq(int(cfg.get("pwm_freq_hz") or 25000))
+                pwm.duty_u16(0)
+                hs[role] = pwm
+            elif mode == "digital_out":
+                pm = getattr(machine.Pin, "OPEN_DRAIN", machine.Pin.OUT) if pl == "open_drain" else machine.Pin.OUT
+                p = machine.Pin(g, pm, pc) if pc is not None else machine.Pin(g, pm)
+                p.value(1 if cfg.get("invert") else 0)
+                hs[role] = p
+                if role in ("de_re", "de", "rs485_de") or ser_cfg.get("de_re_pin_role") == role:
+                    de_pin = p
+            elif mode == "digital_in":
+                hs[role] = machine.Pin(g, machine.Pin.IN, pc if pl else machine.Pin.PULL_UP)
+            elif mode in ("adc", "adc_ac_rms", "adc_4_20ma"):
+                hs[role] = machine.ADC(machine.Pin(g))
+            elif mode == "spi_sck":
+                p = machine.Pin(g, machine.Pin.OUT); hs[role] = p; spi_d["sck"] = p
+            elif mode == "spi_mosi":
+                p = machine.Pin(g, machine.Pin.OUT); hs[role] = p; spi_d["mosi"] = p
+            elif mode == "spi_miso":
+                p = machine.Pin(g, machine.Pin.IN, pc) if pc is not None else machine.Pin(g, machine.Pin.IN); hs[role] = p; spi_d["miso"] = p
+            elif mode == "spi_cs":
+                p = machine.Pin(g, machine.Pin.OUT); p.value(1); hs[role] = p; spi_d["cs"] = p
+            elif mode == "quadrature_a":
+                qa = machine.Pin(g, machine.Pin.IN, machine.Pin.PULL_UP); hs[role] = qa
+            elif mode == "quadrature_b":
+                qb = machine.Pin(g, machine.Pin.IN, machine.Pin.PULL_UP); hs[role] = qb
+            elif mode == "pulse_in":
+                p = machine.Pin(g, machine.Pin.IN, machine.Pin.PULL_UP)
+                hw.pulse_counts[g] = 0; hw.last_pulse_ms[g] = time.ticks_ms()
+                def _mk_irq(gg):
+                    def _cb(_p):
+                        hw.pulse_counts[gg] = hw.pulse_counts.get(gg, 0) + 1
+                    return _cb
+                p.irq(trigger=machine.Pin.IRQ_FALLING, handler=_mk_irq(g))
+                hs[role] = p
+            elif mode == "pulse_counter":
+                p = machine.Pin(g, machine.Pin.IN, machine.Pin.PULL_UP)
+                hw.pulse_counts[g] = 0; hw.total_pulses[g] = 0; hw.last_edge_ms[g] = 0; hw.last_pulse_ms[g] = time.ticks_ms()
+                def _mk_deb(gg):
+                    def _cb(_p):
+                        nw = time.ticks_ms()
+                        if time.ticks_diff(nw, hw.last_edge_ms.get(gg, 0)) >= 15:
+                            hw.last_edge_ms[gg] = nw
+                            hw.pulse_counts[gg] = hw.pulse_counts.get(gg, 0) + 1
+                            hw.total_pulses[gg] = hw.total_pulses.get(gg, 0) + 1
+                    return _cb
+                p.irq(trigger=machine.Pin.IRQ_FALLING, handler=_mk_deb(g))
+                hs[role] = p
+            elif mode == "uart_tx":
+                utx = g
+            elif mode == "uart_rx":
+                urx = g
+            elif mode == "i2c_sda":
+                sda = g
+            elif mode == "i2c_scl":
+                scl = g
+            elif mode == "onewire":
+                hs[role] = g
+            else:
+                hs[role] = machine.Pin(g, machine.Pin.IN)
+        except Exception as e:
+            print("pin bind err GP{}: {}".format(g, e))
+    return hs, spi_d, sda, scl, utx, urx, de_pin, qa, qb
+
+
+# ===DRV:hw_cfg===
+def hw_apply_config(hw, comps, wdt=None):
+    sfn = _drv_fn("hw_util", "hw_signature")
+    sig = sfn(comps) if sfn else None
+    if sig is not None and sig == hw._hw_sig and hw.components:
+        hw.components = {c["id"]: c for c in comps}
+        return
+    rfn = _drv_fn("hw_util", "hw_release_all")
+    if rfn:
+        rfn(hw)
+    hw._hw_sig = sig
+    hw.components = {}
+    bfn = _drv_fn("hw_bind", "hw_bind_pins")
+    ufn = _drv_fn("hw_util", "hw_make_uart")
+    for comp in comps:
+        cid = comp["id"]
+        hw.components[cid] = comp
+        cfg = comp.get("config", {})
+        state = comp.get("state", {})
+        ser_cfg = cfg.get("handshake_serial") or {}
+        slv_cfg = cfg.get("spi_slave") or {}
+        slv_on = bool(slv_cfg.get("enabled"))
+        hs, spi_d, sda, scl, utx, urx, de_pin, qa, qb = bfn(hw, comp, cfg, ser_cfg, slv_on) if bfn else ({}, {}, None, None, None, None, None, None, None)
+        if sda is not None and scl is not None:
+            try: hw.i2c_buses[cid] = _make_i2c(sda, scl)
+            except Exception as e: print("I2C init err:", e)
+        if spi_d:
+            hw.spi_buses[cid] = spi_d
+        if slv_on:
+            try:
+                slfn = _drv_fn("hw_hs", "hw_start_spi_slave")
+                slv_h = slfn(comp.get("pins", []), slv_cfg) if slfn else None
+                if slv_h:
+                    hw.spi_slaves[cid] = slv_h
+                    print("SPI{} slave armed ({} rules, mode {})".format(slv_h["spi_id"], slv_h["rules"], slv_h["mode"]) if slv_h.get("ok") else "SPI slave err: " + str(slv_h.get("error")))
+            except Exception as e:
+                print("SPI slave init err:", e)
+        if (utx is not None or urx is not None) and ufn:
+            try:
+                iu = "{} {} {}".format(comp.get("catalog_id") or "", comp.get("hardware_label") or "", comp.get("name") or "").lower()
+                bp = str(cfg.get("bus_protocol") or "").lower()
+                baud = 19200 if bp in ("davis_loop", "davis_cabled_iss") else (115200 if "epever" in iu else (38400 if "bronkhorst" in iu else (19200 if ("davis" in iu or "victron" in iu or "alicat" in iu) else (4800 if "soil" in iu else 9600))))
+                u_obj, bd = ufn(utx, urx, baud, ser_cfg)
+                hw.uart_buses[cid] = (u_obj, de_pin, bd)
+                hw.driver_states.setdefault(cid, {})["mb_baud"] = bd
+            except Exception as e:
+                print("UART init err:", e)
+        if qa is not None and qb is not None:
+            hw.quad_counts[cid] = hw.quad_last_counts[cid] = 0
+            hw.quad_last_ms[cid] = time.ticks_ms()
+            hw.quad_prev_ab[cid] = (qa.value() << 1) | qb.value()
+            lut = (0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0)
+            def _mk_q(cc, pa, pb):
+                def _qcb(_p):
+                    cur = (pa.value() << 1) | pb.value()
+                    d = lut[(hw.quad_prev_ab.get(cc, cur) << 2) | cur]
+                    if d: hw.quad_counts[cc] = hw.quad_counts.get(cc, 0) + d
+                    hw.quad_prev_ab[cc] = cur
+                return _qcb
+            qh = _mk_q(cid, qa, qb)
+            tr = machine.Pin.IRQ_RISING | machine.Pin.IRQ_FALLING
+            qa.irq(trigger=tr, handler=qh); qb.irq(trigger=tr, handler=qh)
+        hw.handles[cid] = hs
+        sp = state.get("setpoint")
+        if sp is not None and not int(cfg.get("pulse_ms") or 0):
+            hw.apply_setpoint(cid, float(sp))
+        hsteps = cfg.get("handshake_steps") or []
+        if hsteps:
+            act = [s for s in hsteps if s.get("enabled", True) is not False]
+            if any((s.get("trigger") or "on_init") == "on_pin_trigger" for s in act):
+                hw.driver_states.setdefault(cid, {})["hs_prev"] = {b["role"]: hs[b["role"]].value() for b in comp.get("pins", []) if b.get("mode") == "digital_in" and b["role"] in hs and hasattr(hs[b["role"]], "value")}
+                hw.hs_trigger_cids.add(cid)
+            if any((s.get("trigger") or "on_init") == "on_uart_rx" for s in act): hw.hs_uart_cids.add(cid)
+            if any((s.get("trigger") or "on_init") == "periodic" for s in act): hw.hs_periodic_cids.add(cid)
+            hfn = _drv_fn("hw_hs", "hw_run_comp_hs")
+            if hfn: hfn(hw, cid, "on_init", wdt=wdt)
+
+
+# ===DRV:hw_set===
+def hw_is_servo(comp):
+    cfg = comp.get("config") or {}
+    if int(cfg.get("pwm_freq_hz") or 0) == 50:
+        return True
+    idn = "{} {} {}".format(comp.get("catalog_id") or "", comp.get("hardware_label") or "", comp.get("name") or "").lower()
+    return "servo" in idn or "sg90" in idn or "mg90" in idn
+
+
+def hw_servo_duty(frac, inv=False):
+    f = max(0.0, min(1.0, (1.0 - frac) if inv else frac))
+    return int(((500.0 + f * 1900.0) / 20000.0) * 65535.0)
+
+
+def hw_apply_setpoint(hw, cid, value):
+    comp = hw.components.get(cid)
+    if not comp:
+        return False
+    cfg = comp.get("config", {})
+    hsteps = cfg.get("handshake_steps") or []
+    if hsteps:
+        hfn = _drv_fn("hw_hs", "hw_run_comp_hs")
+        pre_r = hfn(hw, cid, "before_command") if hfn else None
+        if pre_r and pre_r.get("aborted"):
+            return False
+    hw.setpoints[cid] = value
+    cat_id = comp.get("catalog_id") or ""
+    min_v = float(cfg.get("min_value", 0.0))
+    max_v = float(cfg.get("max_value", 100.0))
+    inv = bool(cfg.get("invert", False))
+    frac = max(0.0, min(1.0, (value - min_v) / (max_v - min_v))) if max_v > min_v else 0.0
+    if comp.get("kind") == "analog_sensor":
+        if cid in hw.driver_states and "angles" in hw.driver_states[cid]:
+            hw.driver_states[cid]["angles"] = [0.0, 0.0, 0.0]
+            hw.driver_states[cid]["last_ms"] = time.ticks_ms()
+            return True
+        for b in comp.get("pins", []):
+            m = b.get("mode")
+            if m == "pulse_counter":
+                g = int(b["gpio"]); hw.total_pulses[g] = 0; hw.pulse_counts[g] = 0; return True
+            if m in ("quadrature_a", "quadrature_b"):
+                hw.quad_counts[cid] = hw.quad_last_counts[cid] = 0; hw.quad_last_ms[cid] = time.ticks_ms(); return True
+    ident = "{} {} {}".format(cat_id, comp.get("hardware_label") or "", comp.get("name") or "").lower()
+    if cid in hw.i2c_buses or cat_id == "neopixel_ws2812b" or "ws2812" in ident or "neopixel" in ident:
+        try:
+            dfn = _drv_fn("hw_disp_i2c", "_dispatch_setpoint")
+            res = dfn(ident, cat_id, comp, cid, value, hw.i2c_buses, hw.driver_states) if dfn else None
+            if res is not None:
+                return res
+        except Exception as e:
+            print("driver set err:", e)
+    hs = hw.handles.get(cid, {})
+    pulse_ms = int(cfg.get("pulse_ms") or 0)
+    if pulse_ms > 0:
+        pulse_ms = max(50, min(10000, pulse_ms))
+    is_srv = hw_is_servo(comp)
+    hw.pulse_deadlines.pop(cid, None)
+    hs_roles = set(s.get("pin_role") for s in hsteps if s.get("pin_role"))
+    out_pins = [b for b in comp.get("pins", []) if b.get("mode") == "digital_out"]
+    for b in comp.get("pins", []):
+        h = hs.get(b["role"])
+        if h is None: continue
+        mode = b["mode"]
+        if mode == "pwm":
+            if is_srv:
+                try: h.freq(50)
+                except Exception: pass
+                if value > min_v:
+                    h.duty_u16(hw_servo_duty(frac, inv))
+                    if pulse_ms > 0: hw.pulse_deadlines[cid] = (time.ticks_add(time.ticks_ms(), pulse_ms), "srv_ret")
+                else:
+                    h.duty_u16(hw_servo_duty(0.0, inv))
+                    hw.pulse_deadlines[cid] = (time.ticks_add(time.ticks_ms(), 450), "srv_rel")
+            else:
+                h.duty_u16(int(((1.0 - frac) if inv else frac) * 65535))
+                if pulse_ms > 0 and value > min_v: hw.pulse_deadlines[cid] = (time.ticks_add(time.ticks_ms(), pulse_ms), "pwm_rel")
+        elif mode == "digital_out":
+            if b["role"] in hs_roles and len(out_pins) > 1: continue
+            act = value > min_v
+            h.value((0 if act else 1) if inv else (1 if act else 0))
+            if pulse_ms > 0 and act: hw.pulse_deadlines[cid] = (time.ticks_add(time.ticks_ms(), pulse_ms), "dig_rel")
+    if hsteps:
+        hfn = _drv_fn("hw_hs", "hw_run_comp_hs")
+        if hfn: hfn(hw, cid, "after_command")
+    return True
+
+
+# ===DRV:hw_failsafe===
+def eval_local_curve(val, pts):
+    if not pts: return 0.0
+    s = sorted(pts, key=lambda p: p[0])
+    if val <= s[0][0]: return float(s[0][1])
+    if val >= s[-1][0]: return float(s[-1][1])
+    for i in range(len(s) - 1):
+        x0, y0, x1, y1 = float(s[i][0]), float(s[i][1]), float(s[i + 1][0]), float(s[i + 1][1])
+        if x0 <= val <= x1:
+            return y1 if abs(x1 - x0) < 1e-6 else y0 + ((val - x0) / (x1 - x0)) * (y1 - y0)
+    return float(s[-1][1])
+
+
+def apply_offline_failsafes(hw, safety_cfg):
+    fbs = (safety_cfg or {}).get("fallbacks") or []
+    if not fbs: return
+    _ps, rds = hw.read_telemetry()
+    svals = {}
+    for r in rds:
+        cid = r.get("component_id")
+        c = hw.components.get(cid)
+        if not c: continue
+        cfg = c.get("config", {})
+        if r.get("raw_value") is not None:
+            svals[cid] = float(r["raw_value"]) * float(cfg.get("scale", 1.0)) + float(cfg.get("offset", 0.0))
+        elif r.get("value") is not None:
+            svals[cid] = float(r["value"])
+    for fb in fbs:
+        cid = fb.get("component_id")
+        if not cid or cid not in hw.components: continue
+        m = fb.get("mode", "hold_last")
+        if m == "fixed_setpoint" and fb.get("fixed_value") is not None:
+            hw.apply_setpoint(cid, float(fb["fixed_value"]))
+        elif m == "local_thermostat":
+            src, pts = fb.get("sensor_component_id"), fb.get("curve_points") or []
+            if src in svals and pts:
+                hw.apply_setpoint(cid, eval_local_curve(svals[src], pts))
+
+
+# ===DRV:hw_tick===
+def hw_tick_fast(hw, wdt=None):
+    if hw.pulse_deadlines:
+        now = time.ticks_ms()
+        sfn = _drv_fn("hw_set", "hw_servo_duty")
+        for cid, (dl, ph) in list(hw.pulse_deadlines.items()):
+            if time.ticks_diff(now, dl) < 0: continue
+            comp = hw.components.get(cid)
+            if not comp: hw.pulse_deadlines.pop(cid, None); continue
+            cfg = comp.get("config") or {}
+            min_v, inv, hs = float(cfg.get("min_value", 0.0)), bool(cfg.get("invert", False)), hw.handles.get(cid, {})
+            if ph == "dig_rel":
+                hw.pulse_deadlines.pop(cid, None)
+                hs_roles = set(s.get("pin_role") for s in (cfg.get("handshake_steps") or []) if s.get("pin_role"))
+                out_pins = [b for b in comp.get("pins", []) if b.get("mode") == "digital_out"]
+                for b in comp.get("pins", []):
+                    h = hs.get(b["role"])
+                    if h is not None and b["mode"] == "digital_out" and not (b["role"] in hs_roles and len(out_pins) > 1):
+                        h.value(1 if inv else 0)
+                hw.setpoints[cid] = min_v
+            elif ph == "pwm_rel":
+                hw.pulse_deadlines.pop(cid, None)
+                for b in comp.get("pins", []):
+                    h = hs.get(b["role"])
+                    if h is not None and b["mode"] == "pwm": h.duty_u16(65535 if inv else 0)
+                hw.setpoints[cid] = min_v
+            elif ph == "srv_ret":
+                for b in comp.get("pins", []):
+                    h = hs.get(b["role"])
+                    if h is not None and b["mode"] == "pwm" and sfn: h.duty_u16(sfn(0.0, inv))
+                hw.pulse_deadlines[cid] = (time.ticks_add(now, 450), "srv_rel")
+            elif ph == "srv_rel":
+                hw.pulse_deadlines.pop(cid, None)
+                for b in comp.get("pins", []):
+                    h = hs.get(b["role"])
+                    if h is not None and b["mode"] == "pwm": h.duty_u16(0)
+                hw.setpoints[cid] = min_v
+    if hw.hs_trigger_cids or hw.hs_uart_cids or hw.hs_periodic_cids:
+        hfn = _drv_fn("hw_hs", "hw_run_comp_hs")
+        if hfn:
+            for cid in list(hw.hs_trigger_cids):
+                comp = hw.components.get(cid)
+                if not comp: continue
+                hs = hw.handles.get(cid, {})
+                prev = hw.driver_states.setdefault(cid, {}).setdefault("hs_prev", {})
+                changed = {}
+                for b in comp.get("pins", []):
+                    if b.get("mode") == "digital_in":
+                        role, hp = b["role"], hs.get(b["role"])
+                        if hp is not None and hasattr(hp, "value"):
+                            cur = hp.value(); pv = prev.get(role, cur)
+                            if cur != pv: changed[role] = (pv, cur); prev[role] = cur
+                hsteps = (comp.get("config") or {}).get("handshake_steps") or []
+                if changed or any((s.get("trigger") == "on_pin_trigger") and (s.get("trigger_edge") in ("high", "low")) for s in hsteps):
+                    hfn(hw, cid, "on_pin_trigger", wdt=wdt, fired=changed)
+            for cid in list(hw.hs_uart_cids):
+                u_t = hw.uart_buses.get(cid)
+                if u_t and u_t[0].any():
+                    try:
+                        chunk = u_t[0].read()
+                        if chunk: hfn(hw, cid, "on_uart_rx", wdt=wdt, uart_rx=bytes(chunk))
+                    except Exception as e: print("handshake rx err:", e)
+            for cid in list(hw.hs_periodic_cids):
+                hfn(hw, cid, "periodic", wdt=wdt)
+    if hw.spi_slaves:
+        rfn = _drv_fn("hs_spi_gen", "refresh_spi_slave")
+        if rfn:
+            for sl in hw.spi_slaves.values():
+                try: rfn(sl)
+                except Exception: pass
+    gyro_fn = _drv_ns.get("read_l3g_gyro")
+    if gyro_fn is not None and hw.i2c_buses:
+        for cid, i2c in hw.i2c_buses.items():
+            st = hw.driver_states.get(cid)
+            comp = hw.components.get(cid)
+            if not st or st.get("addr") is None or not comp: continue
+            idn = "{} {}".format(comp.get("catalog_id") or "", comp.get("hardware_label") or "").lower()
+            if "l3g4200" in idn or "l3gd20" in idn:
+                feed_wdt(wdt)
+                try: gyro_fn(i2c, st)
+                except Exception: pass
+
+
+# ===DRV:hw_tel_io===
+def hw_read_pin_io(hw, cid, comp, hs, ident, kind, now, pin_states, raw, val, sec, chs):
+    has_pc = any(b.get("mode") == "pulse_counter" for b in comp.get("pins", []))
+    for b in comp.get("pins", []):
+        g, role, mode = int(b["gpio"]), b["role"], b["mode"]
+        h = hs.get(role)
+        if mode == "onewire":
+            fn = _drv_fn("wire", "read_ds18b20_c")
+            if fn is not None:
+                try:
+                    tc = fn(g)
+                    if tc is not None:
+                        raw = tc; pin_states[str(g)] = {"mode": "onewire", "value": tc}
+                except Exception: pass
+            continue
+        if h is None:
+            if mode in ("i2c_sda", "i2c_scl") and raw is not None:
+                pin_states[str(g)] = {"mode": mode, "value": raw}
+            continue
+        if mode == "adc":
+            v = (h.read_u16() / 65535.0) * 3.3
+            pin_states[str(g)] = {"mode": "adc", "value": round(v, 4)}
+            if has_pc and role in ("vane", "wind_dir", "direction"):
+                deg = round((v / 3.3) * 360.0, 1); sec = deg
+                chs.append({"label": "Direction", "value": deg, "unit": "°"})
+                chs.append({"label": "Vane V", "value": round(v, 3), "unit": "V"})
+            else:
+                raw = v
+        elif mode == "digital_in":
+            v = float(h.value()); pin_states[str(g)] = {"mode": "digital_in", "value": v}
+            if raw is None: raw = v
+        elif mode == "digital_out":
+            pin_states[str(g)] = {"mode": "digital_out", "value": float(h.value())}
+        elif mode == "pwm":
+            pct = round((h.duty_u16() / 65535.0) * 100.0, 1)
+            pin_states[str(g)] = {"mode": "pwm", "value": pct}
+            if kind in ("fan_controller", "pwm_output"): val = hw.setpoints.get(cid, pct)
+        elif mode in ("uart_tx", "uart_rx"):
+            if raw is not None: pin_states[str(g)] = {"mode": mode, "value": raw}
+        else:
+            afn = _drv_fn("hw_tel_adv", "hw_read_pin_adv")
+            if afn:
+                raw, val, sec, chs = afn(hw, cid, hs, g, role, mode, h, ident, now, pin_states, raw, val, sec, chs)
+    return raw, val, sec, chs
+
+
+# ===DRV:hw_tel_adv===
+def hw_read_pin_adv(hw, cid, hs, g, role, mode, h, ident, now, pin_states, raw, val, sec, chs):
+    if mode == "adc_ac_rms":
+        n = 240; smps = [0] * n; tot = 0
+        for idx in range(n):
+            u = h.read_u16(); smps[idx] = u; tot += u; time.sleep_us(190)
+        mean = tot / n; sc = 3.3 / 65535.0; sq = 0.0
+        for u in smps:
+            dv = (u - mean) * sc; sq += dv * dv
+        vrms = math.sqrt(sq / n)
+        vrms = 0.0 if vrms < 0.006 else round(vrms, 4)
+        pin_states[str(g)] = {"mode": "adc_ac_rms", "value": vrms}; raw = vrms
+    elif mode == "adc_4_20ma":
+        fn = _drv_fn("pwr", "read_4_20ma_loop")
+        if fn is not None:
+            raw, sec, chs = fn(h)
+        else:
+            raw = round((((h.read_u16() / 65535.0) * 3.3) / 150.0) * 1000.0, 3)
+        pin_states[str(g)] = {"mode": "adc_4_20ma", "value": raw}
+    elif mode == "quadrature_a":
+        pos = hw.quad_counts.get(cid, 0); prev = hw.quad_last_counts.get(cid, pos)
+        el = time.ticks_diff(now, hw.quad_last_ms.get(cid, now))
+        vel = round(((pos - prev) * 1000.0) / el, 2) if el > 0 else 0.0
+        hw.quad_last_counts[cid], hw.quad_last_ms[cid] = pos, now
+        pin_states[str(g)] = {"mode": "quadrature_a", "value": float(pos)}
+        raw, sec = float(pos), vel
+        chs = [{"label": "Position", "value": float(pos), "unit": "cnt"}, {"label": "Velocity", "value": vel, "unit": "cnt/s"}]
+    elif mode == "quadrature_b":
+        pin_states[str(g)] = {"mode": "quadrature_b", "value": float(h.value())}
+    elif mode == "pulse_in":
+        el = time.ticks_diff(now, hw.last_pulse_ms.get(g, now))
+        ps = hw.pulse_counts.get(g, 0); hw.pulse_counts[g] = 0; hw.last_pulse_ms[g] = now
+        rpm = round((ps / 2.0) * (60000.0 / el), 1) if el > 0 else 0.0
+        pin_states[str(g)] = {"mode": "pulse_in", "value": rpm}; sec = rpm
+    elif mode == "pulse_counter":
+        el = time.ticks_diff(now, hw.last_pulse_ms.get(g, now))
+        ps = hw.pulse_counts.get(g, 0); hw.pulse_counts[g] = 0; hw.last_pulse_ms[g] = now
+        tot = hw.total_pulses.get(g, 0); hz = round((ps * 1000.0) / el, 3) if el > 0 else 0.0
+        if "rain" in ident or "bucket" in ident or role in ("rain_tip", "rain"):
+            pin_states[str(g)] = {"mode": "pulse_counter", "value": float(tot)}; raw = sec = float(tot)
+            chs.insert(0, {"label": "Tips Total", "value": float(tot), "unit": "tips"})
+            chs.append({"label": "Interval", "value": float(ps), "unit": "tips"})
+        else:
+            pin_states[str(g)] = {"mode": "pulse_counter", "value": hz}; raw = hz
+            chs.insert(0, {"label": "Wind Freq", "value": hz, "unit": "Hz"})
+            chs.append({"label": "Total Pulses", "value": float(tot), "unit": "cnt"})
+    elif mode == "ultrasonic_1pin":
+        try:
+            h.init(machine.Pin.OUT); h.value(0); time.sleep_us(2); h.value(1); time.sleep_us(5); h.value(0); h.init(machine.Pin.IN)
+            du = machine.time_pulse_us(h, 1, 30000)
+            if du > 0: raw = round(du / 58.0, 1); pin_states[str(g)] = {"mode": mode, "value": raw}
+        except Exception: pass
+    elif mode == "ultrasonic_echo":
+        try:
+            tr = hs.get("trig") or hs.get("trigger")
+            if tr is not None: tr.value(0); time.sleep_us(2); tr.value(1); time.sleep_us(10); tr.value(0)
+            du = machine.time_pulse_us(h, 1, 30000)
+            if du > 0: raw = round(du / 58.0, 1); pin_states[str(g)] = {"mode": mode, "value": raw}
+        except Exception: pass
+    return raw, val, sec, chs
+
+
+# ===DRV:hw_tel===
+def hw_read_telemetry(hw, wdt=None):
+    pin_states, comp_readings = {}, []
+    now = time.ticks_ms()
+    pfn = _drv_fn("hw_tel_io", "hw_read_pin_io")
+    for cid, comp in hw.components.items():
+        feed_wdt(wdt)
+        hs = hw.handles.get(cid, {})
+        cfg = comp.get("config") or {}
+        hsteps = cfg.get("handshake_steps") or []
+        if hsteps:
+            hfn = _drv_fn("hw_hs", "hw_run_comp_hs")
+            pre_r = hfn(hw, cid, "before_poll", wdt=wdt) if hfn else None
+            if pre_r and pre_r.get("skip_poll"): continue
+        kind = comp.get("kind", "")
+        cat_id = comp.get("catalog_id") or ""
+        ident = "{} {} {}".format(cat_id, comp.get("hardware_label") or "", comp.get("name") or "").lower()
+        raw = val = sec = None
+        chs = []
+        i2c = hw.i2c_buses.get(cid)
+        if i2c is not None:
+            try:
+                dfn = _drv_fn("hw_disp_i2c", "_dispatch_i2c_read")
+                if dfn: raw, val, sec, chs = dfn(i2c, ident, hw.driver_states.setdefault(cid, {}), cid, hw.setpoints)
+            except Exception as e: print("I2C read err:", e)
+        elif any(k in ident for k in ("dht11", "dht22", "am2302", "hx711", "max6675", "max31855", "max31856", "max31865", "pt100")):
+            try:
+                cfn = _drv_fn("hw_disp_bus", "_dispatch_chip_read")
+                if cfn: raw, sec, chs = cfn(ident, comp, hs, hw.driver_states.setdefault(cid, {}), pin_states)
+            except Exception as e: print("chip read err:", e)
+        if cid in hw.uart_buses:
+            u_obj, de_pin, _b = hw.uart_buses[cid]
+            try:
+                ufn = _drv_fn("hw_disp_bus", "_dispatch_uart_read")
+                if ufn:
+                    uv, uc = ufn(u_obj, de_pin, hw.driver_states.setdefault(cid, {}), ident, cfg)
+                    if uv is not None: raw = uv
+                    if uc: chs = uc
+            except Exception as e: print("UART read err:", e)
+        if pfn:
+            raw, val, sec, chs = pfn(hw, cid, comp, hs, ident, kind, now, pin_states, raw, val, sec, chs)
+        if kind == "temperature_sensor" and raw is None:
+            try:
+                v4 = (machine.ADC(4).read_u16() / 65535.0) * 3.3
+                raw = round(27.0 - (v4 - 0.706) / 0.001721, 2)
+            except Exception: pass
+        if kind == "relay_switch" and val is None:
+            val = hw.setpoints.get(cid, 0.0)
+        entry = {"component_id": cid}
+        if cid in hw.spi_slaves:
+            sfn = _drv_fn("hs_spi_gen", "read_spi_slave_status")
+            si = sfn(hw.spi_slaves[cid]) if sfn else None
+            if si and si.get("ok"):
+                txns = float(si.get("transactions", 0))
+                if raw is None: raw = txns
+                chs.append({"label": "SPI Txns", "value": txns, "unit": ""})
+                chs.append({"label": "Matched", "value": float(si.get("matched", 0)), "unit": ""})
+                chs.append({"label": "TX Bytes", "value": float(si.get("tx_bytes", 0)), "unit": "B"})
+        if raw is not None: entry["raw_value"] = raw
+        if val is not None: entry["value"] = val
+        if sec is not None: entry["secondary_value"] = sec
+        if chs: entry["channels"] = chs
+        comp_readings.append(entry)
+        if hsteps:
+            hfn = _drv_fn("hw_hs", "hw_run_comp_hs")
+            if hfn: hfn(hw, cid, "after_poll", wdt=wdt)
+    return pin_states, comp_readings
+
+
+# ===DRV:hw_hs===
+def hw_run_hs(steps, trigger, hs, uart=None, de_pin=None, baud=9600, i2c=None, spi=None, serial=None, state=None, wdt=None, fired=None, uart_rx=None, group=None, trace=False):
+    if not steps:
+        return {"ok": True, "aborted": False, "skip_poll": False, "total_ms": 0, "steps": []}
+    if _load_drv("hs_util") is None:
+        return {"ok": False, "aborted": True, "skip_poll": False, "total_ms": 0, "steps": [], "error": "hs_util load failed"}
+    fn = _drv_fn("handshake", "run_handshake_steps")
+    if fn is None:
+        return {"ok": False, "aborted": True, "skip_poll": False, "total_ms": 0, "steps": [], "error": "handshake load failed"}
+    need_u = any((s.get("action") or "").startswith("uart_") for s in steps)
+    need_b = any((s.get("action") or "").startswith("i2c_") or s.get("action") == "spi_transfer" for s in steps)
+    need_p = any(not ((s.get("action") or "").startswith("uart_") or (s.get("action") or "").startswith("i2c_") or s.get("action") == "spi_transfer") for s in steps)
+    ctx = {
+        "de_pin": de_pin, "baud": baud, "i2c": i2c, "spi": spi, "serial": serial or {},
+        "state": state, "uart_rx": uart_rx, "group": group, "trace": trace,
+        "uart_fn": _drv_fn("hs_uart", "_exec_hs_uart") if need_u else None,
+        "bus_fn": _drv_fn("hs_bus", "_exec_hs_bus") if need_b else None,
+        "pin_fn": _drv_fn("hs_pin", "_exec_hs_pin") if need_p else None,
+    }
+    return fn(steps, trigger, hs, uart, lambda: feed_wdt(wdt), fired, ctx)
+
+
+def hw_run_comp_hs(hw, cid, trigger, wdt=None, fired=None, uart_rx=None):
+    comp = hw.components.get(cid)
+    if not comp: return None
+    cfg = comp.get("config") or {}
+    hsteps = cfg.get("handshake_steps") or []
+    if not hsteps or not any((s.get("enabled", True) is not False) and (s.get("trigger") or "on_init") == trigger for s in hsteps):
+        return None
+    u_t = hw.uart_buses.get(cid)
+    try:
+        return hw_run_hs(
+            hsteps, trigger, hw.handles.get(cid, {}),
+            uart=u_t[0] if u_t else None, de_pin=u_t[1] if u_t else None, baud=u_t[2] if u_t else 9600,
+            i2c=hw.i2c_buses.get(cid), spi=hw.spi_buses.get(cid),
+            serial=cfg.get("handshake_serial"), state=hw.driver_states.setdefault(cid, {}),
+            wdt=wdt, fired=fired, uart_rx=uart_rx,
+        )
+    except Exception as e:
+        print("handshake {} err:".format(trigger), e)
+        return None
+
+
+def hw_start_spi_slave(pins, slv_cfg):
+    if not slv_cfg or not slv_cfg.get("enabled"): return None
+    if _load_drv("hs_spi_irq") is None or _load_drv("hs_spi_gen") is None:
+        return {"ok": False, "error": "hs_spi_irq/gen load failed"}
+    fn = _drv_fn("hs_spi_slave", "start_rp2_spi_slave")
+    return fn(pins, slv_cfg) if fn else {"ok": False, "error": "hs_spi_slave load failed"}
+
+
+# ===DRV:hw_hs_test===
+def hw_run_handshake_test(hw, req, wdt=None):
+    cid, steps, pins, ser, slv_cfg = req.get("component_id"), req.get("steps") or [], req.get("pins") or [], req.get("serial"), req.get("spi_slave")
+    trig, grp = req.get("trigger") or "all", req.get("group") or None
+    if trig == "spi_slave" or (slv_cfg and slv_cfg.get("enabled") and not steps):
+        st_fn = _drv_fn("hs_spi_gen", "read_spi_slave_status")
+        hex_fn = _drv_fn("hs_util", "_hs_hex")
+        handle = hw.spi_slaves.get(cid) if cid else None
+        tmp = False
+        if handle is None and slv_cfg and slv_cfg.get("enabled"):
+            slfn = _drv_fn("hw_hs", "hw_start_spi_slave")
+            handle = slfn(pins, slv_cfg) if slfn else None
+            tmp = True
+        try:
+            info = st_fn(handle) if (st_fn and handle) else (handle or {"ok": False, "error": "SPI slave disabled"})
+            ok = bool(info.get("ok"))
+            rx = info.get("last_rx") or b""
+            det = ("SPI{} Mode {} ({} rules) · txns={} matched={} unmatched={} tx={}B last_cmd=0x{:02X}".format(info.get("spi_id", 0), info.get("mode", 0), info.get("rules", 0), info.get("transactions", 0), info.get("matched", 0), info.get("unmatched", 0), info.get("tx_bytes", 0), info.get("last_cmd", 0)) if ok else str(info.get("error") or "SPI slave error"))
+            ent = {"step_id": "spi-slave", "index": 0, "action": "spi_slave_responder", "status": "ok" if ok else "error", "duration_ms": 0, "attempts": 1, "detail": det}
+            if rx and hex_fn: ent["rx_hex"] = hex_fn(rx)
+            return {"ok": ok, "aborted": not ok, "skip_poll": False, "total_ms": 0, "steps": [ent], "error": None if ok else det}
+        finally:
+            if tmp and handle and handle.get("ok"):
+                sfn = _drv_fn("hs_spi_gen", "stop_rp2_spi_slave")
+                if sfn: sfn(handle)
+    rfn = _drv_fn("hw_hs", "hw_run_hs")
+    if not rfn:
+        return {"ok": False, "aborted": True, "skip_poll": False, "total_ms": 0, "steps": [], "error": "hw_hs load failed"}
+    comp = hw.components.get(cid) if cid else None
+    if comp is not None and not ser:
+        cp = [(int(b["gpio"]), b.get("role", ""), b.get("mode", ""), b.get("pull") or "") for b in (comp.get("pins") or [])]
+        rp = [(int(b["gpio"]), b.get("role", ""), b.get("mode", ""), b.get("pull") or "") for b in pins]
+        if not rp or rp == cp:
+            u_t = hw.uart_buses.get(cid)
+            return rfn(steps, trig, hw.handles.get(cid, {}), uart=u_t[0] if u_t else None, de_pin=u_t[1] if u_t else None, baud=u_t[2] if u_t else 9600, i2c=hw.i2c_buses.get(cid), spi=hw.spi_buses.get(cid), serial=ser or (comp.get("config") or {}).get("handshake_serial"), state={}, wdt=wdt, group=grp, trace=True)
+    bfn = _drv_fn("hw_bind", "hw_bind_pins")
+    ufn = _drv_fn("hw_util", "hw_make_uart")
+    tmp_u = None
+    try:
+        hs, spi, sda, scl, utx, urx, de_pin, _qa, _qb = bfn(hw, {"pins": pins}, {}, ser or {}, False) if bfn else ({}, {}, None, None, None, None, None, None, None)
+        i2c = _make_i2c(sda, scl) if (sda is not None and scl is not None) else None
+        bd = 9600
+        if (utx is not None or urx is not None) and ufn:
+            tmp_u, bd = ufn(utx, urx, 9600, ser)
+        return rfn(steps, trig, hs, uart=tmp_u, de_pin=de_pin, baud=bd, i2c=i2c, spi=spi or None, serial=ser, state={}, wdt=wdt, group=grp, trace=True)
+    finally:
+        if tmp_u is not None and hasattr(tmp_u, "deinit"):
+            try: tmp_u.deinit()
+            except Exception: pass
+
+
+# ===DRV:hw_rpc===
+def hw_handle_rpc(mt, data, ws, hw, wdt=None):
+    rid = data.get("request_id", "")
+    if mt == "scan_i2c":
+        try:
+            fn = _drv_fn("tools", "scan_i2c_bus")
+            addrs = fn(data.get("sda_gpio", 0), data.get("scl_gpio", 1)) if fn else []
+            ws.send_text(json.dumps({"type": "i2c_scan_result", "request_id": rid, "addresses": addrs, "error": None}))
+        except Exception as e:
+            ws.send_text(json.dumps({"type": "i2c_scan_result", "request_id": rid, "addresses": [], "error": str(e)}))
+        return True
+    if mt == "pin_test":
+        g = int(data.get("gpio", 0))
+        try:
+            fn = _drv_fn("tools", "run_pin_test")
+            v = fn(g, data.get("mode", "read"), data.get("value"), data.get("duration_ms")) if fn else None
+            ws.send_text(json.dumps({"type": "pin_test_result", "request_id": rid, "gpio": g, "ok": True, "value": v, "error": None}))
+        except Exception as e:
+            ws.send_text(json.dumps({"type": "pin_test_result", "request_id": rid, "gpio": g, "ok": False, "value": None, "error": str(e)}))
+        return True
+    if mt == "run_handshake":
+        try:
+            res = hw.run_handshake_test(data, wdt=wdt)
+            ws.send_text(json.dumps({
+                "type": "handshake_result", "request_id": rid,
+                "ok": bool(res.get("ok")), "aborted": bool(res.get("aborted")),
+                "skip_poll": bool(res.get("skip_poll")), "total_ms": int(res.get("total_ms") or 0),
+                "steps": res.get("steps") or [], "error": res.get("error"),
+            }))
+        except Exception as e:
+            ws.send_text(json.dumps({
+                "type": "handshake_result", "request_id": rid,
+                "ok": False, "aborted": True, "skip_poll": False,
+                "total_ms": 0, "steps": [], "error": str(e),
+            }))
+        return True
+    return False
+
+
