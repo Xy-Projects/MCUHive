@@ -1,14 +1,22 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
+  Check,
   Download,
   ExternalLink,
   Maximize2,
   Minimize2,
+  Pencil,
+  Trash2,
   Zap,
 } from 'lucide-react';
 import { formatBoardGpioLabel, getBoardProfile } from '../mcuBoards';
-import type { CompanionBoardDraft, DetectedProjectPart } from '../projectCodeImporter';
+import {
+  getNodeSelectablePins,
+  type CompanionBoardDraft,
+  type DetectedProjectPart,
+} from '../projectCodeImporter';
 import type { ProjectAnnotation, ProjectConnection, ProjectWireSignal } from '../types';
 
 interface ProjectTopologyDiagramProps {
@@ -18,8 +26,11 @@ interface ProjectTopologyDiagramProps {
   companions: CompanionBoardDraft[];
   connections: ProjectConnection[];
   annotations?: ProjectAnnotation[];
+  selectedWireId?: string | null;
   onInspectCatalogPart?: (catalogId: string, label?: string) => void;
   onSelectWire?: (wireId: string | null) => void;
+  onUpdateWire?: (wire: ProjectConnection, patch: Partial<ProjectConnection>) => void;
+  onDeleteWire?: (wireId: string) => void;
 }
 
 const SIGNAL_COLORS: Record<ProjectWireSignal, { stroke: string; dash?: string; label: string }> = {
@@ -76,12 +87,21 @@ export const ProjectTopologyDiagram: React.FC<ProjectTopologyDiagramProps> = ({
   companions,
   connections,
   annotations = [],
+  selectedWireId: controlledSelectedWireId,
   onInspectCatalogPart,
   onSelectWire,
+  onUpdateWire,
+  onDeleteWire,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [zoom, setZoom] = useState<'fit' | '100' | '130'>('fit');
-  const [selectedWireId, setSelectedWireId] = useState<string | null>(null);
+  const [internalSelectedWireId, setInternalSelectedWireId] = useState<string | null>(null);
+  const selectedWireId =
+    controlledSelectedWireId !== undefined ? controlledSelectedWireId : internalSelectedWireId;
+  const setSelectedWire = (next: string | null) => {
+    setInternalSelectedWireId(next);
+    onSelectWire?.(next);
+  };
 
   const primaryBoard = useMemo(() => getBoardProfile(primaryBoardId), [primaryBoardId]);
 
@@ -206,26 +226,33 @@ export const ProjectTopologyDiagram: React.FC<ProjectTopologyDiagramProps> = ({
     const devNodes: DiagramNode[] = allDeviceCards.map((pt) => {
       const cat = pt.customPart ?? pt.linkedCatalogItem;
       const vNum = parseSupplyVoltageNum(cat?.supply_voltage);
+      const guideLen = pt.activePinGuide?.length ?? cat?.pin_guide?.length ?? 0;
+      const ifaceSub = pt.interfaceLabel
+        ? `${pt.interfaceLabel}${pt.config.bus_protocol ? ` · ${pt.config.bus_protocol}` : ''}`
+        : cat
+          ? `${cat.category}${cat.supply_voltage ? ` · ${cat.supply_voltage}` : ''}`
+          : pt.hardwareLabel;
+      const badgeText = pt.customPart
+        ? 'CUSTOM PART'
+        : pt.linkedCatalogItem
+          ? pt.config.bus_protocol
+            ? `CATALOG · ${pt.config.bus_protocol.toUpperCase()}`
+            : 'CATALOG DEVICE'
+          : pt.bus?.toUpperCase() || pt.kind.toUpperCase();
       return {
         id: pt.id,
         column: 2,
         kind: 'device',
         title: pt.name,
-        subtitle: cat
-          ? `${cat.category}${cat.supply_voltage ? ` · ${cat.supply_voltage}` : ''}`
-          : pt.hardwareLabel,
-        badge: pt.customPart
-          ? 'CUSTOM PART'
-          : pt.linkedCatalogItem
-            ? 'CATALOG DEVICE'
-            : pt.bus?.toUpperCase() || pt.kind.toUpperCase(),
+        subtitle: ifaceSub,
+        badge: badgeText,
         voltageV: vNum,
         accent: pt.isCatalogDevice ? '#10b981' : '#f59e0b',
         catalogId: pt.linkedCatalogItem?.id ?? null,
         leftPins: [],
         rightPins: [],
-        unwiredHint: cat?.pin_guide?.length
-          ? `${cat.pin_guide.length} catalog pins ready — click Auto-Wire or add connections above`
+        unwiredHint: guideLen > 0
+          ? `${guideLen} interface pins ready — click Auto-Wire or add connections above`
           : 'No wires assigned yet — add connections above',
       };
     });
@@ -409,11 +436,41 @@ export const ProjectTopologyDiagram: React.FC<ProjectTopologyDiagramProps> = ({
       svgW: SVG_W,
       svgH: SVG_H,
       allPlaced,
+      placedMap,
       wires,
       voltageWarnings,
       hasCompanions,
     };
   }, [primaryBoard, parts, companions, connections]);
+
+  const activeWire = useMemo(
+    () => (selectedWireId ? layout.wires.find((w) => w.conn.id === selectedWireId)?.conn ?? null : null),
+    [selectedWireId, layout.wires],
+  );
+  const activeFromPins = useMemo(
+    () =>
+      activeWire
+        ? getNodeSelectablePins({
+            nodeId: activeWire.from_node,
+            boardId: primaryBoardId,
+            parts,
+            companions,
+          })
+        : [],
+    [activeWire, primaryBoardId, parts, companions],
+  );
+  const activeToPins = useMemo(
+    () =>
+      activeWire
+        ? getNodeSelectablePins({
+            nodeId: activeWire.to_node,
+            boardId: primaryBoardId,
+            parts,
+            companions,
+          })
+        : [],
+    [activeWire, primaryBoardId, parts, companions],
+  );
 
   const handleDownloadSvg = () => {
     if (!svgRef.current) return;
@@ -458,6 +515,11 @@ export const ProjectTopologyDiagram: React.FC<ProjectTopologyDiagramProps> = ({
           <span className="tag mono" style={{ fontSize: 10 }}>
             {layout.allPlaced.length} node(s) · {layout.wires.length} wire(s)
           </span>
+          {onUpdateWire && layout.wires.length > 0 && (
+            <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+              Click any wire to edit or rename pins
+            </span>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -544,8 +606,7 @@ export const ProjectTopologyDiagram: React.FC<ProjectTopologyDiagramProps> = ({
                 style={{ cursor: 'pointer' }}
                 onClick={() => {
                   const next = isSel ? null : w.conn.id;
-                  setSelectedWireId(next);
-                  onSelectWire?.(next);
+                  setSelectedWire(next);
                 }}
               >
                 {/* Wide invisible hit target */}
@@ -710,6 +771,143 @@ export const ProjectTopologyDiagram: React.FC<ProjectTopologyDiagramProps> = ({
           })}
         </svg>
       </div>
+
+      {/* Click-to-Edit Selected Wire Quick Bar */}
+      {activeWire && onUpdateWire && (
+        <div
+          style={{
+            padding: '9px 12px',
+            borderTop: '1px solid var(--accent-border)',
+            background: 'rgba(56, 189, 248, 0.08)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 7,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 11.5 }}>
+            <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--accent)' }}>
+              <Pencil size={12} /> Editing Selected Wire
+              <span className="mono" style={{ color: 'var(--text-secondary)', fontWeight: 500 }}>
+                ({layout.placedMap.get(activeWire.from_node)?.title ?? activeWire.from_node} →{' '}
+                {layout.placedMap.get(activeWire.to_node)?.title ?? activeWire.to_node})
+              </span>
+            </strong>
+            <div style={{ display: 'flex', gap: 5 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ fontSize: 10.5, padding: '2px 7px' }}
+                title="Swap From & To endpoints"
+                onClick={() =>
+                  onUpdateWire(activeWire, {
+                    from_node: activeWire.to_node,
+                    from_pin: activeWire.to_pin,
+                    to_node: activeWire.from_node,
+                    to_pin: activeWire.from_pin,
+                  })
+                }
+              >
+                <ArrowLeftRight size={11} /> Swap
+              </button>
+              {onDeleteWire && !activeWire.id.startsWith('synth-') && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  style={{ fontSize: 10.5, padding: '2px 7px', color: 'var(--rose)' }}
+                  onClick={() => {
+                    onDeleteWire(activeWire.id);
+                    setSelectedWire(null);
+                  }}
+                >
+                  <Trash2 size={11} /> Delete
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                style={{ fontSize: 10.5, padding: '2px 8px' }}
+                onClick={() => setSelectedWire(null)}
+              >
+                <Check size={11} /> Done
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: 6, alignItems: 'end' }}>
+            <div className="field" style={{ gap: 2 }}>
+              <label style={{ fontSize: 10 }}>
+                From Pin ({layout.placedMap.get(activeWire.from_node)?.title ?? activeWire.from_node})
+              </label>
+              <input
+                className="input mono"
+                list={`diag-from-${activeWire.id}`}
+                style={{ fontSize: 11, padding: '4px 7px' }}
+                value={activeWire.from_pin}
+                onChange={(e) => onUpdateWire(activeWire, { from_pin: e.target.value })}
+              />
+              <datalist id={`diag-from-${activeWire.id}`}>
+                {activeFromPins.map((p, i) => (
+                  <option key={`${p.label}-${i}`} value={p.label} />
+                ))}
+              </datalist>
+            </div>
+
+            <div className="field" style={{ gap: 2 }}>
+              <label style={{ fontSize: 10 }}>
+                To Pin ({layout.placedMap.get(activeWire.to_node)?.title ?? activeWire.to_node}) — select or rename
+              </label>
+              <input
+                className="input mono"
+                list={`diag-to-${activeWire.id}`}
+                style={{ fontSize: 11, padding: '4px 7px' }}
+                value={activeWire.to_pin}
+                onChange={(e) => onUpdateWire(activeWire, { to_pin: e.target.value })}
+              />
+              <datalist id={`diag-to-${activeWire.id}`}>
+                {activeToPins.map((p, i) => (
+                  <option key={`${p.label}-${i}`} value={p.label} />
+                ))}
+              </datalist>
+            </div>
+
+            <div className="field" style={{ gap: 2 }}>
+              <label style={{ fontSize: 10 }}>Signal Type</label>
+              <select
+                className="select"
+                style={{ fontSize: 11, padding: '4px 7px' }}
+                value={activeWire.signal}
+                onChange={(e) =>
+                  onUpdateWire(activeWire, { signal: e.target.value as ProjectWireSignal })
+                }
+              >
+                <option value="uart">UART</option>
+                <option value="spi">SPI</option>
+                <option value="i2c">I2C</option>
+                <option value="gpio">GPIO</option>
+                <option value="power">Power (VCC)</option>
+                <option value="ground">Ground (GND)</option>
+                <option value="analog">Analog / ADC</option>
+                <option value="pwm">PWM</option>
+                <option value="onewire">1-Wire</option>
+                <option value="custom">Custom</option>
+              </select>
+            </div>
+
+            <div className="field" style={{ gap: 2 }}>
+              <label style={{ fontSize: 10 }}>Inline Part / Note</label>
+              <input
+                className="input"
+                style={{ fontSize: 11, padding: '4px 7px' }}
+                value={activeWire.inline_note ?? ''}
+                onChange={(e) =>
+                  onUpdateWire(activeWire, { inline_note: e.target.value.trim() ? e.target.value : null })
+                }
+                placeholder="e.g. High-Z MISO, BSS138, 470 Ω"
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Quick Catalog Links & Annotations Strip */}
       {(annotations.length > 0 || (onInspectCatalogPart && parts.some((p) => p.linkedCatalogItem))) && (

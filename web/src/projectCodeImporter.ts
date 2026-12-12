@@ -1,4 +1,19 @@
 import {
+  buildApplianceRetrofitPlan,
+  getDefaultRetrofitSelection,
+  getDomainOptionConfig,
+  isMonitorAdcOption,
+  supportsDualPathRetrofit,
+  type ControlOption,
+  type MonitorOption,
+} from './applianceRetrofit';
+import {
+  buildBundledBusPlan,
+  getBundledBusProfile,
+  getDefaultBundledBusSelection,
+  type BundledBusSelection,
+} from './bundledBus';
+import {
   convertHandshakeCode,
   type CodeFramework,
   type ExtractedPinInfo,
@@ -20,6 +35,7 @@ import type {
   HandshakeStep,
   InlineComponent,
   McuBoardProfile,
+  ModulePinGuide,
   PinBinding,
   ProjectAnnotation,
   ProjectConnection,
@@ -51,6 +67,18 @@ export interface DetectedProjectPart {
   consolidatedFromBoardId?: string;
   /** True when added from Catalog/manually as an external target device that MCUs connect into */
   isCatalogDevice?: boolean;
+  /** Active target-device pin guide (derived from selected catalog interfacing option + user pin renames/additions) */
+  activePinGuide?: ModulePinGuide[];
+  /** Active Bundled Multi-Channel Bus interface & channel calibration selection (e.g. Davis VP2, Modbus RTU, CAN BMS) */
+  bundledBusSelection?: BundledBusSelection | null;
+  /** Active Dual-Path / Domain Retrofit option selection (e.g. Industrial MFC, Detectors, Smart PCBs, Appliances) */
+  retrofitSelection?: { control: ControlOption; monitor: MonitorOption } | null;
+  /** Human-readable label of the currently selected catalog interfacing option */
+  interfaceLabel?: string;
+  /** Expected data format, protocol framing, or calibration formula for the active interfacing option */
+  formulaHint?: string;
+  /** Wiring summary for the active interfacing option */
+  wiringHint?: string;
 }
 
 export type CompanionLinkBus = 'gpio' | 'spi' | 'i2c' | 'uart' | 'independent';
@@ -723,8 +751,10 @@ export function buildProjectDeviceBlueprint(opts: {
     components: opts.parts.map((pt) => ({
       catalog_id: pt.customPart?.id ?? pt.linkedCatalogItem?.id ?? pt.catalogIdHint ?? null,
       name: pt.name,
-      hardware_label: pt.customPart?.name ?? pt.linkedCatalogItem?.name ?? pt.hardwareLabel,
-      kind: pt.customPart?.kind ?? pt.linkedCatalogItem?.kind ?? pt.kind,
+      hardware_label: pt.interfaceLabel
+        ? pt.hardwareLabel
+        : (pt.customPart?.name ?? pt.linkedCatalogItem?.name ?? pt.hardwareLabel),
+      kind: pt.interfaceLabel ? pt.kind : (pt.customPart?.kind ?? pt.linkedCatalogItem?.kind ?? pt.kind),
       pins: pt.pins,
       config: pt.config,
       inline_components: pt.inlineComponents,
@@ -1091,9 +1121,278 @@ export function consolidateCompanionIntoPrimary(opts: {
   };
 }
 
+function inferBusFromPins(
+  pins: PinBinding[],
+  config?: ComponentConfig | null,
+): DetectedProjectPart['bus'] {
+  if (config?.spi_slave?.enabled) return 'spi_slave';
+  if (pins.some((p) => p.mode.startsWith('i2c_'))) return 'i2c';
+  if (pins.some((p) => p.mode.startsWith('spi_'))) return 'spi';
+  if (pins.some((p) => p.mode.startsWith('uart_'))) return 'uart';
+  if (pins.some((p) => p.mode === 'onewire')) return 'onewire';
+  if (pins.some((p) => p.mode === 'neopixel')) return 'neopixel';
+  if (pins.some((p) => p.mode === 'pwm')) return 'pwm';
+  if (pins.some((p) => p.mode.startsWith('adc'))) return 'adc';
+  return 'gpio';
+}
+
+/**
+ * Returns whether a catalog item exposes configurable interfacing options
+ * (Bundled Multi-Channel Bus OR Dual-Path / Domain Retrofit options).
+ */
+export function getCatalogInterfaceKind(
+  item: CatalogHardware | null | undefined,
+): 'bundled_bus' | 'dual_path' | 'none' {
+  if (!item) return 'none';
+  if (getBundledBusProfile(item)) return 'bundled_bus';
+  if (supportsDualPathRetrofit(item)) return 'dual_path';
+  return 'none';
+}
+
+/**
+ * Applies a catalog interfacing option (Bundled Bus OR Dual-Path / Domain Retrofit) to a project part,
+ * updating its activePinGuide (targetable pins), expected data format / calibrations (config, bus_protocol,
+ * bus_channels, unit/scale/offset/calibration), inline passives, and recommended MCU pin bindings.
+ */
+export function applyCatalogInterfaceOptionToPart(
+  part: DetectedProjectPart,
+  boardId: string,
+  opts: {
+    bundledBusSelection?: BundledBusSelection | null;
+    retrofitSelection?: { control: ControlOption; monitor: MonitorOption } | null;
+    existingParts?: DetectedProjectPart[];
+  } = {},
+): DetectedProjectPart {
+  const item = part.customPart ?? part.linkedCatalogItem;
+  if (!item) return part;
+
+  const board = getBoardProfile(boardId);
+  const occupied = new Set<number>();
+  for (const ep of opts.existingParts ?? []) {
+    if (ep.id === part.id) continue;
+    for (const p of ep.pins) {
+      if (p.mode !== 'i2c_sda' && p.mode !== 'i2c_scl') occupied.add(p.gpio);
+    }
+  }
+
+  const preservedHandshake = {
+    handshake_steps: part.config.handshake_steps ?? item.default_config?.handshake_steps ?? [],
+    handshake_serial: part.config.handshake_serial ?? item.default_config?.handshake_serial ?? null,
+    spi_slave: part.config.spi_slave ?? item.default_config?.spi_slave ?? null,
+  };
+
+  // 1. Bundled Multi-Channel Bus (e.g. Davis Vantage Pro2 Console UART / Direct ISS RJ11 / RFM69 / RS-485 / 6410 Bare, Modbus RTU, CAN BMS, 1-Wire)
+  const busProfile = getBundledBusProfile(item);
+  const effectiveBusSel =
+    opts.bundledBusSelection !== undefined
+      ? opts.bundledBusSelection
+      : part.bundledBusSelection ?? (busProfile ? getDefaultBundledBusSelection(item) : null);
+
+  if (busProfile && effectiveBusSel) {
+    const plan = buildBundledBusPlan(item, effectiveBusSel);
+    if (plan) {
+      const mappedPins =
+        plan.pins.length > 0
+          ? remapPinsForBoard(plan.pins, board.id, {
+              spiSlave: Boolean(preservedHandshake.spi_slave?.enabled),
+              occupiedGpios: occupied,
+            })
+          : [];
+      return {
+        ...part,
+        hardwareLabel: plan.hardwareLabel,
+        kind: plan.kind,
+        bus: inferBusFromPins(mappedPins, preservedHandshake.spi_slave?.enabled ? { ...plan.config, ...preservedHandshake } : plan.config),
+        pins: mappedPins,
+        config: defaultConfig({
+          ...plan.config,
+          ...preservedHandshake,
+        }),
+        inlineComponents: plan.inlineComponents,
+        activePinGuide: plan.pinGuide.map((pg) => ({ ...pg })),
+        bundledBusSelection: effectiveBusSel,
+        retrofitSelection: null,
+        interfaceLabel: plan.interfaceOption.shortLabel,
+        formulaHint: plan.formulaHint,
+        wiringHint: plan.wiringNote,
+        evidence: `Interface: ${plan.interfaceOption.shortLabel} (${plan.protocol} · ${plan.enabledChannels.length} ch)`,
+      };
+    }
+  }
+
+  // 2. Dual-Path / Domain Retrofit (e.g. Industrial MFC DAC/RS-232/RS-485 + 0-5V/4-20mA, Scientific Detector, Laser Cavity, Smart PCB, Consumer Appliances)
+  if (!busProfile && supportsDualPathRetrofit(item)) {
+    const effectiveRetro =
+      opts.retrofitSelection !== undefined
+        ? opts.retrofitSelection
+        : part.retrofitSelection ?? getDefaultRetrofitSelection(item);
+    if (effectiveRetro) {
+      const ctrlGpio =
+        board.valid_gpios.find((g) => !occupied.has(g)) ?? board.valid_gpios[0] ?? 14;
+      const monIsAdc = isMonitorAdcOption(effectiveRetro.monitor);
+      const monGpio = monIsAdc
+        ? (board.adc_gpios.find((g) => !occupied.has(g) && g !== ctrlGpio) ?? board.adc_gpios[0] ?? 26)
+        : (board.valid_gpios.find((g) => !occupied.has(g) && g !== ctrlGpio) ?? board.valid_gpios[1] ?? 16);
+
+      const plan = buildApplianceRetrofitPlan(item, effectiveRetro.control, effectiveRetro.monitor, ctrlGpio, monGpio);
+      const mappedPins =
+        plan.combinedActivePins.length > 0
+          ? remapPinsForBoard(plan.combinedActivePins, board.id, {
+              spiSlave: Boolean(preservedHandshake.spi_slave?.enabled),
+              occupiedGpios: occupied,
+            })
+          : [];
+      const primaryCh = plan.controlChannel ?? plan.monitorChannel;
+      const domainCfg = getDomainOptionConfig(item);
+      const ctrlMeta = domainCfg.controlOptions.find((o) => o.id === effectiveRetro.control);
+      const monMeta = domainCfg.monitorOptions.find((o) => o.id === effectiveRetro.monitor);
+      const labelParts: string[] = [];
+      if (effectiveRetro.control !== 'none' && ctrlMeta) labelParts.push(ctrlMeta.shortLabel);
+      if (effectiveRetro.monitor !== 'none' && monMeta) labelParts.push(monMeta.shortLabel);
+      const ifaceLabel = labelParts.join(' + ') || item.name;
+      const mergedCfg: ComponentConfig = defaultConfig({
+        ...(item.default_config ?? {}),
+        ...(primaryCh?.config ?? {}),
+        ...preservedHandshake,
+      });
+
+      return {
+        ...part,
+        hardwareLabel: primaryCh?.hardwareLabel ?? item.name,
+        kind: primaryCh?.kind ?? item.kind,
+        bus: inferBusFromPins(mappedPins, mergedCfg),
+        pins: mappedPins,
+        config: mergedCfg,
+        inlineComponents: plan.combinedInline,
+        activePinGuide: plan.combinedPinGuide.map((pg) => ({ ...pg })),
+        bundledBusSelection: null,
+        retrofitSelection: effectiveRetro,
+        interfaceLabel: ifaceLabel,
+        formulaHint: plan.formulaSummary || item.formula_description,
+        wiringHint: plan.wiringSummary || item.wiring_notes,
+        evidence: `Interface: ${ifaceLabel}${item.supply_voltage ? ` · ${item.supply_voltage}` : ''}`,
+      };
+    }
+  }
+
+  // 3. Standard catalog item (no multi-option switcher): preserve catalog pin_guide & calibration metadata
+  return {
+    ...part,
+    activePinGuide:
+      part.activePinGuide && part.activePinGuide.length > 0
+        ? part.activePinGuide
+        : (item.pin_guide ?? []).map((pg) => ({ ...pg })),
+    formulaHint: part.formulaHint || item.formula_description || undefined,
+    wiringHint: part.wiringHint || item.wiring_notes || undefined,
+  };
+}
+
+/**
+ * Renames a pin on a target device part AND propagates the clearer label to all existing
+ * project connections touching that `(part.id, oldPinName)` so the diagram updates immediately.
+ */
+export function renameTargetPinOnPartAndConnections(opts: {
+  part: DetectedProjectPart;
+  oldPinName: string;
+  newPinName: string;
+  connections: ProjectConnection[];
+}): {
+  updatedPart: DetectedProjectPart;
+  updatedConnections: ProjectConnection[];
+} {
+  const fromKey = opts.oldPinName.trim().toLowerCase();
+  const nextName = opts.newPinName.trim();
+  if (!fromKey || !nextName || opts.oldPinName.trim() === nextName) {
+    return { updatedPart: opts.part, updatedConnections: opts.connections };
+  }
+
+  const cat = opts.part.customPart ?? opts.part.linkedCatalogItem;
+  const baseGuide: ModulePinGuide[] = (
+    opts.part.activePinGuide && opts.part.activePinGuide.length > 0
+      ? opts.part.activePinGuide
+      : (cat?.pin_guide ?? [])
+  ).map((pg) => ({ ...pg }));
+
+  let matchedGuide = false;
+  const nextGuide = baseGuide.map((pg) => {
+    if (pg.pin.trim().toLowerCase() === fromKey) {
+      matchedGuide = true;
+      return { ...pg, pin: nextName };
+    }
+    return pg;
+  });
+  if (!matchedGuide) {
+    nextGuide.push({
+      pin: nextName,
+      target: 'Custom target pin',
+      category: signalFromModeOrPin(nextName) === 'ground'
+        ? 'ground'
+        : signalFromModeOrPin(nextName) === 'power'
+          ? 'power'
+          : 'gpio',
+      notes: `Renamed from ${opts.oldPinName}`,
+    });
+  }
+
+  const updatedConnections = opts.connections.map((c) => {
+    let changed = false;
+    let from_pin = c.from_pin;
+    let to_pin = c.to_pin;
+    if (c.from_node === opts.part.id && c.from_pin.trim().toLowerCase() === fromKey) {
+      from_pin = nextName;
+      changed = true;
+    }
+    if (c.to_node === opts.part.id && c.to_pin.trim().toLowerCase() === fromKey) {
+      to_pin = nextName;
+      changed = true;
+    }
+    return changed ? { ...c, from_pin, to_pin, auto: false } : c;
+  });
+
+  return {
+    updatedPart: { ...opts.part, activePinGuide: nextGuide },
+    updatedConnections,
+  };
+}
+
+/**
+ * Adds a user-defined terminal/pin to a target device part so it appears in Connection Editor
+ * dropdowns and can be wired cleanly in the Project Wiring Diagram.
+ */
+export function addCustomPinToTargetPart(
+  part: DetectedProjectPart,
+  newPin: { pin: string; category?: ModulePinGuide['category']; target?: string; notes?: string },
+): DetectedProjectPart {
+  const cleanName = newPin.pin.trim();
+  if (!cleanName) return part;
+  const cat = part.customPart ?? part.linkedCatalogItem;
+  const baseGuide: ModulePinGuide[] = (
+    part.activePinGuide && part.activePinGuide.length > 0
+      ? part.activePinGuide
+      : (cat?.pin_guide ?? [])
+  ).map((pg) => ({ ...pg }));
+
+  if (baseGuide.some((pg) => pg.pin.trim().toLowerCase() === cleanName.toLowerCase())) {
+    return { ...part, activePinGuide: baseGuide };
+  }
+
+  const inferredSig = signalFromModeOrPin(cleanName);
+  const category =
+    newPin.category ??
+    (inferredSig === 'ground' ? 'ground' : inferredSig === 'power' ? 'power' : 'gpio');
+  baseGuide.push({
+    pin: cleanName,
+    target: newPin.target?.trim() || 'MCU / Companion Pin',
+    category,
+    notes: newPin.notes?.trim() || 'Added in Project Builder',
+  });
+  return { ...part, activePinGuide: baseGuide };
+}
+
 /**
  * Creates a first-class DetectedProjectPart directly from a Hardware Catalog entry, preserving its
- * real pin requirements, full pin_guide, default config, supply voltage, and inline components.
+ * real pin requirements, default interfacing option (Bundled Bus or Dual-Path Retrofit), full
+ * activePinGuide, expected data format/calibrations, supply voltage, and inline components.
  */
 export function createPartFromCatalogItem(
   item: CatalogHardware,
@@ -1121,32 +1420,14 @@ export function createPartFromCatalogItem(
         })
       : [];
 
-  const bus: DetectedProjectPart['bus'] = item.default_config?.spi_slave?.enabled
-    ? 'spi_slave'
-    : mappedPins.some((p) => p.mode.startsWith('i2c_'))
-      ? 'i2c'
-      : mappedPins.some((p) => p.mode.startsWith('spi_'))
-        ? 'spi'
-        : mappedPins.some((p) => p.mode.startsWith('uart_'))
-          ? 'uart'
-          : mappedPins.some((p) => p.mode === 'onewire')
-            ? 'onewire'
-            : mappedPins.some((p) => p.mode === 'neopixel')
-              ? 'neopixel'
-              : mappedPins.some((p) => p.mode === 'pwm')
-                ? 'pwm'
-                : mappedPins.some((p) => p.mode.startsWith('adc'))
-                  ? 'adc'
-                  : 'gpio';
-
-  return {
+  const basePart: DetectedProjectPart = {
     id: makePartId('cat'),
     name: item.name,
     hardwareLabel: item.name,
     kind: item.kind,
     catalogIdHint: item.id,
     catalogQuery: item.name,
-    bus,
+    bus: inferBusFromPins(mappedPins, item.default_config),
     pins: mappedPins,
     config: defaultConfig(item.default_config ?? {}),
     inlineComponents: item.default_inline_components ?? [],
@@ -1156,7 +1437,12 @@ export function createPartFromCatalogItem(
     originBoardId: board.id,
     originBoardLabel: board.short_name,
     isCatalogDevice: true,
+    activePinGuide: (item.pin_guide ?? []).map((pg) => ({ ...pg })),
+    formulaHint: item.formula_description || undefined,
+    wiringHint: item.wiring_notes || undefined,
   };
+
+  return applyCatalogInterfaceOptionToPart(basePart, board.id, { existingParts });
 }
 
 export interface SelectableNodePin {
@@ -1263,8 +1549,12 @@ export function getNodeSelectablePins(opts: {
   const part = allParts.find((p) => p.id === opts.nodeId);
   if (part) {
     const cat = part.customPart ?? part.linkedCatalogItem;
-    if (cat?.pin_guide && cat.pin_guide.length > 0) {
-      for (const pg of cat.pin_guide) {
+    const effectiveGuide =
+      part.activePinGuide && part.activePinGuide.length > 0
+        ? part.activePinGuide
+        : (cat?.pin_guide ?? []);
+    if (effectiveGuide.length > 0) {
+      for (const pg of effectiveGuide) {
         const sig: ProjectWireSignal =
           pg.category === 'power'
             ? 'power'
@@ -1295,7 +1585,8 @@ export function getNodeSelectablePins(opts: {
 
 /**
  * Auto-generates clean wires connecting Main Controller + Companion MCU(s) to a Target Catalog Device
- * (e.g. RPi 2-pin UART TX/RX + ATtiny85 SPI Slave High-Z MISO -> Target Appliance/Module + Common GND).
+ * (e.g. RPi 2-pin UART TX/RX + ATtiny85 SPI Slave High-Z MISO -> Target Appliance/Module + Common GND),
+ * respecting the target device's active interfacing option (`activePinGuide`) and MCU `pin_role` mappings.
  */
 export function buildAutoConnectionsToTarget(opts: {
   targetPart: DetectedProjectPart;
@@ -1335,23 +1626,66 @@ export function buildAutoConnectionsToTarget(opts: {
   };
 
   const cat = opts.targetPart.customPart ?? opts.targetPart.linkedCatalogItem;
-  const targetPinGuide = cat?.pin_guide ?? [];
-  const findTargetPin = (re: RegExp, fallback: string) =>
-    targetPinGuide.find((pg) => re.test(`${pg.pin} ${pg.pin_role ?? ''}`.replace(/[_-]+/g, ' ')))?.pin ?? fallback;
+  const targetPinGuide =
+    opts.targetPart.activePinGuide && opts.targetPart.activePinGuide.length > 0
+      ? opts.targetPart.activePinGuide
+      : (cat?.pin_guide ?? []);
+
+  // Match MCU-side `pin_role` FIRST (e.g. `[Console] Pin 5 (RXD0)` has `pin_role: 'tx'` for MCU TX),
+  // then fall back to matching the pin label text cleanly (including RXD0/TXD0/MOSI0 etc.)!
+  const findTargetPinByRoleOrName = (
+    mcuRoles: string[],
+    pinLabelRe: RegExp,
+    fallback: string,
+  ): string => {
+    const roleSet = new Set(mcuRoles.map((r) => r.toLowerCase()));
+    const byRole = targetPinGuide.find(
+      (pg) => pg.pin_role && roleSet.has(pg.pin_role.toLowerCase()),
+    );
+    if (byRole) return byRole.pin;
+    const byLabel = targetPinGuide.find((pg) =>
+      pinLabelRe.test(pg.pin.replace(/[_-]+/g, ' ')),
+    );
+    return byLabel?.pin ?? fallback;
+  };
+  const findTargetGroundPin = (): string =>
+    targetPinGuide.find(
+      (pg) => pg.category === 'ground' || /\bgnd\b|\bagnd\b|ground/i.test(pg.pin),
+    )?.pin ?? 'GND';
 
   const targetNeeds5v = Boolean(cat?.supply_voltage && /\b5v\b/i.test(cat.supply_voltage));
   const shiftNoteFor = (srcVoltageV: number) =>
     targetNeeds5v && srcVoltageV < 4.5 ? 'BSS138 3.3V↔5V' : null;
 
+  // Check if the active catalog interface explicitly specifies non-UART pins (e.g. bare anemometer pulse+ADC or I2C DAC)
+  const targetHasActiveOption = Boolean(
+    opts.targetPart.bundledBusSelection || opts.targetPart.retrofitSelection,
+  );
+  const targetExpectsUart =
+    opts.targetPart.bus === 'uart' ||
+    opts.targetPart.pins.some((p) => p.mode.startsWith('uart_')) ||
+    targetPinGuide.some(
+      (pg) =>
+        pg.pin_role === 'tx' ||
+        pg.pin_role === 'rx' ||
+        /\brxd?\d*\b|\btxd?\d*\b|uart/i.test(pg.pin),
+    );
+  const targetExpectsSpi =
+    opts.targetPart.bus === 'spi' ||
+    opts.targetPart.bus === 'spi_slave' ||
+    opts.targetPart.pins.some((p) => p.mode.startsWith('spi_')) ||
+    targetPinGuide.some((pg) => /\b(mosi|miso|sck|sclk|cs)\b/i.test(pg.pin));
+
   // 1. Wire primary code interfaces (UART, SPI Slave, I2C) into the target device
   let wiredAnyFromPrimary = false;
+  const wiredTargetRoles = new Set<string>();
   for (const pt of opts.primaryParts) {
     if (pt.id === opts.targetPart.id || pt.isCatalogDevice) continue;
     const isUart = pt.bus === 'uart' || pt.pins.some((p) => p.mode.startsWith('uart_'));
     const isSpi = pt.bus === 'spi_slave' || pt.bus === 'spi' || pt.pins.some((p) => p.mode.startsWith('spi_'));
     const isI2c = pt.bus === 'i2c' || pt.pins.some((p) => p.mode.startsWith('i2c_'));
 
-    if (isUart) {
+    if (isUart && (!targetHasActiveOption || targetExpectsUart)) {
       const tx = pt.pins.find((p) => p.mode === 'uart_tx');
       const rx = pt.pins.find((p) => p.mode === 'uart_rx');
       if (tx) {
@@ -1359,24 +1693,26 @@ export function buildAutoConnectionsToTarget(opts: {
           'primary',
           `${formatBoardGpioLabel(pBoard, tx.gpio)} · UART TX`,
           opts.targetPart.id,
-          findTargetPin(/\brx\b|\brxd\b|uart_rx/i, 'UART RX'),
+          findTargetPinByRoleOrName(['tx', 'uart_tx'], /\brxd?\d*\b|uart\s*rx|\bdi\b/i, 'UART RX'),
           'uart',
           shiftNoteFor(pBoard.logic_voltage_v),
         );
         wiredAnyFromPrimary = true;
+        wiredTargetRoles.add('tx');
       }
       if (rx) {
         addWire(
           'primary',
           `${formatBoardGpioLabel(pBoard, rx.gpio)} · UART RX`,
           opts.targetPart.id,
-          findTargetPin(/\btx\b|\btxd\b|uart_tx/i, 'UART TX'),
+          findTargetPinByRoleOrName(['rx', 'uart_rx'], /\btxd?\d*\b|uart\s*tx|\bro\b/i, 'UART TX'),
           'uart',
           shiftNoteFor(pBoard.logic_voltage_v),
         );
         wiredAnyFromPrimary = true;
+        wiredTargetRoles.add('rx');
       }
-    } else if (isSpi) {
+    } else if (isSpi && (!targetHasActiveOption || targetExpectsSpi || Boolean(pt.config.spi_slave?.enabled))) {
       const hiz = Boolean(pt.config.spi_slave?.miso_high_z);
       for (const p of pt.pins) {
         if (!p.mode.startsWith('spi_')) continue;
@@ -1389,27 +1725,61 @@ export function buildAutoConnectionsToTarget(opts: {
           'primary',
           `${formatBoardGpioLabel(pBoard, p.gpio)} · SPI ${roleUp}${p.mode === 'spi_miso' && hiz ? ' (High-Z)' : ''}`,
           opts.targetPart.id,
-          findTargetPin(new RegExp(`\\b${roleUp}\\b`, 'i'), `SPI ${roleUp}`),
+          findTargetPinByRoleOrName(
+            [roleUp.toLowerCase(), `spi_${roleUp.toLowerCase()}`],
+            new RegExp(`\\b${roleUp}\\d*\\b`, 'i'),
+            `SPI ${roleUp}`,
+          ),
           'spi',
           note,
         );
         wiredAnyFromPrimary = true;
+        wiredTargetRoles.add(roleUp.toLowerCase());
       }
     } else if (isI2c && opts.targetPart.bus === 'i2c') {
-      addWire('primary', `${formatBoardGpioLabel(pBoard, pBoard.default_i2c_sda)} · I2C SDA`, opts.targetPart.id, findTargetPin(/\bsda\b/i, 'I2C SDA'), 'i2c');
-      addWire('primary', `${formatBoardGpioLabel(pBoard, pBoard.default_i2c_scl)} · I2C SCL`, opts.targetPart.id, findTargetPin(/\bscl\b/i, 'I2C SCL'), 'i2c');
+      addWire(
+        'primary',
+        `${formatBoardGpioLabel(pBoard, pBoard.default_i2c_sda)} · I2C SDA`,
+        opts.targetPart.id,
+        findTargetPinByRoleOrName(['sda', 'i2c_sda'], /\bsda\b/i, 'I2C SDA'),
+        'i2c',
+      );
+      addWire(
+        'primary',
+        `${formatBoardGpioLabel(pBoard, pBoard.default_i2c_scl)} · I2C SCL`,
+        opts.targetPart.id,
+        findTargetPinByRoleOrName(['scl', 'i2c_scl'], /\bscl\b/i, 'I2C SCL'),
+        'i2c',
+      );
       wiredAnyFromPrimary = true;
+      wiredTargetRoles.add('sda');
+      wiredTargetRoles.add('scl');
     }
   }
 
-  // If the catalog item itself has pin_requirements and primary had no bus interface matched, wire its own pins from primary!
-  if (!wiredAnyFromPrimary && opts.targetPart.pins.length > 0) {
+  // Wire the target device's own required interface pins (e.g. RS-485 DE/RE, Bare Anemometer speed+vane, MFC DAC/ADC)
+  // when primary code had no matching bus interface OR when the active interface requires extra pins beyond TX/RX!
+  if (opts.targetPart.pins.length > 0 && (!wiredAnyFromPrimary || targetHasActiveOption)) {
     for (const p of opts.targetPart.pins) {
+      const roleLow = p.role.toLowerCase();
+      if (wiredTargetRoles.has(roleLow)) continue;
+      if (p.mode === 'uart_tx' && wiredTargetRoles.has('tx')) continue;
+      if (p.mode === 'uart_rx' && wiredTargetRoles.has('rx')) continue;
+      const targetPin =
+        p.mode === 'uart_tx'
+          ? findTargetPinByRoleOrName(['tx', 'uart_tx'], /\brxd?\d*\b|uart\s*rx|\bdi\b/i, 'UART RX')
+          : p.mode === 'uart_rx'
+            ? findTargetPinByRoleOrName(['rx', 'uart_rx'], /\btxd?\d*\b|uart\s*tx|\bro\b/i, 'UART TX')
+            : findTargetPinByRoleOrName(
+                [roleLow],
+                new RegExp(`\\b${roleLow.replace(/[_-]+/g, '\\s*')}\\b`, 'i'),
+                p.role.toUpperCase(),
+              );
       addWire(
         'primary',
         `${formatBoardGpioLabel(pBoard, p.gpio)} · ${p.role.toUpperCase()}`,
         opts.targetPart.id,
-        findTargetPin(new RegExp(`\\b${p.role}\\b`, 'i'), p.role.toUpperCase()),
+        targetPin,
         signalFromModeOrPin(p.mode),
         shiftNoteFor(pBoard.logic_voltage_v),
       );
@@ -1428,12 +1798,16 @@ export function buildAutoConnectionsToTarget(opts: {
         const sig = signalFromModeOrPin(p.mode);
         const targetPin =
           p.mode === 'uart_tx'
-            ? findTargetPin(/\brx\b|\brxd\b/i, 'UART RX')
+            ? findTargetPinByRoleOrName(['tx', 'uart_tx'], /\brxd?\d*\b|uart\s*rx|\bdi\b/i, 'UART RX')
             : p.mode === 'uart_rx'
-              ? findTargetPin(/\btx\b|\btxd\b/i, 'UART TX')
+              ? findTargetPinByRoleOrName(['rx', 'uart_rx'], /\btxd?\d*\b|uart\s*tx|\bro\b/i, 'UART TX')
               : p.mode.startsWith('spi_')
-                ? findTargetPin(new RegExp(`\\b${roleUp}\\b`, 'i'), `SPI ${roleUp}`)
-                : findTargetPin(new RegExp(`\\b${roleUp}\\b`, 'i'), roleUp);
+                ? findTargetPinByRoleOrName(
+                    [roleUp.toLowerCase(), `spi_${roleUp.toLowerCase()}`],
+                    new RegExp(`\\b${roleUp}\\d*\\b`, 'i'),
+                    `SPI ${roleUp}`,
+                  )
+                : findTargetPinByRoleOrName([roleUp.toLowerCase()], new RegExp(`\\b${roleUp}\\b`, 'i'), roleUp);
         const inlineNote = p.mode === 'spi_miso' && hiz ? 'High-Z MISO' : null;
         addWire(
           comp.id,
@@ -1448,14 +1822,40 @@ export function buildAutoConnectionsToTarget(opts: {
     }
     if (compWired) {
       addWire('primary', 'GND', comp.id, 'GND', 'ground');
-      addWire(comp.id, 'GND', opts.targetPart.id, findTargetPin(/\bgnd\b|ground/i, 'GND'), 'ground');
+      addWire(comp.id, 'GND', opts.targetPart.id, findTargetGroundPin(), 'ground');
     }
   }
 
   // Common Ground between Main Controller and Target Device
-  addWire('primary', 'GND', opts.targetPart.id, findTargetPin(/\bgnd\b|ground/i, 'GND'), 'ground');
+  addWire('primary', 'GND', opts.targetPart.id, findTargetGroundPin(), 'ground');
 
   return newConns;
+}
+
+/**
+ * Refreshes auto-generated wires for a target part (e.g. after switching its catalog interfacing option),
+ * while strictly preserving all manual / user-edited (`auto !== true`) wires untouched!
+ */
+export function refreshAutoConnectionsForTargetPart(opts: {
+  targetPart: DetectedProjectPart;
+  primaryBoardId: string;
+  primaryParts: DetectedProjectPart[];
+  companions: CompanionBoardDraft[];
+  existingConnections: ProjectConnection[];
+}): ProjectConnection[] {
+  const kept = opts.existingConnections.filter((c) => {
+    const touchesTarget = c.from_node === opts.targetPart.id || c.to_node === opts.targetPart.id;
+    if (!touchesTarget) return true;
+    return c.auto !== true;
+  });
+  const freshAuto = buildAutoConnectionsToTarget({
+    targetPart: opts.targetPart,
+    primaryBoardId: opts.primaryBoardId,
+    primaryParts: opts.primaryParts,
+    companions: opts.companions,
+    existingConnections: kept,
+  });
+  return [...kept, ...freshAuto];
 }
 
 /**

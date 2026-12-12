@@ -261,6 +261,18 @@
 
 ## Fixes & Changelog
 
+### v0.10.5 — Catalog Interfacing Option Switcher, Target Pin Renaming & Directly Editable Pin Connections in Project Builder (2026-12-12)
+- **Feature (Catalog Interfacing Option Switcher Inside Project Builder — `projectCodeImporter.ts`, `ProjectBuilderView.tsx`, `ProjectTopologyDiagram.tsx`)**:
+  - Exposed both MCUHive catalog interfacing engines directly inside Step 2 part cards whenever a linked or added catalog device supports multiple modes (`getCatalogInterfaceKind`, `applyCatalogInterfaceOptionToPart`):
+    - **Bundled Multi-Channel Bus Configurator** (`BundledBusConfigurator` with `allowAddressEdit={true}`, e.g. Davis Vantage Pro2 Console 20-Pin UART vs. Direct ISS RJ11 vs. RFM69 vs. RS-485 Modbus vs. Standalone Bare Anemometer, Modbus energy/soil meters, CANopen BMS, 1-Wire chains), including per-channel address/unit/scale/offset tables.
+    - **Dual-Path / Domain Retrofit Selector** (`ApplianceOptionGroups`, e.g. Industrial MFC DAC/RS-232/RS-485 + 0–5V/4–20 mA readback, Scientific Detectors, Laser Cavities, Smart PCBs, and Home Appliances).
+  - Switching an interfacing option automatically updates the device's **targetable pins (`activePinGuide`)**, **expected data format & calibrations** (`bus_protocol`, `bus_channels`, `unit`, `scale`, `offset`, `formulaHint`), **inline passives**, schematic subtitle badge, and refreshes `auto: true` connections (`refreshAutoConnectionsForTargetPart`) while strictly preserving any manual/user-edited wires.
+  - Added an inline **Data Format & Calibration** summary & editor (`Bus Protocol`, `Unit`, `Scale`, `Offset`, `Formula Note`) on every target part card, and fixed `buildAutoConnectionsToTarget()` UART pin matching to prioritize MCU-side `pin_role` first + support numbered labels (`RXD0`/`TXD0`) so `TX ↔ RXD0` and `RX ↔ TXD0` map cleanly.
+- **Feature (Directly Editable Pin Connections & Target Pin Renaming — `ProjectBuilderView.tsx`, `ProjectTopologyDiagram.tsx`, `projectCodeImporter.ts`)**:
+  - Made every wire in Step 2B directly editable inline (**Edit** button or clicking any pin pill) with `From`/`To` node & pin dropdowns + free-text inputs, 1-click **Swap (`⇄`)**, signal selector, and inline note editor.
+  - Added a live **Click-to-Edit Selected Wire Quick Bar** directly beneath the Step 4 SVG schematic (`ProjectTopologyDiagram`) so clicking any wire (including synthetic single-board wires) lets users fix pin assignments or rename pins while watching the schematic update live.
+  - Added a collapsible **Target Pins & Rename Labels** editor on every target device card (`renameTargetPinOnPartAndConnections`, `addCustomPinToTargetPart`) to rename target pins for clarity (automatically syncing `activePinGuide` and all matching wires) or add extra physical terminals (e.g., Console SPI logger auth pins).
+
 ### v0.10.4 — Interactive Multi-Board Project Topology Schematic, Direct Catalog Device Picker & Inter-Part Connection Editor (2026-12-12)
 - **Feature (Direct "+ Add Device from Catalog" Picker & Auto-Wiring — `ProjectBuilderView.tsx`, `projectCodeImporter.ts`)**:
   - Added a live searchable **"+ Add Device from Catalog"** drawer in Step 2 searching all 20,000+ catalog parts and dropping them directly into the project with their real `pin_guide`, `pin_requirements`, `supply_voltage`, and `default_inline_components` via `createPartFromCatalogItem()`, automatically wiring matching Main Controller & Companion MCU buses (`UART TX↔RX`, `SPI MOSI/MISO(High-Z)/SCK/CS`, `I2C SDA/SCL`, `Common GND`) via `buildAutoConnectionsToTarget()`.

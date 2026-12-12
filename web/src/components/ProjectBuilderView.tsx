@@ -1,9 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Code2,
   Copy,
   Cpu,
@@ -14,6 +17,7 @@ import {
   Layers,
   Link2,
   MessageSquarePlus,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
@@ -21,12 +25,25 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Tag,
   Trash2,
   Usb,
   Wrench,
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
+import {
+  getDefaultRetrofitSelection,
+  isMonitorAdcOption,
+  supportsDualPathRetrofit,
+  type ControlOption,
+  type MonitorOption,
+} from '../applianceRetrofit';
+import {
+  getBundledBusProfile,
+  getDefaultBundledBusSelection,
+  type BundledBusSelection,
+} from '../bundledBus';
 import {
   buildPatchedStandaloneConfigBinary,
   encodeIntelHex,
@@ -55,14 +72,19 @@ import {
   STANDALONE_BOARDS,
 } from '../mcuBoards';
 import {
+  addCustomPinToTargetPart,
   analyzeBaseCodeProject,
   analyzeCompanionConsolidation,
+  applyCatalogInterfaceOptionToPart,
   buildAutoConnectionsToTarget,
   buildProjectDeviceBlueprint,
   consolidateCompanionIntoPrimary,
   createPartFromCatalogItem,
+  getCatalogInterfaceKind,
   getNodeSelectablePins,
+  refreshAutoConnectionsForTargetPart,
   remapProjectPartsForBoard,
+  renameTargetPinOnPartAndConnections,
   rewireConnectionsAfterConsolidation,
   signalFromModeOrPin,
   type CompanionBoardDraft,
@@ -80,6 +102,8 @@ import type {
   ProjectConnection,
   ProjectWireSignal,
 } from '../types';
+import { ApplianceOptionGroups } from './ApplianceOptionGroups';
+import { BundledBusConfigurator } from './BundledBusConfigurator';
 import { CustomCatalogModal } from './CustomCatalogModal';
 import { ProjectTopologyDiagram } from './ProjectTopologyDiagram';
 import { VisualWiringDiagram } from './VisualWiringDiagram';
@@ -363,13 +387,19 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
   const [addCatalogResults, setAddCatalogResults] = useState<CatalogHardware[]>([]);
   const [addCatalogSearching, setAddCatalogSearching] = useState<boolean>(false);
 
-  // Explicit Inter-Board / Inter-Part Connection Builder state
+  // Explicit Inter-Board / Inter-Part Connection Builder & Inline Editor state
   const [connFromNode, setConnFromNode] = useState<string>('primary');
   const [connFromPin, setConnFromPin] = useState<string>('');
   const [connToNode, setConnToNode] = useState<string>('');
   const [connToPin, setConnToPin] = useState<string>('');
   const [connSignal, setConnSignal] = useState<ProjectWireSignal>('uart');
   const [connInlineNote, setConnInlineNote] = useState<string>('');
+  const [editingWireId, setEditingWireId] = useState<string | null>(null);
+  const [ifacePanelOpen, setIfacePanelOpen] = useState<Record<string, boolean>>({});
+  const [pinEditorOpen, setPinEditorOpen] = useState<Record<string, boolean>>({});
+  const [calibEditorOpen, setCalibEditorOpen] = useState<Record<string, boolean>>({});
+  const [pinRenameDrafts, setPinRenameDrafts] = useState<Record<string, string>>({});
+  const [newTargetPinDrafts, setNewTargetPinDrafts] = useState<Record<string, string>>({});
   const [showSingleBoardPinout, setShowSingleBoardPinout] = useState<boolean>(false);
 
   const [annotations, setAnnotations] = useState<ProjectAnnotation[]>(init.annotations);
@@ -932,29 +962,166 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
     setConnInlineNote('');
   };
 
-  const linkCatalogItemToPart = (scope: 'primary' | string, partId: string, item: CatalogHardware) => {
-    updatePartInScope(scope, partId, (p) => {
-      const useCatalogPins =
-        p.evidence === 'Added manually in Project Builder' && (item.pin_requirements?.length ?? 0) > 0;
-      const nextPins = useCatalogPins
-        ? createPartFromCatalogItem(item, previewBoardId, parts.filter((x) => x.id !== partId)).pins
-        : p.pins;
-      return {
-        ...p,
-        name: item.name,
-        hardwareLabel: item.name,
-        kind: item.kind,
-        catalogIdHint: item.id,
-        linkedCatalogItem: item,
-        pins: nextPins,
-        isCatalogDevice: p.isCatalogDevice || p.evidence === 'Added manually in Project Builder',
-        inlineComponents: item.default_inline_components ?? p.inlineComponents,
-        config: {
-          ...p.config,
-          unit: item.default_config?.unit || p.config.unit,
-        },
+  const handleUpdateWire = (wire: ProjectConnection, patch: Partial<ProjectConnection>) => {
+    if (wire.id.startsWith('synth-')) {
+      const promotedId = `wire-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const promoted: ProjectConnection = {
+        ...wire,
+        ...patch,
+        id: promotedId,
+        auto: false,
       };
+      setConnections((prev) => [...prev, promoted]);
+      setEditingWireId(promotedId);
+      return;
+    }
+    setConnections((prev) =>
+      prev.map((w) => (w.id === wire.id ? { ...w, ...patch, auto: false } : w)),
+    );
+  };
+
+  const handleDeleteWire = (wireId: string) => {
+    setConnections((prev) => prev.filter((x) => x.id !== wireId));
+    if (editingWireId === wireId) setEditingWireId(null);
+  };
+
+  const handleChangeBundledBusOption = (
+    scope: 'primary' | string,
+    part: DetectedProjectPart,
+    nextSel: BundledBusSelection,
+  ) => {
+    const ifaceChanged = part.bundledBusSelection?.interfaceId !== nextSel.interfaceId;
+    const updatedPart = applyCatalogInterfaceOptionToPart(part, previewBoardId, {
+      bundledBusSelection: nextSel,
+      existingParts: scope === 'primary' ? parts : companions.find((c) => c.id === scope)?.parts ?? [],
     });
+    const nextPrimaryParts =
+      scope === 'primary' ? parts.map((p) => (p.id === part.id ? updatedPart : p)) : parts;
+    updatePartInScope(scope, part.id, () => updatedPart);
+    if (ifaceChanged && scope === 'primary') {
+      setConnections((prev) =>
+        refreshAutoConnectionsForTargetPart({
+          targetPart: updatedPart,
+          primaryBoardId: previewBoardId,
+          primaryParts: nextPrimaryParts,
+          companions,
+          existingConnections: prev,
+        }),
+      );
+    }
+  };
+
+  const handleChangeRetrofitOption = (
+    scope: 'primary' | string,
+    part: DetectedProjectPart,
+    nextSel: { control: ControlOption; monitor: MonitorOption },
+  ) => {
+    const updatedPart = applyCatalogInterfaceOptionToPart(part, previewBoardId, {
+      retrofitSelection: nextSel,
+      existingParts: scope === 'primary' ? parts : companions.find((c) => c.id === scope)?.parts ?? [],
+    });
+    const nextPrimaryParts =
+      scope === 'primary' ? parts.map((p) => (p.id === part.id ? updatedPart : p)) : parts;
+    updatePartInScope(scope, part.id, () => updatedPart);
+    if (scope === 'primary') {
+      setConnections((prev) =>
+        refreshAutoConnectionsForTargetPart({
+          targetPart: updatedPart,
+          primaryBoardId: previewBoardId,
+          primaryParts: nextPrimaryParts,
+          companions,
+          existingConnections: prev,
+        }),
+      );
+    }
+  };
+
+  const handleRenameTargetPin = (
+    scope: 'primary' | string,
+    part: DetectedProjectPart,
+    oldPinName: string,
+    newPinName: string,
+  ) => {
+    const draftKey = `${part.id}::${oldPinName}`;
+    const trimmed = newPinName.trim();
+    if (!trimmed || trimmed === oldPinName.trim()) {
+      setPinRenameDrafts((prev) => {
+        const copy = { ...prev };
+        delete copy[draftKey];
+        return copy;
+      });
+      return;
+    }
+    const { updatedPart, updatedConnections } = renameTargetPinOnPartAndConnections({
+      part,
+      oldPinName,
+      newPinName: trimmed,
+      connections,
+    });
+    updatePartInScope(scope, part.id, () => updatedPart);
+    setConnections(updatedConnections);
+    setPinRenameDrafts((prev) => {
+      const copy = { ...prev };
+      delete copy[draftKey];
+      return copy;
+    });
+  };
+
+  const handleAddCustomTargetPin = (scope: 'primary' | string, part: DetectedProjectPart) => {
+    const raw = (newTargetPinDrafts[part.id] ?? '').trim();
+    if (!raw) return;
+    updatePartInScope(scope, part.id, (cur) => addCustomPinToTargetPart(cur, { pin: raw }));
+    setNewTargetPinDrafts((prev) => ({ ...prev, [part.id]: '' }));
+  };
+
+  const linkCatalogItemToPart = (scope: 'primary' | string, partId: string, item: CatalogHardware) => {
+    const existingList = scope === 'primary' ? parts : companions.find((c) => c.id === scope)?.parts ?? [];
+    const targetBefore = existingList.find((p) => p.id === partId);
+    if (!targetBefore) {
+      setLinkingTarget(null);
+      return;
+    }
+    const useCatalogPins =
+      targetBefore.evidence === 'Added manually in Project Builder' &&
+      (item.pin_requirements?.length ?? 0) > 0;
+    const baseLinked: DetectedProjectPart = {
+      ...targetBefore,
+      name: item.name,
+      hardwareLabel: item.name,
+      kind: item.kind,
+      catalogIdHint: item.id,
+      linkedCatalogItem: item,
+      pins: useCatalogPins
+        ? createPartFromCatalogItem(item, previewBoardId, existingList.filter((x) => x.id !== partId)).pins
+        : targetBefore.pins,
+      isCatalogDevice:
+        targetBefore.isCatalogDevice || targetBefore.evidence === 'Added manually in Project Builder',
+      inlineComponents: item.default_inline_components ?? targetBefore.inlineComponents,
+      activePinGuide: (item.pin_guide ?? []).map((pg) => ({ ...pg })),
+      bundledBusSelection: null,
+      retrofitSelection: null,
+      config: {
+        ...targetBefore.config,
+        unit: item.default_config?.unit || targetBefore.config.unit,
+      },
+    };
+    const configured = applyCatalogInterfaceOptionToPart(baseLinked, previewBoardId, {
+      existingParts: existingList,
+    });
+    const nextPrimaryParts =
+      scope === 'primary' ? parts.map((p) => (p.id === partId ? configured : p)) : parts;
+    updatePartInScope(scope, partId, () => configured);
+    if (scope === 'primary' && configured.isCatalogDevice) {
+      setConnections((prev) =>
+        refreshAutoConnectionsForTargetPart({
+          targetPart: configured,
+          primaryBoardId: previewBoardId,
+          primaryParts: nextPrimaryParts,
+          companions,
+          existingConnections: prev,
+        }),
+      );
+    }
     setLinkingTarget(null);
   };
 
@@ -1464,17 +1631,69 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
   ) => {
     const linked = pt.customPart ?? pt.linkedCatalogItem;
     const isLinkingHere = linkingTarget?.scope === scope && linkingTarget.partId === pt.id;
+    const busProfile = linked ? getBundledBusProfile(linked) : null;
+    const isBundledBus = Boolean(busProfile);
+    const isDualPath = Boolean(linked && !isBundledBus && supportsDualPathRetrofit(linked));
+    const hasInterfaceOptions = isBundledBus || isDualPath;
+    const ifaceOpen = hasInterfaceOptions && ifacePanelOpen[pt.id] !== false;
+    const busSel = isBundledBus && linked
+      ? (pt.bundledBusSelection ?? getDefaultBundledBusSelection(linked))
+      : null;
+    const retroSel = isDualPath && linked
+      ? (pt.retrofitSelection ?? getDefaultRetrofitSelection(linked))
+      : null;
+
+    // Collect every target pin on this part (from activePinGuide / catalog pin_guide + any currently wired pins)
+    const effectiveGuide =
+      pt.activePinGuide && pt.activePinGuide.length > 0
+        ? pt.activePinGuide
+        : (linked?.pin_guide ?? []);
+    const wiredPinNamesOnPart: string[] = [];
+    for (const c of connections) {
+      if (c.from_node === pt.id && !wiredPinNamesOnPart.includes(c.from_pin)) wiredPinNamesOnPart.push(c.from_pin);
+      if (c.to_node === pt.id && !wiredPinNamesOnPart.includes(c.to_pin)) wiredPinNamesOnPart.push(c.to_pin);
+    }
+    const targetPinEntries: Array<{ pin: string; category: string; notes: string; wired: boolean }> = [];
+    const seenPinKeys = new Set<string>();
+    for (const pg of effectiveGuide) {
+      const k = pg.pin.trim().toLowerCase();
+      if (!k || seenPinKeys.has(k)) continue;
+      seenPinKeys.add(k);
+      targetPinEntries.push({
+        pin: pg.pin,
+        category: pg.category,
+        notes: pg.notes || pg.target,
+        wired: wiredPinNamesOnPart.some((wp) => wp.trim().toLowerCase() === k),
+      });
+    }
+    for (const wp of wiredPinNamesOnPart) {
+      const k = wp.trim().toLowerCase();
+      if (!k || seenPinKeys.has(k)) continue;
+      seenPinKeys.add(k);
+      targetPinEntries.push({
+        pin: wp,
+        category: signalFromModeOrPin(wp),
+        notes: 'Currently wired in topology',
+        wired: true,
+      });
+    }
+    const showTargetPinTools =
+      Boolean(pt.isCatalogDevice || linked || targetPinEntries.length > 0);
+    const pinsOpen = Boolean(pinEditorOpen[pt.id]);
+    const calibOpen = Boolean(calibEditorOpen[pt.id]);
+
     return (
       <div
         key={`${scope}-${pt.id}`}
         style={{
-          border: '1px solid var(--border)',
+          gridColumn: ifaceOpen ? '1 / -1' : undefined,
+          border: hasInterfaceOptions ? '1px solid var(--accent-border)' : '1px solid var(--border)',
           borderRadius: 'var(--radius-sm)',
           padding: 10,
           background: 'var(--bg-panel)',
           display: 'flex',
           flexDirection: 'column',
-          gap: 6,
+          gap: 7,
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, alignItems: 'flex-start' }}>
@@ -1699,11 +1918,17 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
+              flexWrap: 'wrap',
               gap: 6,
             }}
           >
             <span>
               <strong>{pt.customPart ? 'Custom Catalog Part:' : 'Linked Catalog:'}</strong> {linked.name}
+              {pt.interfaceLabel && (
+                <span className="tag mono" style={{ fontSize: 9.5, marginLeft: 6, color: '#38bdf8', borderColor: '#38bdf8' }}>
+                  {pt.interfaceLabel}
+                </span>
+              )}
             </span>
             {onInspectCatalogPart && !pt.customPart && (
               <button
@@ -1719,6 +1944,307 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
         ) : (
           <div style={{ fontSize: 11, color: 'var(--amber-text)' }}>
             Not linked to a catalog entry yet — connect below or author a custom part.
+          </div>
+        )}
+
+        {/* Catalog Interfacing Option Switcher (Bundled Bus OR Dual-Path / Domain Retrofit) */}
+        {hasInterfaceOptions && linked && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ padding: '2px 5px', fontSize: 11, fontWeight: 700, color: '#38bdf8' }}
+                onClick={() => setIfacePanelOpen((prev) => ({ ...prev, [pt.id]: !ifaceOpen }))}
+              >
+                {ifaceOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                Catalog Interfacing Options
+                {isBundledBus && busProfile ? ` (${busProfile.interfaces.length} modes)` : ' (Control & Monitor Paths)'}
+              </button>
+              <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                Switching updates target pins, expected data format &amp; calibrations
+              </span>
+            </div>
+
+            {ifaceOpen && isBundledBus && busSel && (
+              <BundledBusConfigurator
+                item={linked}
+                selection={busSel}
+                allowAddressEdit={true}
+                compact={true}
+                onChange={(nextSel) => handleChangeBundledBusOption(scope, pt, nextSel)}
+              />
+            )}
+
+            {ifaceOpen && isDualPath && retroSel && (
+              <ApplianceOptionGroups
+                item={linked}
+                compact={true}
+                control={retroSel.control}
+                monitor={retroSel.monitor}
+                controlGpio={pt.pins[0]?.gpio ?? 14}
+                monitorGpio={
+                  isMonitorAdcOption(retroSel.monitor)
+                    ? (boardProf.adc_gpios[0] ?? 26)
+                    : (pt.pins[1]?.gpio ?? 16)
+                }
+                onChangeControl={(nextCtrl) =>
+                  handleChangeRetrofitOption(scope, pt, { control: nextCtrl, monitor: retroSel.monitor })
+                }
+                onChangeMonitor={(nextMon) =>
+                  handleChangeRetrofitOption(scope, pt, { control: retroSel.control, monitor: nextMon })
+                }
+              />
+            )}
+          </div>
+        )}
+
+        {/* Expected Data Format & Calibration Summary + Quick Inline Override */}
+        {(linked || pt.isCatalogDevice || pt.formulaHint || pt.config.bus_protocol || pt.config.unit) && (
+          <div
+            style={{
+              border: '1px solid var(--border)',
+              borderRadius: 5,
+              padding: '6px 8px',
+              background: 'var(--bg-surface)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+              fontSize: 11,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
+              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
+                <strong style={{ fontSize: 10.8, color: 'var(--text-secondary)' }}>Data Format &amp; Calibration:</strong>
+                {pt.config.bus_protocol && (
+                  <span className="tag mono" style={{ fontSize: 9.8, color: '#38bdf8', borderColor: '#38bdf8' }}>
+                    protocol: {pt.config.bus_protocol}
+                  </span>
+                )}
+                {pt.config.unit && (
+                  <span className="tag mono" style={{ fontSize: 9.8 }}>unit: {pt.config.unit}</span>
+                )}
+                <span className="tag mono" style={{ fontSize: 9.8 }}>
+                  scale: {pt.config.scale} · offset: {pt.config.offset}
+                </span>
+                {(pt.config.bus_channels?.filter((c) => c.enabled).length ?? 0) > 0 && (
+                  <span className="tag mono" style={{ fontSize: 9.8, color: 'var(--emerald)', borderColor: 'var(--emerald)' }}>
+                    {pt.config.bus_channels!.filter((c) => c.enabled).length} bus channel(s)
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ padding: '1px 6px', fontSize: 10.2 }}
+                onClick={() => setCalibEditorOpen((prev) => ({ ...prev, [pt.id]: !calibOpen }))}
+              >
+                <SlidersHorizontal size={10} /> {calibOpen ? 'Hide' : 'Edit Format'}
+              </button>
+            </div>
+            {(pt.formulaHint || linked?.formula_description) && (
+              <div className="mono" style={{ fontSize: 10.3, color: 'var(--amber-text)' }}>
+                {pt.formulaHint || linked?.formula_description}
+              </div>
+            )}
+            {calibOpen && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(115px, 1fr))', gap: 6, paddingTop: 4, borderTop: '1px dashed var(--border)' }}>
+                <div className="field" style={{ gap: 2 }}>
+                  <label style={{ fontSize: 10 }}>Bus Protocol</label>
+                  <input
+                    className="input mono"
+                    style={{ fontSize: 10.5, padding: '3px 6px' }}
+                    value={pt.config.bus_protocol ?? ''}
+                    placeholder="e.g. davis_loop, modbus_rtu"
+                    onChange={(e) =>
+                      updatePartInScope(scope, pt.id, (x) => ({
+                        ...x,
+                        config: { ...x.config, bus_protocol: e.target.value.trim() || null },
+                      }))
+                    }
+                  />
+                </div>
+                <div className="field" style={{ gap: 2 }}>
+                  <label style={{ fontSize: 10 }}>Unit</label>
+                  <input
+                    className="input mono"
+                    style={{ fontSize: 10.5, padding: '3px 6px' }}
+                    value={pt.config.unit}
+                    placeholder="°F, mph, sccm"
+                    onChange={(e) =>
+                      updatePartInScope(scope, pt.id, (x) => ({
+                        ...x,
+                        config: { ...x.config, unit: e.target.value },
+                      }))
+                    }
+                  />
+                </div>
+                <div className="field" style={{ gap: 2 }}>
+                  <label style={{ fontSize: 10 }}>Scale</label>
+                  <input
+                    type="number"
+                    step="any"
+                    className="input mono"
+                    style={{ fontSize: 10.5, padding: '3px 6px' }}
+                    value={pt.config.scale}
+                    onChange={(e) =>
+                      updatePartInScope(scope, pt.id, (x) => ({
+                        ...x,
+                        config: { ...x.config, scale: Number(e.target.value) || 0 },
+                      }))
+                    }
+                  />
+                </div>
+                <div className="field" style={{ gap: 2 }}>
+                  <label style={{ fontSize: 10 }}>Offset</label>
+                  <input
+                    type="number"
+                    step="any"
+                    className="input mono"
+                    style={{ fontSize: 10.5, padding: '3px 6px' }}
+                    value={pt.config.offset}
+                    onChange={(e) =>
+                      updatePartInScope(scope, pt.id, (x) => ({
+                        ...x,
+                        config: { ...x.config, offset: Number(e.target.value) || 0 },
+                      }))
+                    }
+                  />
+                </div>
+                <div className="field" style={{ gap: 2, gridColumn: '1 / -1' }}>
+                  <label style={{ fontSize: 10 }}>Expected Data Format / Calibration Formula Note</label>
+                  <input
+                    className="input mono"
+                    style={{ fontSize: 10.5, padding: '3px 6px' }}
+                    value={pt.formulaHint ?? linked?.formula_description ?? ''}
+                    placeholder="e.g. 19200 8N1 LOOP2 binary frames · Temp = raw × 0.1 °F"
+                    onChange={(e) =>
+                      updatePartInScope(scope, pt.id, (x) => ({
+                        ...x,
+                        formulaHint: e.target.value,
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Target Device Pins & Rename Labels Editor */}
+        {showTargetPinTools && (
+          <div
+            style={{
+              border: '1px solid var(--border)',
+              borderRadius: 5,
+              padding: '6px 8px',
+              background: 'var(--bg-surface)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ padding: '1px 4px', fontSize: 11, fontWeight: 700, color: 'var(--text-primary)' }}
+                onClick={() => setPinEditorOpen((prev) => ({ ...prev, [pt.id]: !pinsOpen }))}
+              >
+                {pinsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                <Tag size={11} color="var(--emerald)" />
+                Target Pins &amp; Rename Labels ({targetPinEntries.length})
+              </button>
+              <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                Rename pins for clarity or add extra terminals — syncs wires &amp; diagram live
+              </span>
+            </div>
+
+            {pinsOpen && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                {targetPinEntries.map((entry, idx) => {
+                  const dKey = `${pt.id}::${entry.pin}`;
+                  const draftVal = pinRenameDrafts[dKey] ?? entry.pin;
+                  const dirty = draftVal.trim() !== '' && draftVal.trim() !== entry.pin;
+                  return (
+                    <div
+                      key={`${entry.pin}-${idx}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        flexWrap: 'wrap',
+                        padding: '3px 6px',
+                        borderRadius: 4,
+                        background: 'var(--bg-panel)',
+                        border: entry.wired ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid var(--border)',
+                        fontSize: 10.5,
+                      }}
+                    >
+                      <span className="tag mono" style={{ fontSize: 9.2, textTransform: 'uppercase' }}>
+                        {entry.category}
+                      </span>
+                      <input
+                        className="input mono"
+                        style={{ flex: 1, minWidth: 165, padding: '2px 6px', fontSize: 10.8 }}
+                        value={draftVal}
+                        onChange={(e) =>
+                          setPinRenameDrafts((prev) => ({ ...prev, [dKey]: e.target.value }))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleRenameTargetPin(scope, pt, entry.pin, draftVal);
+                          }
+                        }}
+                        title="Type a clearer pin name and press Enter or click Rename"
+                      />
+                      {entry.wired && (
+                        <span className="tag mono" style={{ fontSize: 9.2, color: 'var(--emerald)', borderColor: 'var(--emerald)' }}>
+                          wired
+                        </span>
+                      )}
+                      {dirty && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          style={{ padding: '2px 7px', fontSize: 10 }}
+                          onClick={() => handleRenameTargetPin(scope, pt, entry.pin, draftVal)}
+                        >
+                          <Check size={10} /> Rename
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+
+                <div style={{ display: 'flex', gap: 5, alignItems: 'center', marginTop: 2 }}>
+                  <input
+                    className="input mono"
+                    style={{ flex: 1, fontSize: 10.8, padding: '3px 7px' }}
+                    value={newTargetPinDrafts[pt.id] ?? ''}
+                    onChange={(e) =>
+                      setNewTargetPinDrafts((prev) => ({ ...prev, [pt.id]: e.target.value }))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCustomTargetPin(scope, pt);
+                      }
+                    }}
+                    placeholder='Add target pin (e.g. "Console Pin 1 (SPI MOSI)" or "Logger CS")...'
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ fontSize: 10.5, padding: '3px 8px' }}
+                    onClick={() => handleAddCustomTargetPin(scope, pt)}
+                  >
+                    <Plus size={11} /> Add Pin
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -2339,42 +2865,58 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
                 </div>
               ) : (
                 <div style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  {addCatalogResults.map((item) => (
-                    <div
-                      key={item.id}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 8,
-                        padding: '6px 9px',
-                        borderRadius: 5,
-                        border: '1px solid var(--border)',
-                        background: 'var(--bg-panel)',
-                      }}
-                    >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ fontSize: 12, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {item.name}
-                        </div>
-                        <div style={{ fontSize: 10.5, color: 'var(--text-muted)', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                          <span>{item.category}</span>
-                          {item.supply_voltage && <span className="mono">{item.supply_voltage}</span>}
-                          {(item.pin_guide?.length ?? 0) > 0 && (
-                            <span className="mono">{item.pin_guide!.length} pins</span>
-                          )}
-                          <span className="mono">{item.source}</span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-emerald"
-                        onClick={() => handleAddCatalogDevice(item)}
+                  {addCatalogResults.map((item) => {
+                    const ifaceKind = getCatalogInterfaceKind(item);
+                    const busProf = ifaceKind === 'bundled_bus' ? getBundledBusProfile(item) : null;
+                    return (
+                      <div
+                        key={item.id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 8,
+                          padding: '6px 9px',
+                          borderRadius: 5,
+                          border: '1px solid var(--border)',
+                          background: 'var(--bg-panel)',
+                        }}
                       >
-                        <Plus size={11} /> Add &amp; Auto-Wire
-                      </button>
-                    </div>
-                  ))}
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: 12, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {item.name}
+                          </div>
+                          <div style={{ fontSize: 10.5, color: 'var(--text-muted)', display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                            <span>{item.category}</span>
+                            {item.supply_voltage && <span className="mono">{item.supply_voltage}</span>}
+                            {(item.pin_guide?.length ?? 0) > 0 && (
+                              <span className="mono">{item.pin_guide!.length} pins</span>
+                            )}
+                            {ifaceKind === 'bundled_bus' && busProf && (
+                              <span className="tag mono" style={{ fontSize: 9.2, color: '#38bdf8', borderColor: '#38bdf8' }}>
+                                {busProf.interfaces.length > 1
+                                  ? `${busProf.interfaces.length} interface options`
+                                  : 'Multi-channel bus'}
+                              </span>
+                            )}
+                            {ifaceKind === 'dual_path' && (
+                              <span className="tag mono" style={{ fontSize: 9.2, color: '#38bdf8', borderColor: '#38bdf8' }}>
+                                Multi-interface options
+                              </span>
+                            )}
+                            <span className="mono">{item.source}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-emerald"
+                          onClick={() => handleAddCatalogDevice(item)}
+                        >
+                          <Plus size={11} /> Add &amp; Auto-Wire
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2456,51 +2998,237 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
             and any <strong>Catalog / Custom Device</strong>. Every wire here renders live in the Project Wiring Diagram below (and automatically re-routes if you consolidate a companion board!).
           </div>
 
-          {/* Active Connections List */}
+          {/* Active Connections List (Directly Editable Inline!) */}
           {connections.length > 0 ? (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {connections.map((w) => {
                 const fromLabel = allConnectableNodes.find((n) => n.id === w.from_node)?.label ?? w.from_node;
                 const toLabel = allConnectableNodes.find((n) => n.id === w.to_node)?.label ?? w.to_node;
+                const isEditing = editingWireId === w.id;
+                const rowFromPins = isEditing
+                  ? getNodeSelectablePins({ nodeId: w.from_node, boardId: previewBoardId, parts, companions })
+                  : [];
+                const rowToPins = isEditing
+                  ? getNodeSelectablePins({ nodeId: w.to_node, boardId: previewBoardId, parts, companions })
+                  : [];
                 return (
                   <div
                     key={w.id}
                     style={{
                       display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: 8,
-                      flexWrap: 'wrap',
+                      flexDirection: 'column',
+                      gap: 7,
                       padding: '6px 9px',
                       borderRadius: 5,
-                      border: '1px solid var(--border)',
-                      background: 'var(--bg-panel)',
+                      border: isEditing ? '1px solid var(--accent)' : '1px solid var(--border)',
+                      background: isEditing ? 'rgba(56, 189, 248, 0.06)' : 'var(--bg-panel)',
                       fontSize: 11.5,
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: 1 }}>
-                      <span className="tag mono" style={{ fontSize: 9.5, textTransform: 'uppercase' }}>
-                        {w.signal}
-                      </span>
-                      <strong>{fromLabel}</strong>
-                      <span className="pin-pill mono" style={{ fontSize: 10 }}>{w.from_pin}</span>
-                      <ArrowRight size={12} color="var(--accent)" />
-                      <strong>{toLabel}</strong>
-                      <span className="pin-pill mono" style={{ fontSize: 10 }}>{w.to_pin}</span>
-                      {w.inline_note && (
-                        <span className="tag mono" style={{ fontSize: 10, color: 'var(--amber-text)', borderColor: 'var(--amber)' }}>
-                          {w.inline_note}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: 1 }}>
+                        <span className="tag mono" style={{ fontSize: 9.5, textTransform: 'uppercase' }}>
+                          {w.signal}
                         </span>
-                      )}
+                        <strong>{fromLabel}</strong>
+                        <button
+                          type="button"
+                          className="pin-pill mono"
+                          style={{ fontSize: 10, cursor: 'pointer', background: 'var(--bg-surface)' }}
+                          title="Click to edit or rename this pin connection"
+                          onClick={() => setEditingWireId(isEditing ? null : w.id)}
+                        >
+                          {w.from_pin}
+                        </button>
+                        <ArrowRight size={12} color="var(--accent)" />
+                        <strong>{toLabel}</strong>
+                        <button
+                          type="button"
+                          className="pin-pill mono"
+                          style={{ fontSize: 10, cursor: 'pointer', background: 'var(--bg-surface)' }}
+                          title="Click to edit or rename this target pin"
+                          onClick={() => setEditingWireId(isEditing ? null : w.id)}
+                        >
+                          {w.to_pin}
+                        </button>
+                        {w.inline_note && (
+                          <span className="tag mono" style={{ fontSize: 10, color: 'var(--amber-text)', borderColor: 'var(--amber)' }}>
+                            {w.inline_note}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${isEditing ? 'btn-primary' : 'btn-ghost'}`}
+                          style={{ padding: '2px 7px', fontSize: 10.5 }}
+                          title={isEditing ? 'Finish editing wire' : 'Edit pins, endpoints, or rename target pin'}
+                          onClick={() => setEditingWireId(isEditing ? null : w.id)}
+                        >
+                          {isEditing ? <Check size={11} /> : <Pencil size={11} />}
+                          <span>{isEditing ? 'Done' : 'Edit'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          style={{ padding: '2px 5px' }}
+                          title="Swap From ↔ To direction"
+                          onClick={() =>
+                            handleUpdateWire(w, {
+                              from_node: w.to_node,
+                              from_pin: w.to_pin,
+                              to_node: w.from_node,
+                              to_pin: w.from_pin,
+                            })
+                          }
+                        >
+                          <ArrowLeftRight size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          style={{ padding: '2px 5px' }}
+                          title="Delete connection"
+                          onClick={() => handleDeleteWire(w.id)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ghost"
-                      title="Delete connection"
-                      onClick={() => setConnections((prev) => prev.filter((x) => x.id !== w.id))}
-                    >
-                      <Trash2 size={12} />
-                    </button>
+
+                    {isEditing && (
+                      <div
+                        style={{
+                          borderTop: '1px dashed var(--border)',
+                          paddingTop: 7,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 7,
+                        }}
+                      >
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 7 }}>
+                          <div className="field" style={{ gap: 2 }}>
+                            <label style={{ fontSize: 10 }}>From Board / Part</label>
+                            <select
+                              className="select"
+                              style={{ fontSize: 11 }}
+                              value={w.from_node}
+                              onChange={(e) => handleUpdateWire(w, { from_node: e.target.value })}
+                            >
+                              {allConnectableNodes.map((n) => (
+                                <option key={n.id} value={n.id}>
+                                  {n.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="field" style={{ gap: 2 }}>
+                            <label style={{ fontSize: 10 }}>From Pin (pick or rename)</label>
+                            <select
+                              className="select mono"
+                              style={{ fontSize: 10.5 }}
+                              value={rowFromPins.some((p) => p.label === w.from_pin) ? w.from_pin : ''}
+                              onChange={(e) => {
+                                if (!e.target.value) return;
+                                handleUpdateWire(w, {
+                                  from_pin: e.target.value,
+                                  signal: signalFromModeOrPin(e.target.value),
+                                });
+                              }}
+                            >
+                              <option value="">Pick preset pin ({rowFromPins.length})…</option>
+                              {rowFromPins.map((p, i) => (
+                                <option key={`${p.label}-${i}`} value={p.label}>
+                                  {p.label}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              className="input mono"
+                              style={{ fontSize: 10.5, padding: '2px 6px' }}
+                              value={w.from_pin}
+                              onChange={(e) => handleUpdateWire(w, { from_pin: e.target.value })}
+                              placeholder="Type custom / clearer pin label"
+                            />
+                          </div>
+
+                          <div className="field" style={{ gap: 2 }}>
+                            <label style={{ fontSize: 10 }}>To Board / Part</label>
+                            <select
+                              className="select"
+                              style={{ fontSize: 11 }}
+                              value={w.to_node}
+                              onChange={(e) => handleUpdateWire(w, { to_node: e.target.value })}
+                            >
+                              {allConnectableNodes
+                                .filter((n) => n.id !== w.from_node)
+                                .map((n) => (
+                                  <option key={n.id} value={n.id}>
+                                    {n.label}
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+
+                          <div className="field" style={{ gap: 2 }}>
+                            <label style={{ fontSize: 10 }}>To Pin (pick or rename on target)</label>
+                            <select
+                              className="select mono"
+                              style={{ fontSize: 10.5 }}
+                              value={rowToPins.some((p) => p.label === w.to_pin) ? w.to_pin : ''}
+                              onChange={(e) => {
+                                if (!e.target.value) return;
+                                handleUpdateWire(w, { to_pin: e.target.value });
+                              }}
+                            >
+                              <option value="">Pick target pin ({rowToPins.length})…</option>
+                              {rowToPins.map((p, i) => (
+                                <option key={`${p.label}-${i}`} value={p.label}>
+                                  {p.label}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              className="input mono"
+                              style={{ fontSize: 10.5, padding: '2px 6px' }}
+                              value={w.to_pin}
+                              onChange={(e) => handleUpdateWire(w, { to_pin: e.target.value })}
+                              placeholder="Type custom / clearer target pin label"
+                            />
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', alignItems: 'center' }}>
+                          <select
+                            className="select"
+                            style={{ width: 'auto', fontSize: 11 }}
+                            value={w.signal}
+                            onChange={(e) => handleUpdateWire(w, { signal: e.target.value as ProjectWireSignal })}
+                          >
+                            <option value="uart">Signal: UART</option>
+                            <option value="spi">Signal: SPI</option>
+                            <option value="i2c">Signal: I2C</option>
+                            <option value="gpio">Signal: GPIO</option>
+                            <option value="power">Signal: Power (VCC)</option>
+                            <option value="ground">Signal: Ground (GND)</option>
+                            <option value="analog">Signal: Analog / ADC</option>
+                            <option value="pwm">Signal: PWM</option>
+                            <option value="onewire">Signal: 1-Wire</option>
+                            <option value="custom">Signal: Custom</option>
+                          </select>
+                          <input
+                            className="input"
+                            style={{ flex: 1, minWidth: 180, fontSize: 11 }}
+                            value={w.inline_note ?? ''}
+                            onChange={(e) =>
+                              handleUpdateWire(w, { inline_note: e.target.value.trim() ? e.target.value : null })
+                            }
+                            placeholder='Inline part or note on wire (e.g. "High-Z MISO", "BSS138 3.3V↔5V", "470 Ω")'
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -2792,6 +3520,10 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
               companions={companions}
               connections={connections}
               annotations={annotations}
+              selectedWireId={editingWireId}
+              onSelectWire={setEditingWireId}
+              onUpdateWire={handleUpdateWire}
+              onDeleteWire={handleDeleteWire}
               onInspectCatalogPart={onInspectCatalogPart}
             />
           )}
