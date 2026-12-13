@@ -261,6 +261,15 @@
 
 ## Fixes & Changelog
 
+### v0.10.8 — Fix Ghost UART Second Target on Project Reload & Wrong-Port Parts When Applying to Adopted MCUs (`BUG-020`, `BUG-021`) (2026-12-13)
+- **Fix (`BUG-020` — Ghost `"UART Serial Interface"` Second Target Box on Reload — `ProjectBuilderView.tsx`, `ProjectTopologyDiagram.tsx`, `projectCodeImporter.ts`, `server/src/models.rs`, `server/src/routes/community.rs`)**:
+  - Fixed `loadInitialSubmissionState()` hardcoding `bus: 'gpio'` on reloaded UART parts (causing `ProjectTopologyDiagram` to render an unlinked `UART Serial Interface` stub as a random second target device box). Reloaded parts now infer `bus` cleanly via `inferBusFromPins()` and restore full Project Builder state (`id`, `bus`, `isCatalogDevice`, `bundledBusSelection`, `retrofitSelection`, `interfaceLabel`, `activePinGuide`) via persisted `builder_parts_meta`.
+  - Updated `buildProjectDeviceBlueprint()` to fold redundant pure UART code stubs (`!linkedCatalogItem && !customPart && !spi_slave?.enabled`) directly into the wired UART target catalog device (preserving its exact TX/RX pins, `handshake_serial`, and `handshake_steps` with zero duplicate UART component and zero GPIO collisions on the Pico).
+- **Fix (`BUG-021` — Adopted MCU Showing Wrong Port's Parts & Pinout After Apply — `DevicePanel.tsx`, `projectCodeImporter.ts`, `server/src/models.rs`, `web/src/types.ts`)**:
+  - Added optional `interface_id` and `pin_guide` fields to `ComponentConfig` (Rust + TypeScript) so the selected catalog interfacing option (`wx_console_uart`, `wx_cabled_iss_rj11`, `mfc_rs232_db9+none`, etc.) and any renamed/custom-added target pins persist end-to-end across Save → Reload → Apply to Adopted MCU.
+  - Fixed catalog hydration in `ProjectBuilderView.tsx` using `inferSavedCatalogSelections()` so re-opening a saved project never overwrites the chosen interfacing option back to the catalog default.
+  - Fixed `DevicePanel.tsx` always displaying raw `catItem.companion_hardware` and falling back to default `catItem.pin_guide` (from a different port): it now reconstructs the exact saved Bundled Bus or Dual-Path Retrofit plan from `config.interface_id` / `config.bus_protocol` / `config.bus_channels`, uses `savedBusPlan.parts` / `savedRetrofitPlan.combinedParts` for companion boards, and prioritizes `config.pin_guide` for schematics and pin guides.
+
 ### v0.10.7 — Fix Orphaned `sample-target-ctrl` Wires & Empty `"Pick target pin (0)"` Dropdown in Project Builder (`BUG-019`) (2026-12-13)
 - **Fix (`BUG-019` — `projectCodeImporter.ts`, `ProjectBuilderView.tsx`, `ProjectTopologyDiagram.tsx`)**:
   - Fixed two linked bugs where wires ended up attached to an orphaned `sample-target-ctrl` node and opening the inline wire editor showed **`Pick target pin (0)…`** even after selecting a real catalog device with custom added pins:

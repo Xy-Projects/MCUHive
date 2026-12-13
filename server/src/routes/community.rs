@@ -684,6 +684,7 @@ pub async fn submit_community(
                     "companion_mcu_id": req.companion_mcu_id,
                     "companion_boards": scrubbed_companions,
                     "connections": req.connections,
+                    "builder_parts_meta": req.builder_parts_meta,
                     "automation_rules": [],
                     "hardware_notes": req.hardware_notes.trim(),
                     "verified_telemetry_logged": false,

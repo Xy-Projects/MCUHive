@@ -9,9 +9,11 @@ import {
 } from './applianceRetrofit';
 import {
   buildBundledBusPlan,
+  buildDefaultChannelsForInterface,
   getBundledBusProfile,
   getDefaultBundledBusSelection,
   type BundledBusSelection,
+  type BusInterfaceId,
 } from './bundledBus';
 import {
   convertHandshakeCode,
@@ -729,6 +731,7 @@ export function buildProjectDeviceBlueprint(opts: {
   boardType: string;
   parts: DetectedProjectPart[];
   annotations: ProjectAnnotation[];
+  connections?: ProjectConnection[];
 }): DeviceBlueprint {
   const notesLines: string[] = [];
   if (opts.summary.trim()) notesLines.push(opts.summary.trim());
@@ -738,6 +741,83 @@ export function buildProjectDeviceBlueprint(opts: {
       notesLines.push(`[${a.kind.toUpperCase()}] ${a.title}${a.target_ref ? ` (${a.target_ref})` : ''}: ${a.body}`);
     }
   }
+
+  // When a project has explicit catalog/custom target device(s) (e.g. Davis Vantage Pro2 Console UART)
+  // AND also an abstract unlinked `UART Serial Interface` code stub extracted from user code, fold the
+  // UART stub's actual pins & serial framing directly onto the matching target catalog device instead of
+  // emitting a duplicate colliding component!
+  const targetCatalogDevices = opts.parts.filter(
+    (pt) => pt.isCatalogDevice || Boolean(pt.linkedCatalogItem) || Boolean(pt.customPart),
+  );
+  const uartTargetDevice = targetCatalogDevices.find(
+    (pt) =>
+      pt.bus === 'uart' ||
+      pt.pins.some((p) => p.mode.startsWith('uart_')) ||
+      Boolean(pt.config.bus_protocol && /uart|loop|iss|modbus|rs232|rs485/i.test(pt.config.bus_protocol)),
+  );
+  const absorbedStubIds = new Set<string>();
+  let absorbedUartPins: PinBinding[] | null = null;
+  let absorbedSerial = uartTargetDevice?.config.handshake_serial ?? null;
+  const absorbedSteps: HandshakeStep[] = [];
+
+  if (uartTargetDevice) {
+    for (const pt of opts.parts) {
+      if (pt.id === uartTargetDevice.id) continue;
+      const isPureUartStub =
+        !pt.isCatalogDevice &&
+        !pt.linkedCatalogItem &&
+        !pt.customPart &&
+        !pt.config.spi_slave?.enabled &&
+        (pt.bus === 'uart' || pt.pins.every((p) => p.mode.startsWith('uart_')));
+      if (isPureUartStub && pt.pins.length > 0) {
+        absorbedStubIds.add(pt.id);
+        if (!absorbedUartPins) absorbedUartPins = pt.pins;
+        if (pt.config.handshake_serial && !absorbedSerial) {
+          absorbedSerial = pt.config.handshake_serial;
+        }
+        if (pt.config.handshake_steps && pt.config.handshake_steps.length > 0) {
+          absorbedSteps.push(...pt.config.handshake_steps);
+        }
+      }
+    }
+  }
+
+  const blueprintParts = opts.parts
+    .filter((pt) => !absorbedStubIds.has(pt.id))
+    .map((pt) => {
+      const mergedConfig: ComponentConfig = {
+        ...pt.config,
+        ...(pt.activePinGuide && pt.activePinGuide.length > 0 ? { pin_guide: pt.activePinGuide } : {}),
+      };
+      let finalPins = pt.pins;
+      if (uartTargetDevice && pt.id === uartTargetDevice.id && absorbedStubIds.size > 0) {
+        // Keep the UART stub's primary TX/RX pins cleanly (plus any extra non-UART pins like RS-485 DE/RE)
+        if (absorbedUartPins && absorbedUartPins.length > 0) {
+          const extraNonUart = pt.pins.filter((p) => !p.mode.startsWith('uart_'));
+          finalPins = [...absorbedUartPins, ...extraNonUart];
+        }
+        if (absorbedSerial) mergedConfig.handshake_serial = absorbedSerial;
+        if (absorbedSteps.length > 0) {
+          mergedConfig.handshake_steps = [
+            ...(mergedConfig.handshake_steps ?? []),
+            ...absorbedSteps,
+          ];
+        }
+      }
+      return {
+        catalog_id: pt.customPart?.id ?? pt.linkedCatalogItem?.id ?? pt.catalogIdHint ?? null,
+        name: pt.name,
+        hardware_label: pt.interfaceLabel
+          ? pt.hardwareLabel
+          : (pt.customPart?.name ?? pt.linkedCatalogItem?.name ?? pt.hardwareLabel),
+        kind: pt.interfaceLabel ? pt.kind : (pt.customPart?.kind ?? pt.linkedCatalogItem?.kind ?? pt.kind),
+        pins: finalPins,
+        config: mergedConfig,
+        inline_components: pt.inlineComponents,
+        default_setpoint: null,
+      };
+    });
+
   return {
     schema_version: 1,
     blueprint_kind: 'device',
@@ -748,18 +828,7 @@ export function buildProjectDeviceBlueprint(opts: {
     notes: notesLines.join('\n').trim(),
     map_x: 240,
     map_y: 220,
-    components: opts.parts.map((pt) => ({
-      catalog_id: pt.customPart?.id ?? pt.linkedCatalogItem?.id ?? pt.catalogIdHint ?? null,
-      name: pt.name,
-      hardware_label: pt.interfaceLabel
-        ? pt.hardwareLabel
-        : (pt.customPart?.name ?? pt.linkedCatalogItem?.name ?? pt.hardwareLabel),
-      kind: pt.interfaceLabel ? pt.kind : (pt.customPart?.kind ?? pt.linkedCatalogItem?.kind ?? pt.kind),
-      pins: pt.pins,
-      config: pt.config,
-      inline_components: pt.inlineComponents,
-      default_setpoint: null,
-    })),
+    components: blueprintParts,
   };
 }
 
@@ -1121,7 +1190,7 @@ export function consolidateCompanionIntoPrimary(opts: {
   };
 }
 
-function inferBusFromPins(
+export function inferBusFromPins(
   pins: PinBinding[],
   config?: ComponentConfig | null,
 ): DetectedProjectPart['bus'] {
@@ -1134,6 +1203,78 @@ function inferBusFromPins(
   if (pins.some((p) => p.mode === 'pwm')) return 'pwm';
   if (pins.some((p) => p.mode.startsWith('adc'))) return 'adc';
   return 'gpio';
+}
+
+/**
+ * Reconstructs saved Bundled Bus or Dual-Path Retrofit selections from a persisted ComponentConfig
+ * (`interface_id`, `bus_protocol`, `bus_channels`, `hardwareLabel`) so reloading a saved project or
+ * hydrating a catalog device NEVER resets the user's chosen interfacing port back to the default!
+ */
+export function inferSavedCatalogSelections(
+  part: Pick<DetectedProjectPart, 'config' | 'hardwareLabel' | 'bundledBusSelection' | 'retrofitSelection'>,
+  item: CatalogHardware,
+): {
+  bundledBusSelection: BundledBusSelection | null;
+  retrofitSelection: { control: ControlOption; monitor: MonitorOption } | null;
+} {
+  if (part.bundledBusSelection) {
+    return { bundledBusSelection: part.bundledBusSelection, retrofitSelection: null };
+  }
+  if (part.retrofitSelection) {
+    return { bundledBusSelection: null, retrofitSelection: part.retrofitSelection };
+  }
+
+  const busProfile = getBundledBusProfile(item);
+  if (busProfile) {
+    const savedIfaceId = part.config?.interface_id ?? null;
+    const matchedById = savedIfaceId
+      ? busProfile.interfaces.find((o) => o.id === savedIfaceId)?.id
+      : undefined;
+    const matchedByProto = part.config?.bus_protocol
+      ? busProfile.interfaces.find((o) => o.protocol === part.config.bus_protocol)?.id
+      : undefined;
+    const hwLow = (part.hardwareLabel || '').toLowerCase();
+    const matchedByLabel = busProfile.interfaces.find(
+      (o) =>
+        hwLow.includes(o.id.toLowerCase()) ||
+        (o.id === 'wx_console_uart' && hwLow.includes('console 20-pin')) ||
+        (o.id === 'wx_cabled_iss_rj11' && hwLow.includes('direct cabled iss')) ||
+        (o.id === 'wx_rfm69' && hwLow.includes('rfm69')) ||
+        (o.id === 'wx_rs485' && hwLow.includes('rs-485')) ||
+        (o.id === 'wx_rj11_wind' && hwLow.includes('bare anemometer')),
+    )?.id;
+
+    const chosenId: BusInterfaceId =
+      matchedById ?? matchedByProto ?? matchedByLabel ?? busProfile.defaultInterface;
+    const savedCh = part.config?.bus_channels;
+    return {
+      bundledBusSelection: {
+        interfaceId: chosenId,
+        channels:
+          savedCh && savedCh.length > 0
+            ? savedCh
+            : buildDefaultChannelsForInterface(busProfile, chosenId),
+      },
+      retrofitSelection: null,
+    };
+  }
+
+  if (supportsDualPathRetrofit(item)) {
+    const savedIfaceId = part.config?.interface_id ?? '';
+    if (savedIfaceId.includes('+')) {
+      const [ctrl, mon] = savedIfaceId.split('+') as [ControlOption, MonitorOption];
+      const domainCfg = getDomainOptionConfig(item);
+      if (
+        domainCfg.controlOptions.some((o) => o.id === ctrl) &&
+        domainCfg.monitorOptions.some((o) => o.id === mon)
+      ) {
+        return { bundledBusSelection: null, retrofitSelection: { control: ctrl, monitor: mon } };
+      }
+    }
+    return { bundledBusSelection: null, retrofitSelection: getDefaultRetrofitSelection(item) };
+  }
+
+  return { bundledBusSelection: null, retrofitSelection: null };
 }
 
 /**
@@ -1198,6 +1339,7 @@ export function applyCatalogInterfaceOptionToPart(
               occupiedGpios: occupied,
             })
           : [];
+      const guideCopy = plan.pinGuide.map((pg) => ({ ...pg }));
       return {
         ...part,
         hardwareLabel: plan.hardwareLabel,
@@ -1207,9 +1349,11 @@ export function applyCatalogInterfaceOptionToPart(
         config: defaultConfig({
           ...plan.config,
           ...preservedHandshake,
+          interface_id: plan.interfaceId,
+          pin_guide: guideCopy,
         }),
         inlineComponents: plan.inlineComponents,
-        activePinGuide: plan.pinGuide.map((pg) => ({ ...pg })),
+        activePinGuide: guideCopy,
         bundledBusSelection: effectiveBusSel,
         retrofitSelection: null,
         interfaceLabel: plan.interfaceOption.shortLabel,
@@ -1250,10 +1394,13 @@ export function applyCatalogInterfaceOptionToPart(
       if (effectiveRetro.control !== 'none' && ctrlMeta) labelParts.push(ctrlMeta.shortLabel);
       if (effectiveRetro.monitor !== 'none' && monMeta) labelParts.push(monMeta.shortLabel);
       const ifaceLabel = labelParts.join(' + ') || item.name;
+      const guideCopy = plan.combinedPinGuide.map((pg) => ({ ...pg }));
       const mergedCfg: ComponentConfig = defaultConfig({
         ...(item.default_config ?? {}),
         ...(primaryCh?.config ?? {}),
         ...preservedHandshake,
+        interface_id: `${effectiveRetro.control}+${effectiveRetro.monitor}`,
+        pin_guide: guideCopy,
       });
 
       return {
@@ -1264,7 +1411,7 @@ export function applyCatalogInterfaceOptionToPart(
         pins: mappedPins,
         config: mergedCfg,
         inlineComponents: plan.combinedInline,
-        activePinGuide: plan.combinedPinGuide.map((pg) => ({ ...pg })),
+        activePinGuide: guideCopy,
         bundledBusSelection: null,
         retrofitSelection: effectiveRetro,
         interfaceLabel: ifaceLabel,
@@ -1350,7 +1497,11 @@ export function renameTargetPinOnPartAndConnections(opts: {
   });
 
   return {
-    updatedPart: { ...opts.part, activePinGuide: nextGuide },
+    updatedPart: {
+      ...opts.part,
+      activePinGuide: nextGuide,
+      config: { ...opts.part.config, pin_guide: nextGuide },
+    },
     updatedConnections,
   };
 }
@@ -1373,7 +1524,11 @@ export function addCustomPinToTargetPart(
   ).map((pg) => ({ ...pg }));
 
   if (baseGuide.some((pg) => pg.pin.trim().toLowerCase() === cleanName.toLowerCase())) {
-    return { ...part, activePinGuide: baseGuide };
+    return {
+      ...part,
+      activePinGuide: baseGuide,
+      config: { ...part.config, pin_guide: baseGuide },
+    };
   }
 
   const inferredSig = signalFromModeOrPin(cleanName);
@@ -1386,7 +1541,11 @@ export function addCustomPinToTargetPart(
     category,
     notes: newPin.notes?.trim() || 'Added in Project Builder',
   });
-  return { ...part, activePinGuide: baseGuide };
+  return {
+    ...part,
+    activePinGuide: baseGuide,
+    config: { ...part.config, pin_guide: baseGuide },
+  };
 }
 
 /**

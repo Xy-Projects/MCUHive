@@ -124,12 +124,14 @@ export const ProjectTopologyDiagram: React.FC<ProjectTopologyDiagramProps> = ({
       if (pt.isCatalogDevice) return true;
       if (wiredNodeIds.has(pt.id)) return true;
       // Hide pure bus-interface stubs (UART/SPI Slave) once an explicit target catalog device is wired from the board
-      if (
-        hasExplicitTargetDevice &&
+      const isBusStub =
         !pt.linkedCatalogItem &&
         !pt.customPart &&
-        (pt.bus === 'uart' || pt.bus === 'spi_slave')
-      ) {
+        !pt.catalogIdHint &&
+        (pt.bus === 'uart' ||
+          pt.bus === 'spi_slave' ||
+          (pt.pins.length > 0 && pt.pins.every((p) => p.mode.startsWith('uart_') || p.mode.startsWith('spi_'))));
+      if (hasExplicitTargetDevice && isBusStub) {
         return false;
       }
       return true;

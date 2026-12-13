@@ -312,6 +312,8 @@ export interface ComponentConfig {
   handshake_steps?: HandshakeStep[];
   handshake_serial?: HandshakeSerialConfig | null;
   spi_slave?: SpiSlaveConfig | null;
+  interface_id?: string | null;
+  pin_guide?: ModulePinGuide[];
 }
 
 export interface ChannelReading {

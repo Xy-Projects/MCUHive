@@ -87,6 +87,8 @@ import {
   createPartFromCatalogItem,
   getCatalogInterfaceKind,
   getNodeSelectablePins,
+  inferBusFromPins,
+  inferSavedCatalogSelections,
   reconcileProjectConnections,
   refreshAutoConnectionsForTargetPart,
   remapProjectPartsForBoard,
@@ -293,23 +295,62 @@ function loadInitialSubmissionState(sub?: CommunitySubmission | null): {
     ? (sub.payload.annotations as ProjectAnnotation[])
     : [];
   const boardId = sub.board_type || bp?.board_type || 'pico_w';
-  const parts: DetectedProjectPart[] = (bp?.components ?? []).map((c, idx) => ({
-    id: `subp-${idx}`,
-    name: c.name,
-    hardwareLabel: c.hardware_label,
-    kind: c.kind,
-    catalogIdHint: c.catalog_id ?? null,
-    catalogQuery: c.hardware_label,
-    bus: c.config?.spi_slave?.enabled ? 'spi_slave' : 'gpio',
-    pins: c.pins ?? [],
-    config: c.config,
-    inlineComponents: c.inline_components ?? [],
-    confidence: 'high',
-    evidence: 'Loaded from Saved Project',
-    customPart: c.catalog_id ? customById.get(c.catalog_id) ?? null : null,
-    originBoardId: boardId,
-    isCatalogDevice: Boolean(c.catalog_id || (c.pins?.length ?? 0) === 0),
-  }));
+  const rawMetaList = Array.isArray(sub.payload?.builder_parts_meta)
+    ? (sub.payload.builder_parts_meta as Array<Record<string, unknown>>)
+    : [];
+  const metaByName = new Map<string, Record<string, unknown>>();
+  for (const m of rawMetaList) {
+    if (typeof m.name === 'string') metaByName.set(m.name.trim().toLowerCase(), m);
+  }
+  const bpComponents = bp?.components ?? [];
+
+  const parts: DetectedProjectPart[] = bpComponents.map((c, idx) => {
+    const meta =
+      metaByName.get((c.name || '').trim().toLowerCase()) ??
+      (rawMetaList.length === bpComponents.length ? rawMetaList[idx] : null) ??
+      null;
+    const savedId = typeof meta?.id === 'string' && meta.id ? meta.id : `subp-${idx}`;
+    const inferredBus =
+      (typeof meta?.bus === 'string' ? (meta.bus as DetectedProjectPart['bus']) : null) ??
+      inferBusFromPins(c.pins ?? [], c.config);
+    const savedGuide = Array.isArray(meta?.activePinGuide)
+      ? (meta!.activePinGuide as ModulePinGuide[])
+      : Array.isArray(c.config?.pin_guide) && c.config.pin_guide.length > 0
+        ? c.config.pin_guide
+        : undefined;
+    const isCatDev =
+      typeof meta?.isCatalogDevice === 'boolean'
+        ? meta.isCatalogDevice
+        : Boolean(c.catalog_id || (c.catalog_id && customById.has(c.catalog_id)));
+    return {
+      id: savedId,
+      name: c.name,
+      hardwareLabel: c.hardware_label,
+      kind: c.kind,
+      catalogIdHint: c.catalog_id ?? null,
+      catalogQuery: c.hardware_label,
+      bus: inferredBus,
+      pins: c.pins ?? [],
+      config: c.config,
+      inlineComponents: c.inline_components ?? [],
+      confidence: 'high',
+      evidence:
+        typeof meta?.interfaceLabel === 'string' && meta.interfaceLabel
+          ? `Interface: ${meta.interfaceLabel}`
+          : 'Loaded from Saved Project',
+      customPart: c.catalog_id ? customById.get(c.catalog_id) ?? null : null,
+      originBoardId: boardId,
+      isCatalogDevice: isCatDev,
+      activePinGuide: savedGuide,
+      bundledBusSelection: (meta?.bundledBusSelection as BundledBusSelection | null | undefined) ?? undefined,
+      retrofitSelection:
+        (meta?.retrofitSelection as { control: ControlOption; monitor: MonitorOption } | null | undefined) ??
+        undefined,
+      interfaceLabel: typeof meta?.interfaceLabel === 'string' ? meta.interfaceLabel : undefined,
+      formulaHint: typeof meta?.formulaHint === 'string' ? meta.formulaHint : undefined,
+      wiringHint: typeof meta?.wiringHint === 'string' ? meta.wiringHint : undefined,
+    };
+  });
 
   const rawCompanions = Array.isArray(sub.payload?.companion_boards)
     ? (sub.payload.companion_boards as Array<Record<string, unknown>>)
@@ -1067,8 +1108,8 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
     [effectiveToNode, previewBoardId, parts, companions, connections],
   );
 
-  // Hydrate linkedCatalogItem on projects loaded from Saved Projects / Community Hub so their full
-  // catalog interfacing options and pin guides work seamlessly after reloading!
+  // Hydrate linkedCatalogItem on projects loaded from Saved Projects / Community Hub while STRICTLY
+  // preserving the user's saved interfacing option, activePinGuide (custom/renamed pins), pins & inline parts!
   useEffect(() => {
     const missingIds = Array.from(
       new Set(
@@ -1089,16 +1130,45 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
             if (!pt.catalogIdHint || pt.linkedCatalogItem || pt.customPart) return pt;
             const cat = byId.get(pt.catalogIdHint);
             if (!cat) return pt;
+            const savedSelections = inferSavedCatalogSelections(pt, cat);
+            const savedGuide =
+              pt.activePinGuide && pt.activePinGuide.length > 0
+                ? pt.activePinGuide
+                : pt.config?.pin_guide && pt.config.pin_guide.length > 0
+                  ? pt.config.pin_guide
+                  : null;
             const withCat: DetectedProjectPart = {
               ...pt,
               linkedCatalogItem: cat,
               isCatalogDevice: true,
-              activePinGuide:
-                pt.activePinGuide && pt.activePinGuide.length > 0
-                  ? pt.activePinGuide
-                  : (cat.pin_guide ?? []).map((pg) => ({ ...pg })),
+              bundledBusSelection: savedSelections.bundledBusSelection,
+              retrofitSelection: savedSelections.retrofitSelection,
             };
-            return applyCatalogInterfaceOptionToPart(withCat, previewBoardId, { existingParts: prev });
+            const hydrated = applyCatalogInterfaceOptionToPart(withCat, previewBoardId, {
+              bundledBusSelection: savedSelections.bundledBusSelection,
+              retrofitSelection: savedSelections.retrofitSelection,
+              existingParts: prev,
+            });
+            return {
+              ...hydrated,
+              pins: pt.pins.length > 0 ? pt.pins : hydrated.pins,
+              inlineComponents:
+                pt.inlineComponents.length > 0 || savedSelections.bundledBusSelection?.interfaceId === 'wx_console_uart'
+                  ? pt.inlineComponents
+                  : hydrated.inlineComponents,
+              activePinGuide: savedGuide ?? hydrated.activePinGuide,
+              config: {
+                ...hydrated.config,
+                ...pt.config,
+                interface_id: pt.config.interface_id ?? hydrated.config.interface_id,
+                bus_protocol: pt.config.bus_protocol ?? hydrated.config.bus_protocol,
+                bus_channels:
+                  pt.config.bus_channels && pt.config.bus_channels.length > 0
+                    ? pt.config.bus_channels
+                    : hydrated.config.bus_channels,
+                pin_guide: savedGuide ?? hydrated.config.pin_guide,
+              },
+            };
           }),
         );
       })
@@ -1368,6 +1438,7 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
       boardType: previewBoardId,
       parts: remapped.remappedParts,
       annotations,
+      connections,
     });
 
   const activeFlashPayload = () => {
@@ -1491,6 +1562,22 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
           annotations: [],
         }),
       }));
+      const bpNames = new Set(bp.components.map((c) => c.name.trim().toLowerCase()));
+      const builderPartsMeta = remapped.remappedParts
+        .filter((pt) => bpNames.has(pt.name.trim().toLowerCase()))
+        .map((pt) => ({
+          id: pt.id,
+          name: pt.name,
+          hardwareLabel: pt.hardwareLabel,
+          bus: pt.bus ?? inferBusFromPins(pt.pins, pt.config),
+          isCatalogDevice: Boolean(pt.isCatalogDevice),
+          bundledBusSelection: pt.bundledBusSelection ?? null,
+          retrofitSelection: pt.retrofitSelection ?? null,
+          interfaceLabel: pt.interfaceLabel ?? null,
+          formulaHint: pt.formulaHint ?? null,
+          wiringHint: pt.wiringHint ?? null,
+          activePinGuide: pt.activePinGuide ?? [],
+        }));
       const res = await api.submitCommunity({
         submission_kind: 'project',
         title: title.trim() || bp.name,
@@ -1511,6 +1598,7 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
         companion_mcu_id: companions[0]?.boardId || undefined,
         companion_boards: companionPayloads.length > 0 ? companionPayloads : undefined,
         connections: connections.length > 0 ? (connections as unknown as Array<Record<string, unknown>>) : undefined,
+        builder_parts_meta: builderPartsMeta,
         mode,
       });
       onRefreshCatalog();

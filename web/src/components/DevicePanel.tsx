@@ -35,7 +35,18 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api';
-import { buildBundledBusPlan, getBundledBusProfile } from '../bundledBus';
+import {
+  buildApplianceRetrofitPlan,
+  getDomainOptionConfig,
+  supportsDualPathRetrofit,
+  type ControlOption,
+  type MonitorOption,
+} from '../applianceRetrofit';
+import {
+  buildBundledBusPlan,
+  buildDefaultChannelsForInterface,
+  getBundledBusProfile,
+} from '../bundledBus';
 import { getBoardProfile } from '../mcuBoards';
 import type {
   CatalogHardware,
@@ -1089,8 +1100,64 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                       const catItem = comp.catalog_id
                         ? catalog.find((c) => c.id === comp.catalog_id) ?? resolvedCatalog[comp.catalog_id]
                         : undefined;
-                      const companions = catItem?.companion_hardware ?? [];
                       const inlineParts = comp.inline_components ?? [];
+
+                      // Reconstruct the exact saved catalog interfacing plan (Bundled Bus OR Dual-Path Retrofit)
+                      // so DevicePanel shows ONLY the selected port's wiring diagram, pin guide & required companion parts!
+                      const savedBusProfile = catItem ? getBundledBusProfile(catItem) : null;
+                      const savedBusPlan = (() => {
+                        if (!catItem || !savedBusProfile) return null;
+                        const hasSavedBusSignal = Boolean(
+                          comp.config.interface_id ||
+                            comp.config.bus_protocol ||
+                            (comp.config.bus_channels && comp.config.bus_channels.length > 0),
+                        );
+                        if (!hasSavedBusSignal) return null;
+                        const matchedById = comp.config.interface_id
+                          ? savedBusProfile.interfaces.find((o) => o.id === comp.config.interface_id)?.id
+                          : undefined;
+                        const matchedByProto = comp.config.bus_protocol
+                          ? savedBusProfile.interfaces.find((o) => o.protocol === comp.config.bus_protocol)?.id
+                          : undefined;
+                        const ifaceId = matchedById ?? matchedByProto ?? savedBusProfile.defaultInterface;
+                        const channels =
+                          comp.config.bus_channels && comp.config.bus_channels.length > 0
+                            ? comp.config.bus_channels
+                            : buildDefaultChannelsForInterface(savedBusProfile, ifaceId);
+                        return buildBundledBusPlan(catItem, { interfaceId: ifaceId, channels });
+                      })();
+
+                      const savedRetrofitPlan = (() => {
+                        if (!catItem || savedBusProfile || !supportsDualPathRetrofit(catItem)) return null;
+                        const rawIface = comp.config.interface_id ?? '';
+                        if (!rawIface.includes('+')) return null;
+                        const [ctrl, mon] = rawIface.split('+') as [ControlOption, MonitorOption];
+                        const domainCfg = getDomainOptionConfig(catItem);
+                        if (
+                          !domainCfg.controlOptions.some((o) => o.id === ctrl) ||
+                          !domainCfg.monitorOptions.some((o) => o.id === mon)
+                        ) {
+                          return null;
+                        }
+                        const ctrlGpio = comp.pins[0]?.gpio ?? 14;
+                        const monGpio = comp.pins[1]?.gpio ?? 26;
+                        return buildApplianceRetrofitPlan(catItem, ctrl, mon, ctrlGpio, monGpio);
+                      })();
+
+                      const companions = savedBusPlan
+                        ? savedBusPlan.parts
+                        : savedRetrofitPlan
+                          ? savedRetrofitPlan.combinedParts
+                          : (catItem?.companion_hardware ?? []);
+
+                      const guideToShow =
+                        comp.config.pin_guide && comp.config.pin_guide.length > 0
+                          ? comp.config.pin_guide
+                          : savedBusPlan
+                            ? savedBusPlan.pinGuide
+                            : savedRetrofitPlan
+                              ? savedRetrofitPlan.combinedPinGuide
+                              : (catItem?.pin_guide ?? []);
 
                       return (
                         <div className="hw-row" key={comp.id}>
@@ -1162,47 +1229,34 @@ export const DevicePanel: React.FC<DevicePanelProps> = ({
                               );
                             })}
                           </div>
-                          {catItem?.pin_guide && catItem.pin_guide.length > 0 && (() => {
-                            const savedBusProfile = getBundledBusProfile(catItem);
-                            const savedBusPlan =
-                              savedBusProfile && comp.config.bus_channels && comp.config.bus_channels.length > 0
-                                ? buildBundledBusPlan(catItem, {
-                                    interfaceId:
-                                      savedBusProfile.interfaces.find(
-                                        (o) => o.protocol === comp.config.bus_protocol,
-                                      )?.id ?? savedBusProfile.defaultInterface,
-                                    channels: comp.config.bus_channels,
-                                  })
-                                : null;
-                            const guideToShow = savedBusPlan ? savedBusPlan.pinGuide : catItem.pin_guide;
-                            return (
-                              <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                                <VisualWiringDiagram
-                                  title={comp.hardware_label}
-                                  pinGuide={guideToShow}
-                                  activePins={comp.pins}
-                                  inlineComponents={inlineParts}
-                                  bundledBusPlan={savedBusPlan}
-                                  handshakeSteps={comp.config.handshake_steps}
-                                  spiSlave={comp.config.spi_slave}
-                                  supplyVoltage={catItem.supply_voltage}
-                                  imageUrl={catItem.image_url}
-                                  datasheetUrl={catItem.datasheet_url}
-                                  boardType={device.board_type}
-                                  compact={true}
-                                  onInspectCatalogPart={onInspectCatalogPart}
-                                />
-                                <PinWiringGuide
-                                  guide={guideToShow}
-                                  activePins={comp.pins}
-                                  boardType={device.board_type}
-                                  defaultOpen={false}
-                                  compact={true}
-                                  title="Module Pinout, Straps & External Connections"
-                                />
-                              </div>
-                            );
-                          })()}
+                          {guideToShow.length > 0 && (
+                            <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              <VisualWiringDiagram
+                                title={comp.hardware_label}
+                                pinGuide={guideToShow}
+                                activePins={comp.pins}
+                                inlineComponents={inlineParts}
+                                retrofitPlan={savedRetrofitPlan}
+                                bundledBusPlan={savedBusPlan}
+                                handshakeSteps={comp.config.handshake_steps}
+                                spiSlave={comp.config.spi_slave}
+                                supplyVoltage={catItem?.supply_voltage}
+                                imageUrl={catItem?.image_url}
+                                datasheetUrl={catItem?.datasheet_url}
+                                boardType={device.board_type}
+                                compact={true}
+                                onInspectCatalogPart={onInspectCatalogPart}
+                              />
+                              <PinWiringGuide
+                                guide={guideToShow}
+                                activePins={comp.pins}
+                                boardType={device.board_type}
+                                defaultOpen={false}
+                                compact={true}
+                                title="Module Pinout, Straps & External Connections"
+                              />
+                            </div>
+                          )}
                           {((comp.config.handshake_steps ?? []).length > 0 || Boolean(comp.config.spi_slave?.enabled)) && (
                             <div className="companion-box" style={{ marginTop: 4 }}>
                               <div

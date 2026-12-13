@@ -556,6 +556,12 @@ pub struct ComponentConfig {
     /// Optional always-on hardware SPI Slave / Peripheral Responder table (for consumer boards acting as SPI Master)
     #[serde(default)]
     pub spi_slave: Option<SpiSlaveConfig>,
+    /// Selected catalog interfacing option ID (e.g. "wx_console_uart", "mfc_rs232_db9+none")
+    #[serde(default)]
+    pub interface_id: Option<String>,
+    /// Active / user-customized target device pin guide (preserves chosen port & renamed/added target pins)
+    #[serde(default)]
+    pub pin_guide: Vec<ModulePinGuide>,
 }
 
 fn default_scale() -> f64 {
@@ -584,6 +590,8 @@ impl Default for ComponentConfig {
             handshake_steps: Vec::new(),
             handshake_serial: None,
             spi_slave: None,
+            interface_id: None,
+            pin_guide: Vec::new(),
         }
     }
 }
@@ -1498,6 +1506,9 @@ pub struct CommunitySubmitRequest {
     /// Optional explicit inter-board / inter-part wiring connections from Project Builder.
     #[serde(default)]
     pub connections: Vec<serde_json::Value>,
+    /// Optional lossless Project Builder part metadata (part IDs, interface selections, activePinGuide) for exact reload.
+    #[serde(default)]
+    pub builder_parts_meta: Vec<serde_json::Value>,
     /// For "catalog_part": ID of an existing catalog/custom part, or an inline CatalogHardware item.
     #[serde(default)]
     pub catalog_item_id: Option<String>,
