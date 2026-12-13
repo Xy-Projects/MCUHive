@@ -1473,6 +1473,7 @@ export function getNodeSelectablePins(opts: {
   boardId: string;
   parts: DetectedProjectPart[];
   companions: CompanionBoardDraft[];
+  connections?: ProjectConnection[];
 }): SelectableNodePin[] {
   const out: SelectableNodePin[] = [];
   const seen = new Set<string>();
@@ -1566,6 +1567,11 @@ export function getNodeSelectablePins(opts: {
     }
     for (const p of part.pins) {
       add(p.role.toUpperCase(), signalFromModeOrPin(p.mode));
+    }
+    // Include any custom pin labels already wired to this target device
+    for (const c of opts.connections ?? []) {
+      if (c.from_node === opts.nodeId) add(c.from_pin, c.signal);
+      if (c.to_node === opts.nodeId) add(c.to_pin, c.signal);
     }
     // Standard target bus terminals so any catalog appliance/controller can receive UART/SPI/I2C/GPIO wires
     add('UART RX', 'uart');
@@ -1916,6 +1922,74 @@ export function rewireConnectionsAfterConsolidation(opts: {
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(next);
+  }
+  return out;
+}
+
+/**
+ * Reconciles project connections against the currently active parts & companions so stale or
+ * placeholder node IDs (such as `sample-target-ctrl` after replacing with a real catalog device,
+ * re-analyzing code, consolidating a companion, or reloading a saved project) never leave
+ * orphaned wires or empty "Pick target pin (0)" dropdowns.
+ */
+export function reconcileProjectConnections(opts: {
+  connections: ProjectConnection[];
+  parts: DetectedProjectPart[];
+  companions: CompanionBoardDraft[];
+  redirectNodeIds?: Record<string, string>;
+  pruneUnresolved?: boolean;
+}): ProjectConnection[] {
+  const validNodeIds = new Set<string>(['primary']);
+  for (const c of opts.companions) {
+    validNodeIds.add(c.id);
+    for (const pt of c.parts) validNodeIds.add(pt.id);
+  }
+  for (const pt of opts.parts) validNodeIds.add(pt.id);
+
+  // Best fallback target device (prefer an explicit real catalog/custom device over raw bus stubs)
+  const fallbackTarget =
+    opts.parts.find(
+      (p) => (p.isCatalogDevice || p.linkedCatalogItem || p.customPart) && p.id !== 'sample-target-ctrl',
+    ) ??
+    opts.parts.find((p) => p.isCatalogDevice || p.linkedCatalogItem || p.customPart) ??
+    null;
+
+  const resolveEndpoint = (nodeId: string): string | null => {
+    if (opts.redirectNodeIds && opts.redirectNodeIds[nodeId]) {
+      const mapped = opts.redirectNodeIds[nodeId];
+      if (validNodeIds.has(mapped)) return mapped;
+    }
+    if (validNodeIds.has(nodeId)) return nodeId;
+    if (nodeId.startsWith('comp-') && opts.companions.length === 1) {
+      return opts.companions[0].id;
+    }
+    if (
+      fallbackTarget &&
+      (nodeId === 'sample-target-ctrl' ||
+        nodeId.startsWith('cat-') ||
+        nodeId.startsWith('cust-') ||
+        nodeId.startsWith('subp-') ||
+        nodeId.startsWith('manual-'))
+    ) {
+      return fallbackTarget.id;
+    }
+    return opts.pruneUnresolved ? null : nodeId;
+  };
+
+  const out: ProjectConnection[] = [];
+  const seen = new Set<string>();
+  for (const c of opts.connections) {
+    const nextFrom = resolveEndpoint(c.from_node);
+    const nextTo = resolveEndpoint(c.to_node);
+    if (!nextFrom || !nextTo || nextFrom === nextTo) continue;
+    const key = `${nextFrom}|${c.from_pin.toLowerCase()}|${nextTo}|${c.to_pin.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      ...c,
+      from_node: nextFrom,
+      to_node: nextTo,
+    });
   }
   return out;
 }

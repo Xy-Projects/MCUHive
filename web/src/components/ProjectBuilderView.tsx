@@ -87,6 +87,7 @@ import {
   createPartFromCatalogItem,
   getCatalogInterfaceKind,
   getNodeSelectablePins,
+  reconcileProjectConnections,
   refreshAutoConnectionsForTargetPart,
   remapProjectPartsForBoard,
   renameTargetPinOnPartAndConnections,
@@ -304,9 +305,10 @@ function loadInitialSubmissionState(sub?: CommunitySubmission | null): {
     config: c.config,
     inlineComponents: c.inline_components ?? [],
     confidence: 'high',
-    evidence: 'Loaded from Community Project',
+    evidence: 'Loaded from Saved Project',
     customPart: c.catalog_id ? customById.get(c.catalog_id) ?? null : null,
     originBoardId: boardId,
+    isCatalogDevice: Boolean(c.catalog_id || (c.pins?.length ?? 0) === 0),
   }));
 
   const rawCompanions = Array.isArray(sub.payload?.companion_boards)
@@ -343,6 +345,16 @@ function loadInitialSubmissionState(sub?: CommunitySubmission | null): {
     });
   }
 
+  const rawConnections = Array.isArray(sub.payload?.connections)
+    ? (sub.payload.connections as ProjectConnection[])
+    : [];
+  const reconciledConnections = reconcileProjectConnections({
+    connections: rawConnections,
+    parts,
+    companions,
+    pruneUnresolved: false,
+  });
+
   return {
     title: sub.title || bp?.name || '',
     summary: sub.summary || '',
@@ -350,9 +362,7 @@ function loadInitialSubmissionState(sub?: CommunitySubmission | null): {
     tagsText: (sub.tags ?? []).join(', '),
     boardId,
     companions,
-    connections: Array.isArray(sub.payload?.connections)
-      ? (sub.payload.connections as ProjectConnection[])
-      : [],
+    connections: reconciledConnections,
     code: typeof sub.payload?.source_code === 'string' ? sub.payload.source_code : '',
     filename: typeof sub.payload?.source_filename === 'string' ? sub.payload.source_filename : '',
     parts,
@@ -631,12 +641,29 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
       setSourceBoardId(res.detectedBoardId);
       setPreviewBoardId(res.detectedBoardId);
     }
-    setParts(
-      res.parts.map((pt) => ({
+    // Preserve any real catalog/custom target devices already attached to this project,
+    // while dropping any unlinked `sample-target-ctrl` placeholder so stale sample wires cannot linger.
+    const preservedCatalogDevices = parts.filter(
+      (pt) =>
+        pt.id !== 'sample-target-ctrl' &&
+        (pt.isCatalogDevice || Boolean(pt.linkedCatalogItem) || Boolean(pt.customPart)),
+    );
+    const nextParts: DetectedProjectPart[] = [
+      ...res.parts.map((pt) => ({
         ...pt,
         originBoardId: resolvedBoard,
         originBoardLabel: bProf.short_name,
       })),
+      ...preservedCatalogDevices,
+    ];
+    setParts(nextParts);
+    setConnections((prev) =>
+      reconcileProjectConnections({
+        connections: prev,
+        parts: nextParts,
+        companions,
+        pruneUnresolved: true,
+      }),
     );
     setAnnotations(res.annotations);
     if (res.parts.length === 0) {
@@ -740,11 +767,17 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
       companion: comp,
       report,
     });
-    const rewiredConns = rewireConnectionsAfterConsolidation({
-      connections,
-      companionId: compId,
-      targetBoardId: previewBoardId,
-      mergedParts: result.mergedParts,
+    const remainingCompanions = companions.filter((c) => c.id !== compId);
+    const rewiredConns = reconcileProjectConnections({
+      connections: rewireConnectionsAfterConsolidation({
+        connections,
+        companionId: compId,
+        targetBoardId: previewBoardId,
+        mergedParts: result.mergedParts,
+      }),
+      parts: result.mergedParts,
+      companions: remainingCompanions,
+      pruneUnresolved: true,
     });
     setConsolidationUndo({
       companion: comp,
@@ -757,7 +790,7 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
     setParts(result.mergedParts);
     setConnections(rewiredConns);
     setAnnotations((prev) => [...prev, ...result.addedAnnotations]);
-    setCompanions((prev) => prev.filter((c) => c.id !== compId));
+    setCompanions(remainingCompanions);
     if (flashTargetSelection === compId) setFlashTargetSelection('primary');
   };
 
@@ -935,19 +968,37 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
   };
 
   const handleAddCatalogDevice = (item: CatalogHardware) => {
-    const created = createPartFromCatalogItem(item, previewBoardId, parts);
-    const nextParts = [...parts, created];
+    // Replace any unlinked `sample-target-ctrl` placeholder automatically when the user picks a real catalog device!
+    const hasSamplePlaceholder = parts.some(
+      (p) => p.id === 'sample-target-ctrl' && !p.linkedCatalogItem && !p.customPart,
+    );
+    const cleanedParts = hasSamplePlaceholder
+      ? parts.filter((p) => p.id !== 'sample-target-ctrl')
+      : parts;
+    const created = createPartFromCatalogItem(item, previewBoardId, cleanedParts);
+    const nextParts = [...cleanedParts, created];
     setParts(nextParts);
+
+    // Drop stale auto wires pointing to the placeholder `sample-target-ctrl`, and redirect any
+    // user-edited/manual `sample-target-ctrl` wires cleanly to the real catalog device!
+    const baseConnections = reconcileProjectConnections({
+      connections: connections.filter(
+        (c) =>
+          !((c.from_node === 'sample-target-ctrl' || c.to_node === 'sample-target-ctrl') && c.auto === true),
+      ),
+      parts: nextParts,
+      companions,
+      redirectNodeIds: { 'sample-target-ctrl': created.id },
+      pruneUnresolved: false,
+    });
     const autoWires = buildAutoConnectionsToTarget({
       targetPart: created,
       primaryBoardId: previewBoardId,
       primaryParts: nextParts,
       companions,
-      existingConnections: connections,
+      existingConnections: baseConnections,
     });
-    if (autoWires.length > 0) {
-      setConnections((prev) => [...prev, ...autoWires]);
-    }
+    setConnections([...baseConnections, ...autoWires]);
     setConnToNode(created.id);
     setAddCatalogOpen(false);
   };
@@ -1005,13 +1056,57 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
   }, [connToNode, connFromNode, allConnectableNodes]);
 
   const fromNodePins = useMemo(
-    () => getNodeSelectablePins({ nodeId: connFromNode, boardId: previewBoardId, parts, companions }),
-    [connFromNode, previewBoardId, parts, companions],
+    () => getNodeSelectablePins({ nodeId: connFromNode, boardId: previewBoardId, parts, companions, connections }),
+    [connFromNode, previewBoardId, parts, companions, connections],
   );
   const toNodePins = useMemo(
-    () => (effectiveToNode ? getNodeSelectablePins({ nodeId: effectiveToNode, boardId: previewBoardId, parts, companions }) : []),
-    [effectiveToNode, previewBoardId, parts, companions],
+    () =>
+      effectiveToNode
+        ? getNodeSelectablePins({ nodeId: effectiveToNode, boardId: previewBoardId, parts, companions, connections })
+        : [],
+    [effectiveToNode, previewBoardId, parts, companions, connections],
   );
+
+  // Hydrate linkedCatalogItem on projects loaded from Saved Projects / Community Hub so their full
+  // catalog interfacing options and pin guides work seamlessly after reloading!
+  useEffect(() => {
+    const missingIds = Array.from(
+      new Set(
+        parts
+          .filter((p) => p.catalogIdHint && !p.linkedCatalogItem && !p.customPart)
+          .map((p) => p.catalogIdHint as string),
+      ),
+    );
+    if (missingIds.length === 0) return;
+    let active = true;
+    api
+      .lookupCatalogBatch(missingIds)
+      .then((res) => {
+        if (!active || res.items.length === 0) return;
+        const byId = new Map(res.items.map((it) => [it.id, it]));
+        setParts((prev) =>
+          prev.map((pt) => {
+            if (!pt.catalogIdHint || pt.linkedCatalogItem || pt.customPart) return pt;
+            const cat = byId.get(pt.catalogIdHint);
+            if (!cat) return pt;
+            const withCat: DetectedProjectPart = {
+              ...pt,
+              linkedCatalogItem: cat,
+              isCatalogDevice: true,
+              activePinGuide:
+                pt.activePinGuide && pt.activePinGuide.length > 0
+                  ? pt.activePinGuide
+                  : (cat.pin_guide ?? []).map((pg) => ({ ...pg })),
+            };
+            return applyCatalogInterfaceOptionToPart(withCat, previewBoardId, { existingParts: prev });
+          }),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [initialSubmission?.id]);
 
   const handleAddConnection = () => {
     const fPin = (connFromPin || fromNodePins[0]?.label || '').trim();
@@ -2281,10 +2376,47 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
                         }}
                         title="Type a clearer pin name and press Enter or click Rename"
                       />
-                      {entry.wired && (
+                      {entry.wired ? (
                         <span className="tag mono" style={{ fontSize: 9.2, color: 'var(--emerald)', borderColor: 'var(--emerald)' }}>
                           wired
                         </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ padding: '2px 7px', fontSize: 10 }}
+                          title={`Add a new wire connected to ${pt.name} · ${entry.pin}`}
+                          onClick={() => {
+                            const sig = signalFromModeOrPin(entry.pin);
+                            const defaultFrom =
+                              getNodeSelectablePins({
+                                nodeId: 'primary',
+                                boardId: previewBoardId,
+                                parts,
+                                companions,
+                                connections,
+                              })[0]?.label ?? formatBoardGpioLabel(previewBoard, previewBoard.valid_gpios[0] ?? 0);
+                            const newWireId = `wire-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+                            setConnections((prev) => [
+                              ...prev,
+                              {
+                                id: newWireId,
+                                from_node: 'primary',
+                                from_pin: defaultFrom,
+                                to_node: pt.id,
+                                to_pin: entry.pin,
+                                signal: sig,
+                                inline_note: null,
+                                auto: false,
+                              },
+                            ]);
+                            setConnToNode(pt.id);
+                            setConnToPin(entry.pin);
+                            setEditingWireId(newWireId);
+                          }}
+                        >
+                          <Plus size={10} /> Wire Pin
+                        </button>
                       )}
                       {dirty && (
                         <button
@@ -3279,18 +3411,84 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
             and any <strong>Catalog / Custom Device</strong>. Every wire here renders live in the Project Wiring Diagram below (and automatically re-routes if you consolidate a companion board!).
           </div>
 
+          {/* Orphaned / Missing Node Repair Banner (if any wire points to a removed node such as sample-target-ctrl) */}
+          {(() => {
+            const validIds = new Set(allConnectableNodes.map((n) => n.id));
+            const orphanedCount = connections.filter(
+              (w) => !validIds.has(w.from_node) || !validIds.has(w.to_node),
+            ).length;
+            if (orphanedCount === 0) return null;
+            const realTargets = parts.filter(
+              (p) => (p.isCatalogDevice || p.linkedCatalogItem || p.customPart) && p.id !== 'sample-target-ctrl',
+            );
+            return (
+              <div
+                className="callout warn"
+                style={{
+                  fontSize: 11.5,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                }}
+              >
+                <span>
+                  <AlertTriangle size={13} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+                  <strong>{orphanedCount} connection(s)</strong> point to a removed/placeholder node (e.g.{' '}
+                  <code className="mono">sample-target-ctrl</code>). Reassign them to a real device or clean them up:
+                </span>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {realTargets.map((rt) => (
+                    <button
+                      key={rt.id}
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() =>
+                        setConnections((prev) =>
+                          reconcileProjectConnections({
+                            connections: prev,
+                            parts,
+                            companions,
+                            redirectNodeIds: { 'sample-target-ctrl': rt.id },
+                            pruneUnresolved: false,
+                          }),
+                        )
+                      }
+                    >
+                      Reassign to {rt.name.slice(0, 24)}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      setConnections((prev) =>
+                        prev.filter((w) => validIds.has(w.from_node) && validIds.has(w.to_node)),
+                      )
+                    }
+                  >
+                    Remove Orphaned
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Active Connections List (Directly Editable Inline!) */}
           {connections.length > 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {connections.map((w) => {
-                const fromLabel = allConnectableNodes.find((n) => n.id === w.from_node)?.label ?? w.from_node;
-                const toLabel = allConnectableNodes.find((n) => n.id === w.to_node)?.label ?? w.to_node;
+                const fromNodeExists = allConnectableNodes.some((n) => n.id === w.from_node);
+                const toNodeExists = allConnectableNodes.some((n) => n.id === w.to_node);
+                const fromLabel = allConnectableNodes.find((n) => n.id === w.from_node)?.label ?? `⚠ Missing (${w.from_node})`;
+                const toLabel = allConnectableNodes.find((n) => n.id === w.to_node)?.label ?? `⚠ Missing (${w.to_node})`;
                 const isEditing = editingWireId === w.id;
                 const rowFromPins = isEditing
-                  ? getNodeSelectablePins({ nodeId: w.from_node, boardId: previewBoardId, parts, companions })
+                  ? getNodeSelectablePins({ nodeId: w.from_node, boardId: previewBoardId, parts, companions, connections })
                   : [];
                 const rowToPins = isEditing
-                  ? getNodeSelectablePins({ nodeId: w.to_node, boardId: previewBoardId, parts, companions })
+                  ? getNodeSelectablePins({ nodeId: w.to_node, boardId: previewBoardId, parts, companions, connections })
                   : [];
                 return (
                   <div
@@ -3396,6 +3594,11 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
                               value={w.from_node}
                               onChange={(e) => handleUpdateWire(w, { from_node: e.target.value })}
                             >
+                              {!fromNodeExists && (
+                                <option value={w.from_node}>
+                                  ⚠ Missing node ({w.from_node}) — choose source…
+                                </option>
+                              )}
                               {allConnectableNodes.map((n) => (
                                 <option key={n.id} value={n.id}>
                                   {n.label}
@@ -3442,6 +3645,11 @@ export const ProjectBuilderView: React.FC<ProjectBuilderViewProps> = ({
                               value={w.to_node}
                               onChange={(e) => handleUpdateWire(w, { to_node: e.target.value })}
                             >
+                              {!toNodeExists && (
+                                <option value={w.to_node}>
+                                  ⚠ Missing target ({w.to_node}) — choose device…
+                                </option>
+                              )}
                               {allConnectableNodes
                                 .filter((n) => n.id !== w.from_node)
                                 .map((n) => (

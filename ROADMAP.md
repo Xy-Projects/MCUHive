@@ -261,6 +261,12 @@
 
 ## Fixes & Changelog
 
+### v0.10.7 — Fix Orphaned `sample-target-ctrl` Wires & Empty `"Pick target pin (0)"` Dropdown in Project Builder (`BUG-019`) (2026-12-13)
+- **Fix (`BUG-019` — `projectCodeImporter.ts`, `ProjectBuilderView.tsx`, `ProjectTopologyDiagram.tsx`)**:
+  - Fixed two linked bugs where wires ended up attached to an orphaned `sample-target-ctrl` node and opening the inline wire editor showed **`Pick target pin (0)…`** even after selecting a real catalog device with custom added pins:
+    1. Added `reconcileProjectConnections()` and updated `runCodeAnalysis()`, `handleAddCatalogDevice()`, `handleConsolidateCompanion()`, and `loadInitialSubmissionState()` so re-analyzing code preserves real attached catalog devices, adding a real catalog device automatically replaces the unlinked `sample-target-ctrl` placeholder and redirects/cleans its wires, and reloading saved projects reconciles saved connection node IDs onto loaded parts (plus hydrates `linkedCatalogItem` from `/api/catalog/lookup`).
+    2. Fixed the React `<select>` trap in Step 2B's inline wire editor where an orphaned `w.to_node` (not present in `<option>`s) caused browsers to visually show option #0 as selected so picking it never fired `onChange`, leaving `w.to_node === "sample-target-ctrl"` and `getNodeSelectablePins()` returning `[]`. Missing node IDs now render an explicit `⚠ Missing target (...)` option so selecting any real device always fires `onChange`, plus added a 1-click **Reassign Orphaned Wires** banner in Step 2B and a 1-click **`+ Wire Pin`** button next to every unwired pin in Step 2's **Target Pins & Rename Labels** panel.
+
 ### v0.10.6 — Private Local-Only Project Saves, Saved/Community Project Loader, Apply Blueprint to Adopted MCUs & Multi-Domain Deploy Separation (2026-12-12)
 - **Fix (Private Local-Only Project Saves — `server/src/routes/community.rs`, `server/src/db.rs`, `ProjectBuilderView.tsx`, `CommunityHubModal.tsx`)**:
   - Fixed `mode: "local_only"` saves storing `status = "pending"` and showing a misleading *"Shared project ... Saved to local Community Hub"* notification + audit log. Local-only saves now store `status = "local"`, never contact `MCUHIVE_COMMUNITY_HUB_URL`, log `"Saved local project '...' (not uploaded to Community Hub)"`, return `local_only: true`, and display an unmistakable local-only confirmation banner (separating **Save Locally (This Server Only)** from **Share to Community Hub (mcuhive.net)**).

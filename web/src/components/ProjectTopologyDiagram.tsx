@@ -455,9 +455,10 @@ export const ProjectTopologyDiagram: React.FC<ProjectTopologyDiagramProps> = ({
             boardId: primaryBoardId,
             parts,
             companions,
+            connections,
           })
         : [],
-    [activeWire, primaryBoardId, parts, companions],
+    [activeWire, primaryBoardId, parts, companions, connections],
   );
   const activeToPins = useMemo(
     () =>
@@ -467,9 +468,10 @@ export const ProjectTopologyDiagram: React.FC<ProjectTopologyDiagramProps> = ({
             boardId: primaryBoardId,
             parts,
             companions,
+            connections,
           })
         : [],
-    [activeWire, primaryBoardId, parts, companions],
+    [activeWire, primaryBoardId, parts, companions, connections],
   );
 
   const handleDownloadSvg = () => {
